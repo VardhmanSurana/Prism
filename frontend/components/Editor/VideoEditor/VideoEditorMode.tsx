@@ -13,6 +13,7 @@ import { DEFAULT_TRANSFORM, DEFAULT_EFFECTS, isDefaultEffects } from '@/types/nl
 import { evaluateKeyframes } from '@/lib/keyframes';
 import { WebGLVideoRenderer } from '@/lib/videoShaderMapper';
 import { useAudioMixer } from '@/hooks/useAudioMixer';
+import { pollProxyJob } from '@/services/videoProxy';
 import { VideoFrameDecoder } from '@/utils/videoFrameDecoder';
 import { Timeline } from './Timeline/Timeline';
 import { InspectorPanel } from './InspectorPanel/InspectorPanel';
@@ -59,6 +60,7 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
     play, pause, seek,
     setExportDialogOpen,
     addClip, removeClip, splitClip, selectClip, addFreezeFrame,
+    setClipProxyPath,
     undo, redo,
     pushHistory, projectFps, setClipboardClip, selectedTrackId,
     projectWidth, projectHeight, duration,
@@ -200,6 +202,33 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
             keyframes: {},
           };
           addClip(videoTrack.id, clip);
+
+          // analyze starts an H.264 encode for sources the browser cannot
+          // decode; swap the clip onto it as soon as it is ready.
+          if (analysis.job_id && !analysis.proxy_path) {
+            pollProxyJob(analysis.job_id, ({ proxyPath, error }) => {
+              if (proxyPath) setClipProxyPath(clip.id, proxyPath);
+              else console.warn('[NLE] Proxy encode failed:', error);
+            });
+          }
+        } else if (hasClips) {
+          // Resumed project: re-attach a freshly prepared proxy to every clip
+          // that references this source (e.g. an HEVC file from last session).
+          const attachProxy = (proxyPath: string) => {
+            useNLEStore
+              .getState()
+              .tracks.flatMap((t) => t.clips)
+              .filter((c) => c.sourcePath === analysis.source_path && !c.proxyPath)
+              .forEach((c) => setClipProxyPath(c.id, proxyPath));
+          };
+          if (analysis.proxy_path) {
+            attachProxy(analysis.proxy_path);
+          } else if (analysis.job_id) {
+            pollProxyJob(analysis.job_id, ({ proxyPath, error }) => {
+              if (proxyPath) attachProxy(proxyPath);
+              else console.warn('[NLE] Proxy encode failed:', error);
+            });
+          }
         }
       } catch (e) {
         console.error('Failed to initialize NLE project:', e);

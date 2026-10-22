@@ -53,9 +53,9 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   const isUnnamed = person.name.startsWith('Person #') || person.name.startsWith('Cluster #');
   const personKey = person.uuid || person.id;
   const photoCount = person.photo_count || 0;
-  const videoCount = person.video_count !== undefined ? person.video_count : Math.max(0, Math.floor(photoCount * 0.05));
+  const videoCount = person.video_count || 0;
   const location = person.primary_location;
-  const yearsSpan = person.years_span || '2022 – 2024';
+  const yearsSpan = person.years_span;
 
   return (
     <motion.div
@@ -163,9 +163,11 @@ export const PersonCard: React.FC<PersonCardProps> = ({
                 {photoCount} {photoCount === 1 ? 'Photo' : 'Photos'}
                 {videoCount > 0 && ` · ${videoCount} ${videoCount === 1 ? 'Video' : 'Videos'}`}
               </p>
-              <span className="text-[10px] font-mono text-[#7d7e7f] mt-0.5">
-                {yearsSpan}
-              </span>
+              {yearsSpan && (
+                <span className="text-[10px] font-mono text-[#7d7e7f] mt-0.5">
+                  {yearsSpan}
+                </span>
+              )}
             </>
           )}
         </div>

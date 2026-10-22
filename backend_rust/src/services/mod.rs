@@ -6,6 +6,7 @@ pub mod llm_server;
 pub mod ml_client;
 pub mod telemetry;
 pub mod thumbnail;
+pub mod image_decode;
 pub mod worker;
 pub mod siglip;
 pub mod auto_enhance;
@@ -40,6 +41,9 @@ pub mod xmp;
 
 pub mod vault_crypto;
 pub mod media_stream;
+pub mod video_probe;
+pub mod video_proxy;
+pub mod video_thumb;
 pub mod secrets;
 pub mod app_config;
 pub mod importer;

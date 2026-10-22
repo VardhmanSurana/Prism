@@ -23,7 +23,7 @@ import React, {
   useCallback,
   useMemo,
 } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { AnimatePresence } from 'framer-motion';
 import {
   Plus,
   Search,
@@ -36,23 +36,19 @@ import {
   X,
   AlertTriangle,
   ChevronDown,
-  Check,
   HardDrive,
   LayoutGrid,
   List,
   Activity,
-  Sliders,
-  Sparkles,
-  Layers,
   Code,
   CheckCircle2,
   Share2,
-  FileVideo,
   Clapperboard,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useVideoProjects, type VideoProject } from '@/hooks/useVideoProjects';
 import { useTelemetry } from '@/hooks/useTelemetry';
+import { resolveUrl } from '@/constants';
 
 // Lazy-load the editor wrapper so it doesn't bloat the initial bundle
 const VideoEditorFromProject = React.lazy(() =>
@@ -89,10 +85,17 @@ function formatRelativeTime(isoString: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Master Stills & Showcase Timelines (Prism System Showcase)
+// ---------------------------------------------------------------------------
+// Project View Model (derived from persisted video_projects rows)
 // ---------------------------------------------------------------------------
 
-interface ShowcaseProject {
+interface ProjectJsonShape {
+  tracks?: Array<{ type?: string; clips?: unknown[] }>;
+  duration?: number;
+  playheadPosition?: number;
+}
+
+interface ProjectViewModel {
   id: string;
   name: string;
   category: 'final' | 'in-progress' | 'drafts';
@@ -101,170 +104,99 @@ interface ShowcaseProject {
   duration: string;
   durationSeconds: number;
   playheadProgress: number; // 0 to 1
-  posterUrl: string;
-  alt: string;
+  posterUrl: string | null;
   modifiedText: string;
   resolution: string;
   width: number;
   height: number;
   fps: number;
-  codec: string;
-  colorSpace: string;
-  tracks: string;
+  trackSummary: string;
+  clipCount: number;
   footerStatus: string;
-  footerIcon: 'eq' | 'progress' | 'verified' | 'hub' | 'check';
-  footerSub: string;
-  isReal?: boolean;
+  footerIcon: 'eq' | 'progress' | 'verified';
+  updatedAt: string;
 }
 
-const SHOWCASE_PROJECTS: ShowcaseProject[] = [
-  {
-    id: 'showcase-1',
-    name: 'Geedam Wedding Cinematic',
-    category: 'final',
-    statusBadge: 'Master Cut • 4K DCI',
-    badgeDotClass: 'bg-emerald-400',
-    duration: '08:42',
-    durationSeconds: 522,
-    playheadProgress: 0.4,
-    posterUrl:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuA045fj92u1BoVaDWeR52bTUIApoEpwfuNKjhyDzM4aI0AhTsuRa3ozK_-BUABHobNc4H6ypH7Bu5bNDlsmUQ7L6aMfC7730JjnGgNfFotlwuNyjrrYxZ34VYnmy-PbsJjdR5AihcbJDAOZaet_WW7b3nwWKZBoXlkwKGa-bCYBRzHG32oEU67ay3dPiyBKbicXm8Yf_5ufHNTJ7GRgO9H5CtVKWJ-uuRruDQ2g7Ar1BibCdL-12WxtzQ',
-    alt: 'Cinematic warm tungsten Indian wedding ceremonial portrait under deep obsidian shadows',
-    modifiedText: 'Modified 2 hours ago • Local NVMe',
-    resolution: '3840x2160 (4K)',
-    width: 3840,
-    height: 2160,
-    fps: 60,
-    codec: 'Apple ProRes 422 HQ',
-    colorSpace: 'Rec.709',
-    tracks: '12 Tracks (4V / 8A)',
-    footerStatus: 'Stem audio sync locked',
-    footerIcon: 'eq',
-    footerSub: '',
-  },
-  {
-    id: 'showcase-2',
-    name: 'PowerChat Demo',
-    category: 'in-progress',
-    statusBadge: 'In Progress • Rough Cut',
-    badgeDotClass: 'bg-stone-400',
-    duration: '03:15',
-    durationSeconds: 195,
-    playheadProgress: 0.75,
-    posterUrl:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuDPT0-FgHDWaYNEOi_qvHF7I14iSWDu_ishs-Bliih8I0xLYe03vUxC8uxy7pd59cwk4Eqb_F25PGPk_W73W5ynvNfyuOyclapsra2dBlNJpZV2iY_JYFtjmrRKk7lsSavi_EO82O12BQ59YGKRtOiJ7jW85R6mcb9EAW3uL7EEkJ1dLy2n4J9NC6wnbx7fPiQ5Mzm5m1ByFRZjKkn-g9y2zqH3qoMMKQnJtvgj1wztFjSkVRjQMNdCFg',
-    alt: 'Modern tech presentation screencast with minimalist software interface glowing softly on dark displays',
-    modifiedText: 'Modified yesterday at 18:24',
-    resolution: '1920x1080 (FHD)',
-    width: 1920,
-    height: 1080,
-    fps: 60,
-    codec: 'H.265 / HEVC',
-    colorSpace: 'Stereo 48kHz',
-    tracks: '6 Tracks (2V / 4A)',
-    footerStatus: 'Color Grade Pending • 75% Cut',
-    footerIcon: 'progress',
-    footerSub: '',
-  },
-  {
-    id: 'showcase-3',
-    name: 'Faroe Islands Recon Reel',
-    category: 'in-progress',
-    statusBadge: 'Color Locked • D-Log M',
-    badgeDotClass: 'bg-emerald-400',
-    duration: '04:38',
-    durationSeconds: 278,
-    playheadProgress: 1.0,
-    posterUrl:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuDidzQ_JHigt2yFrrD2OqNDLSX19TUFfvJYTzi9FNW4t49Qy6J2z1AkTOW7EyyUWqd8iZkbCcQNcMSh8BKMUlHcAcSB-oONIwxf7MHrqarPwdKUWaWRsVZAtKW-6UcVrxW3NXInZis3ug9Asfq-SA_68UDv0aP6chFrfORG-hrSrgDJk_76Y5Bl-CUbLXlYX53B5xVowkmSRJspLIpnd6mC7LF0qipCMu3_cZ_R4McQ9O9TrYqpKdWggQ',
-    alt: 'Moody Nordic dramatic basalt sea cliff shrouded in sea spray and cold obsidian Atlantic rollers',
-    modifiedText: 'Modified 3 days ago',
-    resolution: '4096x2160 (4K DCI)',
-    width: 4096,
-    height: 2160,
-    fps: 24,
-    codec: 'RAW CineDNG',
-    colorSpace: 'ACEScg',
-    tracks: '16 Tracks (6V / 10A)',
-    footerStatus: 'Luminance LUT: Kodak 2383 D60',
-    footerIcon: 'eq',
-    footerSub: 'ACES 1.3',
-  },
-  {
-    id: 'showcase-4',
-    name: 'Prism Lisbon Editorial Monograph',
-    category: 'final',
-    statusBadge: 'Final Export • Archival',
-    badgeDotClass: 'bg-stone-300',
-    duration: '02:18',
-    durationSeconds: 138,
-    playheadProgress: 1.0,
-    posterUrl:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBHYB1W-LNY9OeIqwZWJOywQR_cxuSTFnhFjl0fUCqjIOVL087TAHrUlRTXR8dRvZhbvB4QAnApnhrdIlDc610kP5AENryC0EYmn8WpjAH7nm1E6-iiqx99N82ct6OvQ8xc648iV9Idm2Bi-GQHzo4woInj6hmt97BzQRyRD_jx855LKFuOrOv341j7wH4m3XHR4zucWXGPqcvKbFGmD5PVmpsGwLcz51PZKluAdza8LWCIWq2cDw7VHQ',
-    alt: 'Editorial architectural photo of sculptured helical limestone staircase in Lisbon skimmer in soft light',
-    modifiedText: 'Modified Oct 20, 2024',
-    resolution: '3840x2160 (4K)',
-    width: 3840,
-    height: 2160,
-    fps: 30,
-    codec: 'ProRes 4444 XQ',
-    colorSpace: '10-bit HDR',
-    tracks: '8 Tracks (3V / 5A)',
-    footerStatus: 'Master Package Sealed',
-    footerIcon: 'verified',
-    footerSub: '',
-  },
-  {
-    id: 'showcase-5',
-    name: 'Kyoto Zen Architectural Vignette',
-    category: 'drafts',
-    statusBadge: 'Audio Master Stems Staged',
-    badgeDotClass: 'bg-emerald-400',
-    duration: '06:12',
-    durationSeconds: 372,
-    playheadProgress: 0.83,
-    posterUrl:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuDu7h77Zcn3vNZKga_kV3dzDDf6TrUmass61hS_4zVnw7cIqxfgzoKCCpFsB2tGDGbIkodu1VgE_TmB8V0FVkyBqM6UhdOUqbPB0hCuI6CfzkkYPXMXm_IG7OaZc_W7_4oBKmDszDjcsZs02OUt4yEs-62pNXW0vaoEYQWiczBmqpWxpjJ7gX17pvs6Kx0Vxqy8Zw0IoMlRVJ2wGdGzuxNHHz_aagrbK-9H7vDHQ0TcbG1T0knA-OGSUg',
-    alt: 'Japanese rock garden pavilion at dusk with water ripples in dark koi pond reflecting lantern glow',
-    modifiedText: 'Modified Sep 28, 2024',
-    resolution: '1920x1080 (FHD)',
-    width: 1920,
-    height: 1080,
-    fps: 24,
-    codec: 'ProRes 422',
-    colorSpace: '5.1 Surround',
-    tracks: '14 Tracks (4V / 10A)',
-    footerStatus: 'Ambisonic Spatial Mix',
-    footerIcon: 'eq',
-    footerSub: '96kHz / 24-bit',
-  },
-  {
-    id: 'showcase-6',
-    name: 'Liquid Motion Macro Fluid Study',
-    category: 'in-progress',
-    statusBadge: 'VFX Pass 02 Complete',
-    badgeDotClass: 'bg-emerald-400',
-    duration: '01:45',
-    durationSeconds: 105,
-    playheadProgress: 0.66,
-    posterUrl:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBoQUYtLhq536AEVTrcjJ1rYdUu8RTx2VLNC8jpK51HIQbNGV8o86PHr9LZDFNBz8Z2QHZhbiOcpLFoqMixGmHSPZ7SCn4SKtQyfa5I676LYdAdgFbXG-GneeUL4tKfxRjO3mDWb33DQfCv5LyFfOTGUx73Emz1DIMpWaWolj3-_fsX89T1W0enTUnF9FGcUvZ9oQ6h0DztITNvRU_Eu_g7i1V0F316jcZsciVgNQSaNC4TRSfQnX7xUg',
-    alt: 'Macro photography of viscous black obsidian fluid suspended in mid-air with high speed ripple reflections',
-    modifiedText: 'Modified Sep 14, 2024',
-    resolution: '3840x2160 (4K)',
-    width: 3840,
-    height: 2160,
-    fps: 120,
-    codec: 'Blackmagic RAW 12:1',
-    colorSpace: 'Linear Rec.2020',
-    tracks: '4 Tracks (1V / 3A)',
-    footerStatus: 'OFX Node Graph Active',
-    footerIcon: 'hub',
-    footerSub: '',
-  },
-];
+const parseProjectJson = (raw: unknown): ProjectJsonShape => {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as ProjectJsonShape;
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? (raw as ProjectJsonShape) : {};
+};
 
-// ---------------------------------------------------------------------------
+const formatTimecode = (seconds: number): string => {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
+  const total = Math.round(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+const categoryFromStatus = (status?: string | null): ProjectViewModel['category'] => {
+  if (status === 'final') return 'final';
+  if (status === 'in-progress') return 'in-progress';
+  return 'drafts';
+};
+
+/**
+ * buildProjectViewModel - Maps a persisted video_projects row to dashboard display data.
+ * Every value is derived from the row itself; nothing is fabricated.
+ */
+const buildProjectViewModel = (project: VideoProject): ProjectViewModel => {
+  const json = parseProjectJson(project.project_json);
+  const tracks = Array.isArray(json.tracks) ? json.tracks : [];
+  const clipCount = tracks.reduce(
+    (sum, track) => sum + (Array.isArray(track.clips) ? track.clips.length : 0),
+    0
+  );
+  const videoTracks = tracks.filter((track) => track.type === 'video').length;
+  const audioTracks = tracks.filter((track) => track.type === 'audio').length;
+  const durationSeconds = Number(json.duration) || 0;
+  const playhead = Number(json.playheadPosition) || 0;
+  const playheadProgress =
+    durationSeconds > 0 ? Math.min(1, Math.max(0, playhead / durationSeconds)) : 0;
+  const category = categoryFromStatus(project.status);
+
+  return {
+    id: String(project.uuid || project.id),
+    name: project.name,
+    category,
+    statusBadge:
+      category === 'final' ? 'Final Deliverable' : category === 'in-progress' ? 'In Progress' : 'Draft',
+    badgeDotClass: category === 'drafts' ? 'bg-stone-400' : 'bg-emerald-400',
+    duration: formatTimecode(durationSeconds),
+    durationSeconds,
+    playheadProgress,
+    posterUrl: project.cover_photo_id
+      ? `/api/v1/photos/${project.cover_photo_id}/thumbnail`
+      : null,
+    modifiedText: `Modified ${formatRelativeTime(project.updated_at)}`,
+    resolution: `${project.width}×${project.height}`,
+    width: project.width,
+    height: project.height,
+    fps: project.fps,
+    trackSummary:
+      tracks.length > 0
+        ? `${tracks.length} ${tracks.length === 1 ? 'Track' : 'Tracks'} (${videoTracks}V / ${audioTracks}A)`
+        : 'Empty timeline',
+    clipCount,
+    footerStatus:
+      tracks.length > 0
+        ? `${clipCount} ${clipCount === 1 ? 'clip' : 'clips'} across ${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`
+        : 'Timeline has no tracks yet',
+    footerIcon: category === 'final' ? 'verified' : category === 'in-progress' ? 'progress' : 'eq',
+    updatedAt: project.updated_at,
+  };
+};
+
 // Focus Trap Helper
 // ---------------------------------------------------------------------------
 
@@ -417,15 +349,15 @@ const CardContextMenu: React.FC<CardContextMenuProps> = ({
 };
 
 // ---------------------------------------------------------------------------
-// Unified Project Item (Handles both user project & showcase)
+// Unified Project Item
 // ---------------------------------------------------------------------------
 
 interface UnifiedProjectCardProps {
-  project: ShowcaseProject;
+  project: ProjectViewModel;
   onOpen: (id: string | number) => void;
-  onRename: (project: ShowcaseProject) => void;
-  onDuplicate: (project: ShowcaseProject) => void;
-  onDelete: (project: ShowcaseProject) => void;
+  onRename: (project: ProjectViewModel) => void;
+  onDuplicate: (project: ProjectViewModel) => void;
+  onDelete: (project: ProjectViewModel) => void;
 }
 
 const UnifiedProjectCard: React.FC<UnifiedProjectCardProps> = ({
@@ -444,11 +376,17 @@ const UnifiedProjectCard: React.FC<UnifiedProjectCardProps> = ({
     >
       {/* 16:9 Thumbnail Viewport */}
       <div className="relative w-full aspect-video bg-[#100e0d] overflow-hidden">
-        <img
-          src={project.posterUrl}
-          alt={project.alt}
-          className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
-        />
+        {project.posterUrl ? (
+          <img
+            src={resolveUrl(project.posterUrl)}
+            alt={project.name}
+            className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#211f1e] to-[#100e0d] text-[#78716c]">
+            <Film className="w-10 h-10" />
+          </div>
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-[#100e0d]/90 via-transparent to-black/20 pointer-events-none" />
 
         {/* Top Overlay Badges */}
@@ -529,13 +467,10 @@ const UnifiedProjectCard: React.FC<UnifiedProjectCardProps> = ({
               {project.fps} FPS
             </span>
             <span className="px-2 py-0.5 rounded-md bg-[#2c2928] text-stone-300 font-mono text-[11px] border border-[#373433]">
-              {project.codec}
+              {project.duration}
             </span>
             <span className="px-2 py-0.5 rounded-md bg-[#2c2928] text-stone-300 font-mono text-[11px] border border-[#373433]">
-              {project.colorSpace}
-            </span>
-            <span className="px-2 py-0.5 rounded-md bg-[#2c2928] text-stone-300 font-mono text-[11px] border border-[#373433]">
-              {project.tracks}
+              {project.trackSummary}
             </span>
           </div>
         </div>
@@ -545,7 +480,10 @@ const UnifiedProjectCard: React.FC<UnifiedProjectCardProps> = ({
           <div className="flex items-center gap-2 text-[#a8a29e] text-xs font-mono">
             {project.footerIcon === 'progress' ? (
               <div className="w-14 h-1.5 rounded-full bg-[#373433] overflow-hidden">
-                <div className="w-3/4 h-full bg-stone-300 rounded-full" />
+                <div
+                  className="h-full bg-stone-300 rounded-full"
+                  style={{ width: `${Math.max(4, Math.round(project.playheadProgress * 100))}%` }}
+                />
               </div>
             ) : project.footerIcon === 'verified' ? (
               <CheckCircle2 className="w-3.5 h-3.5 text-stone-400" />
@@ -554,11 +492,7 @@ const UnifiedProjectCard: React.FC<UnifiedProjectCardProps> = ({
             )}
             <span>{project.footerStatus}</span>
           </div>
-          {project.footerSub ? (
-            <span className="font-mono text-[10px] text-[#78716c]">{project.footerSub}</span>
-          ) : (
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-          )}
+          <span className={`w-1.5 h-1.5 rounded-full ${project.badgeDotClass}`} />
         </div>
       </div>
     </article>
@@ -755,7 +689,7 @@ const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
 // ---------------------------------------------------------------------------
 
 interface RenameModalProps {
-  project: ShowcaseProject | VideoProject;
+  project: ProjectViewModel | VideoProject;
   onClose: () => void;
   onRename: (id: number | string, name: string) => Promise<void>;
 }
@@ -840,7 +774,7 @@ const RenameProjectModal: React.FC<RenameModalProps> = ({ project, onClose, onRe
 // ---------------------------------------------------------------------------
 
 interface DeleteModalProps {
-  project: ShowcaseProject | VideoProject;
+  project: ProjectViewModel | VideoProject;
   onClose: () => void;
   onDelete: (id: number | string) => Promise<void>;
 }
@@ -930,8 +864,8 @@ export const ProjectsDashboard: React.FC = () => {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createPreset, setCreatePreset] = useState<{ name?: string; width?: number; height?: number; fps?: number } | undefined>();
-  const [renameTarget, setRenameTarget] = useState<ShowcaseProject | VideoProject | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<ShowcaseProject | VideoProject | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ProjectViewModel | VideoProject | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ProjectViewModel | VideoProject | null>(null);
   const [blueprintHighlighted, setBlueprintHighlighted] = useState(false);
 
   const location = useLocation();
@@ -952,32 +886,11 @@ export const ProjectsDashboard: React.FC = () => {
   }, [location.pathname, activeProjectId]);
 
   const handleOpenProject = useCallback(
-    async (id: number | string) => {
-      const strId = String(id);
-      if (strId.startsWith('showcase-')) {
-        const showcase = SHOWCASE_PROJECTS.find((s) => s.id === strId);
-        if (showcase) {
-          try {
-            const created = await createProject(
-              showcase.name,
-              showcase.width,
-              showcase.height,
-              showcase.fps
-            );
-            if (created?.id) {
-              setActiveProjectId(created.id);
-              navigate(`/projects/${created.id}`);
-              return;
-            }
-          } catch {
-            // fallback
-          }
-        }
-      }
+    (id: number | string) => {
       setActiveProjectId(id);
       navigate(`/projects/${id}`);
     },
-    [createProject, navigate]
+    [navigate]
   );
 
   const handleCloseProject = useCallback(() => {
@@ -989,56 +902,15 @@ export const ProjectsDashboard: React.FC = () => {
     refresh();
   }, [refresh]);
 
-  // Combine real backend projects with showcase data if no backend projects exist,
-  // or merge them smoothly.
-  const allUnifiedProjects: ShowcaseProject[] = useMemo(() => {
-    if (projects.length === 0) {
-      return SHOWCASE_PROJECTS;
-    }
-
-    // Convert real backend projects into showcase-compatible structure
-    const convertedBackendProjects: ShowcaseProject[] = projects.map((p, idx) => {
-      const is4k = p.width >= 3840;
-      const isVertical = p.height > p.width;
-      const resLabel = is4k
-        ? `${p.width}x${p.height} (4K)`
-        : isVertical
-        ? `${p.width}x${p.height} (Vertical 9:16)`
-        : `${p.width}x${p.height} (FHD)`;
-
-      return {
-        id: String(p.uuid || p.id),
-        name: p.name,
-        category: (idx % 3 === 0 ? 'final' : idx % 3 === 1 ? 'in-progress' : 'drafts') as any,
-        statusBadge: is4k ? 'Master Cut • 4K DCI' : 'Active Timeline',
-        badgeDotClass: 'bg-emerald-400',
-        duration: '04:12',
-        durationSeconds: 252,
-        playheadProgress: 0.5,
-        posterUrl:
-          SHOWCASE_PROJECTS[idx % SHOWCASE_PROJECTS.length].posterUrl,
-        alt: p.name,
-        modifiedText: `Modified ${formatRelativeTime(p.updated_at)} • Local NVMe`,
-        resolution: resLabel,
-        width: p.width,
-        height: p.height,
-        fps: p.fps,
-        codec: 'ProRes 422',
-        colorSpace: 'Rec.709',
-        tracks: '8 Tracks (3V / 5A)',
-        footerStatus: 'Timeline cache synchronized',
-        footerIcon: 'eq',
-        footerSub: `${p.fps} FPS`,
-        isReal: true,
-      };
-    });
-
-    return convertedBackendProjects;
-  }, [projects]);
+  // Dashboard models derived from persisted video_projects rows.
+  const projectViews: ProjectViewModel[] = useMemo(
+    () => projects.map(buildProjectViewModel),
+    [projects]
+  );
 
   // Filter & Search Logic
   const filteredProjects = useMemo(() => {
-    let list = allUnifiedProjects;
+    let list = projectViews;
 
     // Text search
     if (search.trim()) {
@@ -1046,8 +918,7 @@ export const ProjectsDashboard: React.FC = () => {
       list = list.filter(
         (p) =>
           p.name.toLowerCase().includes(q) ||
-          p.resolution.toLowerCase().includes(q) ||
-          p.codec.toLowerCase().includes(q)
+          p.resolution.toLowerCase().includes(q)
       );
     }
 
@@ -1061,27 +932,43 @@ export const ProjectsDashboard: React.FC = () => {
       if (sortBy === 'duration') return b.durationSeconds - a.durationSeconds;
       if (sortBy === 'resolution') return b.width - a.width;
       if (sortBy === 'framerate') return b.fps - a.fps;
-      return 0; // default modified
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-  }, [allUnifiedProjects, search, filterCategory, sortBy]);
+  }, [projectViews, search, filterCategory, sortBy]);
 
   // Counts for tabs
   const tabCounts = useMemo(() => {
     return {
-      all: allUnifiedProjects.length,
-      'in-progress': allUnifiedProjects.filter((p) => p.category === 'in-progress').length,
-      final: allUnifiedProjects.filter((p) => p.category === 'final').length,
-      drafts: allUnifiedProjects.filter((p) => p.category === 'drafts').length,
+      all: projectViews.length,
+      'in-progress': projectViews.filter((p) => p.category === 'in-progress').length,
+      final: projectViews.filter((p) => p.category === 'final').length,
+      drafts: projectViews.filter((p) => p.category === 'drafts').length,
     };
-  }, [allUnifiedProjects]);
+  }, [projectViews]);
+
+  // Aggregate runtime across every persisted timeline (header telemetry).
+  const totalRuntimeSeconds = useMemo(
+    () => projectViews.reduce((sum, project) => sum + project.durationSeconds, 0),
+    [projectViews]
+  );
 
   // Handlers
   const handleDuplicate = useCallback(
-    async (p: ShowcaseProject) => {
+    async (p: ProjectViewModel) => {
       logAction('ProjectsDashboard', 'duplicate_project', { name: p.name });
-      await createProject(`${p.name} Copy`, p.width, p.height, p.fps);
+      // Copy the persisted timeline so the duplicate opens with identical content.
+      const source = projects.find(
+        (project) => String(project.uuid || project.id) === p.id
+      );
+      const projectJson = source?.project_json
+        ? typeof source.project_json === 'string'
+          ? source.project_json
+          : JSON.stringify(source.project_json)
+        : undefined;
+      await createProject(`${p.name} Copy`, p.width, p.height, p.fps, projectJson);
+      await refresh();
     },
-    [createProject, logAction]
+    [createProject, logAction, projects, refresh]
   );
 
   const handleCreate = useCallback(
@@ -1173,11 +1060,11 @@ export const ProjectsDashboard: React.FC = () => {
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1d1b1a] border border-[#2c2928] text-[#e8e1df] font-mono text-[11px]">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
-                  <span>{allUnifiedProjects.length} Timelines Active</span>
+                  <span>{projectViews.length} Timelines Active</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1d1b1a] border border-[#2c2928] text-[#a8a29e] font-mono text-[11px]">
                   <HardDrive className="w-3.5 h-3.5 text-[#78716c]" />
-                  <span>Local NVMe Render Cache: 184 GB</span>
+                  <span>Total Timeline Runtime: {formatTimecode(totalRuntimeSeconds)}</span>
                 </span>
               </div>
 
@@ -1298,7 +1185,39 @@ export const ProjectsDashboard: React.FC = () => {
 
         {/* ── Main Content Area ─────────────────────────────────────────── */}
         <section className="py-8">
-          {viewLayout === 'grid' ? (
+          {error && (
+            <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-red-900/40 bg-red-950/20 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs text-red-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+              <button
+                onClick={() => refresh()}
+                className="shrink-0 rounded-full border border-[#2c2928] bg-[#1d1b1a] px-3 py-1 font-mono text-[11px] text-stone-300 hover:text-white hover:bg-[#2c2928] transition-colors"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {isLoading && projects.length === 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {[0, 1, 2].map((slot) => (
+                <div
+                  key={slot}
+                  className="h-72 rounded-2xl border border-[#2c2928] bg-[#1d1b1a] animate-pulse"
+                />
+              ))}
+            </div>
+          ) : filteredProjects.length === 0 && projects.length > 0 ? (
+            <div className="rounded-2xl border border-[#2c2928] bg-[#1d1b1a] px-6 py-16 text-center">
+              <Search className="mx-auto mb-4 h-6 w-6 text-[#78716c]" />
+              <p className="font-serif text-lg text-[#f5f0ed]">No timelines match this view</p>
+              <p className="mt-2 font-mono text-[11px] text-[#78716c]">
+                Adjust the search text or pick a different filter tab.
+              </p>
+            </div>
+          ) : viewLayout === 'grid' ? (
             /* 3-Column Desktop Grid for Projects */
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {filteredProjects.map((proj) => (
@@ -1318,7 +1237,7 @@ export const ProjectsDashboard: React.FC = () => {
               <div className="grid grid-cols-12 px-6 py-2.5 font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
                 <div className="col-span-5">Timeline Sequence</div>
                 <div className="col-span-2">Resolution &amp; Frame</div>
-                <div className="col-span-2">Format / Color</div>
+                <div className="col-span-2">Tracks / Clips</div>
                 <div className="col-span-1">Duration</div>
                 <div className="col-span-2 text-right">Modified</div>
               </div>
@@ -1339,7 +1258,7 @@ export const ProjectsDashboard: React.FC = () => {
                           {p.name}
                         </p>
                         <p className="text-[11px] font-mono text-[#78716c]">
-                          {p.statusBadge} • {p.tracks}
+                          {p.statusBadge} • {p.trackSummary}
                         </p>
                       </div>
                     </div>
@@ -1347,13 +1266,13 @@ export const ProjectsDashboard: React.FC = () => {
                       {p.resolution} / {p.fps}fps
                     </div>
                     <div className="col-span-2 font-mono text-[11px] text-[#a8a29e]">
-                      {p.codec} / {p.colorSpace}
+                      {p.clipCount} {p.clipCount === 1 ? 'clip' : 'clips'}
                     </div>
                     <div className="col-span-1 font-mono text-[11px] text-white font-medium">
                       {p.duration}
                     </div>
                     <div className="col-span-2 text-right text-xs font-mono text-[#78716c]">
-                      {p.modifiedText.split('•')[0]}
+                      {p.modifiedText}
                     </div>
                   </div>
                 ))}
@@ -1363,6 +1282,7 @@ export const ProjectsDashboard: React.FC = () => {
         </section>
 
         {/* ── Architectural Empty State Blueprint / Interactive Preview ─── */}
+        {projects.length === 0 && !isLoading && (
         <section
           ref={blueprintRef}
           className={`mt-8 pt-8 pb-16 border-t border-[#2c2928]/60 transition-all duration-300 ${
@@ -1464,6 +1384,7 @@ export const ProjectsDashboard: React.FC = () => {
             </div>
           </div>
         </section>
+        )}
       </div>
 
       {/* ── Modals ──────────────────────────────────────────────────────── */}

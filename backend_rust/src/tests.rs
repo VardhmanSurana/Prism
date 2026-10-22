@@ -949,6 +949,50 @@ mod server_enhancement_tests {
         assert_eq!((decoded.width(), decoded.height()), (400u32, 400u32));
     }
 
+    /// Verifies that generate_thumbnail respects caller's requested size
+    /// even when quality preset is provided (fixing the preset override bug).
+    #[tokio::test]
+    async fn test_thumbnail_respects_requested_dimension_with_preset() {
+        let temp = TempDir::new().unwrap();
+        let thumbs = temp.path().join("thumbs");
+        let source_dir = temp.path().join("source");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let source_file = source_dir.join("photo.jpg");
+
+        let raw_jpeg = make_jpeg_bytes(1000, 500, [100, 150, 200]);
+        std::fs::write(&source_file, raw_jpeg).unwrap();
+
+        // Request 800px with "balanced" preset
+        let thumb_800 = crate::services::thumbnail::generate_thumbnail(
+            &source_file,
+            &thumbs,
+            123,
+            800,
+            Some("balanced"),
+        )
+        .unwrap();
+
+        assert!(thumb_800.to_string_lossy().ends_with("123_thumb_800.jpg"));
+        let decoded = image::open(&thumb_800).unwrap();
+        assert_eq!(decoded.width(), 800);
+        assert_eq!(decoded.height(), 400);
+
+        // Request 256px with "quality" preset (95% quality, 256px max dim)
+        let thumb_256 = crate::services::thumbnail::generate_thumbnail(
+            &source_file,
+            &thumbs,
+            123,
+            256,
+            Some("quality"),
+        )
+        .unwrap();
+
+        assert!(thumb_256.to_string_lossy().ends_with("123_thumb_256.jpg"));
+        let decoded_256 = image::open(&thumb_256).unwrap();
+        assert_eq!(decoded_256.width(), 256);
+        assert_eq!(decoded_256.height(), 128);
+    }
+
     // ── Watch folder & purge folder ───────────────────────────────────────
 
     use crate::services::importer::{expand_tilde, import_file};

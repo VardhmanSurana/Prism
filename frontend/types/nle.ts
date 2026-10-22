@@ -193,6 +193,10 @@ export interface VideoClipAnalysis {
   codec?: string;
   has_audio: boolean;
   proxy_status: string;
+  /** True when the browser can decode the source without a proxy. */
+  browser_compatible?: boolean;
+  /** Background encode id to poll when `proxy_path` is not ready yet. */
+  job_id?: string | null;
 }
 
 export interface Bookmark {

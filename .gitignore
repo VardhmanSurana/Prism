@@ -74,6 +74,7 @@ settings.json
 backend_rust/.prism-vault.key
 
 # AI coding agent folders
+.agent/
 .codex/
 .jules/
 .mimocode/

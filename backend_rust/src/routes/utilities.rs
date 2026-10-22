@@ -176,6 +176,68 @@ pub async fn get_browser_locations(
     }))
 }
 
+/// is_removable_mount - Decides whether a disk should be offered as a removable volume.
+///
+/// `Disk::is_removable()` reads the kernel `RM` flag, which stays `0` for many USB
+/// bridges and external SATA enclosures, so fall back to the convention that
+/// hot-pluggable volumes are mounted under these roots.
+fn is_removable_mount(disk: &sysinfo::Disk) -> bool {
+    if disk.is_removable() {
+        return true;
+    }
+    let mount_point = disk.mount_point().to_string_lossy();
+    ["/media/", "/run/media/", "/mnt/", "/Volumes/"]
+        .iter()
+        .any(|root| mount_point.starts_with(root))
+}
+
+/// get_removable_devices - Lists mounted removable volumes and their capacity.
+pub async fn get_removable_devices() -> Json<Value> {
+    use std::collections::HashSet;
+    use sysinfo::Disks;
+
+    let disks = Disks::new_with_refreshed_list();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut devices: Vec<Value> = disks
+        .list()
+        .iter()
+        .filter(|disk| is_removable_mount(disk))
+        .filter_map(|disk| {
+            let mount_point = disk.mount_point();
+            let path = mount_point.to_string_lossy().to_string();
+            if !seen.insert(path.clone()) {
+                return None;
+            }
+            let device_name = disk.name().to_string_lossy().to_string();
+            let label = mount_point
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(device_name);
+
+            Some(json!({
+                "id": path,
+                "name": label,
+                "path": path,
+                "fstype": disk.file_system().to_string_lossy(),
+                "total_bytes": disk.total_space(),
+                "free_bytes": disk.available_space(),
+                "removable": true
+            }))
+        })
+        .collect();
+
+    devices.sort_by(|a, b| {
+        a["name"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+    });
+
+    Json(json!({ "devices": devices }))
+}
+
 /// list_external_locations_api - Retrieves list external locations api.
 pub async fn list_external_locations_api(
     State(state): State<Arc<AppState>>,

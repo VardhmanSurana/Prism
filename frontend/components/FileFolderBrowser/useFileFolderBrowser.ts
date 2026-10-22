@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { API_BASE } from '../../constants';
-import { BrowseOptions } from '../../services/FileFolderBrowserService';
+import { BrowseOptions, listRemovableDevices, RemovableDevice } from '../../services/FileFolderBrowserService';
 import {
   BrowserMount,
   CloudProviderInfo,
@@ -48,6 +48,7 @@ interface BrowserState {
   sortDirection: SortDirection;
   groupBy: GroupBy;
   mounts: BrowserMount[];
+  removableDevices: RemovableDevice[];
   externalLocations: ExternalLocation[];
   cloudProviders: CloudProviderInfo[];
 }
@@ -107,6 +108,7 @@ export const useFileFolderBrowser = () => {
     sortDirection: initialSort.sortDirection,
     groupBy: initialSort.groupBy,
     mounts: [],
+    removableDevices: [],
     externalLocations: [],
     cloudProviders: [],
   });
@@ -132,6 +134,14 @@ export const useFileFolderBrowser = () => {
     } catch {
       // Non-fatal — shortcuts still work without mounts
     }
+  }, []);
+
+  /**
+   * fetchRemovableDevices - Loads mounted removable volumes for the sidebar.
+   */
+  const fetchRemovableDevices = useCallback(async () => {
+    const removableDevices = await listRemovableDevices();
+    setState((prev) => ({ ...prev, removableDevices }));
   }, []);
 
   /**
@@ -223,6 +233,7 @@ export const useFileFolderBrowser = () => {
           }));
           fetchDirectory('', showHiddenRef.current);
           fetchBrowserLocations();
+          fetchRemovableDevices();
         });
 
         return () => {
@@ -230,7 +241,7 @@ export const useFileFolderBrowser = () => {
         };
       },
     );
-  }, [fetchDirectory, fetchBrowserLocations]);
+  }, [fetchDirectory, fetchBrowserLocations, fetchRemovableDevices]);
 
   const activeSmartFolder = useMemo(
     () => state.smartFolders.find((f) => f.id === state.activeSmartFolderId) || null,
@@ -624,6 +635,7 @@ export const useFileFolderBrowser = () => {
     activeSmartFolder,
     fetchDirectory,
     fetchBrowserLocations,
+    fetchRemovableDevices,
     toggleHidden,
     setSearchQuery,
     cancel,

@@ -278,6 +278,7 @@ pub async fn reset_library(
 
     sqlx::query("DELETE FROM photo_albums").execute(&state.db).await.ok();
     sqlx::query("DELETE FROM photo_people").execute(&state.db).await.ok();
+    sqlx::query("DELETE FROM pending_faces").execute(&state.db).await.ok();
     sqlx::query("DELETE FROM photos").execute(&state.db).await.ok();
     sqlx::query("DELETE FROM albums").execute(&state.db).await.ok();
     sqlx::query("DELETE FROM people").execute(&state.db).await.ok();

@@ -2,6 +2,7 @@ import React, { Dispatch, SetStateAction } from 'react';
 import { PhotoGrid } from '../PhotoGrid';
 import { Photo, ViewMode, SearchFilters, SortMode, Album, SmartAlbum } from '../../types';
 import { ImportProgressStatus } from '../PhotoGrid/types';
+import { NotFound } from '../wrappers/NotFound';
 
 /**
  * ExploreView - Renders explore view.
@@ -55,6 +56,12 @@ const ImageToolboxView = React.lazy(() => import('../ImageToolbox/ImageToolboxVi
  * DashboardView - Renders dashboard (activity center, hardware telemetry, pipeline).
  */
 const DashboardView = React.lazy(() => import('../dashboard/DashboardView').then(m => ({ default: m.DashboardView })));
+
+/**
+ * GRID_VIEWS - Views rendered by PhotoGrid when no dedicated view matches.
+ * Any other route is treated as a 404.
+ */
+const GRID_VIEWS: ReadonlySet<ViewMode> = new Set<ViewMode>(['gallery', 'favorites', 'sharing']);
 
 interface MainContentProps {
   currentView: ViewMode;
@@ -197,6 +204,18 @@ export const MainContent = React.memo(function MainContent({
       case 'dashboard':
         return <DashboardView />;
       default:
+        if (!GRID_VIEWS.has(currentView)) {
+          return (
+            <div className="flex min-h-full items-center justify-center">
+              <NotFound
+                onSearch={(query) => {
+                  onNavigate?.('gallery');
+                  onSearch?.({ query });
+                }}
+              />
+            </div>
+          );
+        }
         return (
           <PhotoGrid
             photos={photos}

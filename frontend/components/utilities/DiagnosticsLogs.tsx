@@ -452,7 +452,7 @@ export const DiagnosticsLogs: React.FC = () => {
           </div>
         </div>
 
-        <div ref={containerRef} className="max-h-[500px] overflow-y-auto p-2 font-mono text-xs space-y-1">
+        <div ref={containerRef} className="custom-scrollbar max-h-[500px] overflow-y-auto p-2 font-mono text-xs space-y-1">
           {filteredEvents.length === 0 ? (
             <div className="text-[#78716c] py-12 text-center">
               {telemetryEvents.length === 0 ? 'Awaiting telemetry events...' : 'No events match current filter.'}

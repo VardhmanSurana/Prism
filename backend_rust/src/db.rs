@@ -185,9 +185,19 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
             width INTEGER DEFAULT 1920,
             height INTEGER DEFAULT 1080,
             fps INTEGER DEFAULT 30,
+            status TEXT DEFAULT 'draft',
             project_json TEXT,
             created_at DATETIME,
             updated_at DATETIME
+        );
+
+        CREATE TABLE IF NOT EXISTS pending_faces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            photo_id INTEGER NOT NULL,
+            person_id INTEGER,
+            face_embedding TEXT,
+            match_score REAL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
 
 
@@ -304,6 +314,7 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
     sqlx::query("ALTER TABLE photos ADD COLUMN uuid TEXT").execute(pool).await.ok();
     sqlx::query("ALTER TABLE albums ADD COLUMN uuid TEXT").execute(pool).await.ok();
     sqlx::query("ALTER TABLE video_projects ADD COLUMN uuid TEXT").execute(pool).await.ok();
+    sqlx::query("ALTER TABLE video_projects ADD COLUMN status TEXT DEFAULT 'draft'").execute(pool).await.ok();
     sqlx::query("ALTER TABLE people ADD COLUMN uuid TEXT").execute(pool).await.ok();
     sqlx::query("ALTER TABLE telemetry_events ADD COLUMN session_id TEXT").execute(pool).await.ok();
     sqlx::query("ALTER TABLE agent_messages ADD COLUMN session_id TEXT").execute(pool).await.ok();
@@ -326,6 +337,7 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_photos_phash ON photos(phash)").execute(pool).await.ok();
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_photo_albums_album ON photo_albums(album_id, photo_id)").execute(pool).await.ok();
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_photo_people_person ON photo_people(person_id, photo_id)").execute(pool).await.ok();
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_pending_faces_person ON pending_faces(person_id)").execute(pool).await.ok();
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_faces_photo ON faces(photo_id)").execute(pool).await.ok();
 
     // Create session indexes after column migrations

@@ -71,8 +71,7 @@ async fn load_photo_with_url(db: &crate::db::DbPool, id: i64) -> Result<Photo, S
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
-    let p_key = photo.uuid.as_deref().unwrap_or(&photo.id.to_string()).to_string();
-    photo.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
+    photo.normalize_display_fields();
     Ok(photo)
 }
 
@@ -161,15 +160,21 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     .map_err(|e| e.to_string())?
     .last_insert_rowid();
 
-    // Pre-generate the thumbnail in the background (images only).
-    if !is_video {
-        let src = target_path.to_path_buf();
-        let thumb_dir = state.config.thumbnails_dir.clone();
-        let thumb_quality = state.config.thumb_quality.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = crate::services::thumbnail::generate_thumbnail(&src, &thumb_dir, id, 400, Some(&thumb_quality));
-        });
-    }
+    // Pre-generate the thumbnail in the background. Videos take the ffmpeg
+    // frame-extraction path; the image decoder cannot read their containers.
+    let src = target_path.to_path_buf();
+    let thumb_dir = state.config.thumbnails_dir.clone();
+    let thumb_quality = state.config.thumb_quality.clone();
+    tokio::task::spawn_blocking(move || {
+        let result = if is_video {
+            crate::services::video_thumb::generate_video_thumbnail(&src, &thumb_dir, id, 400, Some(&thumb_quality))
+        } else {
+            crate::services::thumbnail::generate_thumbnail(&src, &thumb_dir, id, 400, Some(&thumb_quality))
+        };
+        if let Err(err) = result {
+            tracing::warn!("Thumbnail generation failed for photo {}: {}", id, err);
+        }
+    });
 
     // Enqueue for AI processing.
     crate::services::worker::enqueue_photo(&state.db, id).await;

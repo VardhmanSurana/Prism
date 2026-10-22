@@ -80,6 +80,8 @@ export interface NLEStore {
   setClipTransition: (clipId: string, transition: Transition | undefined) => void;
   setClipKeyframes: (clipId: string, property: string, keyframes: Keyframe[]) => void;
   addFreezeFrame: (clipId: string, atTime: number) => void;
+  /** Attaches a browser-proxy path to a clip once its background encode finishes. */
+  setClipProxyPath: (clipId: string, proxyPath: string) => void;
 
   // Track actions
   addTrack: (type: 'video' | 'audio' | 'text') => void;

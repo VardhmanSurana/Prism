@@ -4,6 +4,7 @@ import {
   X,
   HardDrive,
   Wifi,
+  Usb,
   Plus,
   Home,
   Image as ImageIcon,
@@ -18,14 +19,18 @@ import {
   ShortcutItem,
   SmartFolder,
 } from './types';
+import { RemovableDevice, removableDeviceUsedRatio } from '../../services/FileFolderBrowserService';
 
 interface BrowserShortcutsProps {
   shortcuts: ShortcutItem[];
   recentFolders?: RecentFolder[];
   smartFolders?: SmartFolder[];
   mounts?: BrowserMount[];
+  removableDevices?: RemovableDevice[];
   externalLocations?: ExternalLocation[];
   activeSmartFolderId?: string | null;
+  /** Current directory, used to highlight the volume the user is browsing. */
+  activePath?: string;
   onShortcutClick: (path: string) => void;
   onRecentClick?: (path: string) => void;
   onSmartFolderClick?: (folder: SmartFolder) => void;
@@ -34,6 +39,27 @@ interface BrowserShortcutsProps {
   onExternalDelete?: (id: string) => void;
   onAddLocation?: () => void;
   variant?: 'inline' | 'sidebar';
+}
+
+/**
+ * formatBytes - Formats a byte count as a compact human readable size.
+ */
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+/**
+ * isDeviceActive - True when the browser is inside the device's mount point.
+ */
+function isDeviceActive(currentPath: string | undefined, mountPath: string): boolean {
+  if (!currentPath) return false;
+  const root = mountPath.replace(/\/+$/, '');
+  if (root === '') return currentPath === mountPath;
+  return currentPath === root || currentPath === mountPath || currentPath.startsWith(`${root}/`);
 }
 
 /**
@@ -63,8 +89,10 @@ export const BrowserShortcuts: React.FC<BrowserShortcutsProps> = ({
   recentFolders = [],
   smartFolders = [],
   mounts = [],
+  removableDevices = [],
   externalLocations = [],
   activeSmartFolderId,
+  activePath,
   onShortcutClick,
   onRecentClick,
   onSmartFolderClick,
@@ -86,6 +114,7 @@ export const BrowserShortcuts: React.FC<BrowserShortcutsProps> = ({
     recentFolders.length > 0 ||
     smartFolders.length > 0 ||
     mounts.length > 0 ||
+    removableDevices.length > 0 ||
     externalLocations.length > 0 ||
     Boolean(onAddLocation);
 
@@ -111,6 +140,60 @@ export const BrowserShortcuts: React.FC<BrowserShortcutsProps> = ({
                     <span className="truncate">{s.name}</span>
                   </button>
                 ))}
+              </div>
+            </section>
+          )}
+
+          {removableDevices.length > 0 && (
+            <section className="space-y-2">
+              <h4 className="text-[11px] font-semibold uppercase tracking-[0.18em] text-white/35">
+                Removable Devices
+              </h4>
+              <div className="space-y-1">
+                {removableDevices.map((device) => {
+                  const usedRatio = removableDeviceUsedRatio(device);
+                  const isActive = isDeviceActive(activePath, device.path);
+                  const hasCapacity = device.totalBytes > 0;
+
+                  return (
+                    <button
+                      key={device.id}
+                      onClick={() => onShortcutClick(device.path)}
+                      title={`${device.path}${device.fstype ? ` · ${device.fstype}` : ''}${
+                        hasCapacity
+                          ? ` · ${formatBytes(device.totalBytes - device.freeBytes)} used of ${formatBytes(device.totalBytes)}`
+                          : ''
+                      }`}
+                      className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-all ${
+                        isActive
+                          ? 'bg-primary/12 text-primary'
+                          : 'text-white/72 hover:bg-white/6 hover:text-white'
+                      }`}
+                    >
+                      <Usb size={14} className="mt-0.5 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="truncate">{device.name}</span>
+                          {hasCapacity && (
+                            <span className="shrink-0 font-mono text-[10px] text-white/35">
+                              {formatBytes(device.freeBytes)} free
+                            </span>
+                          )}
+                        </span>
+                        {hasCapacity && (
+                          <span className="mt-1.5 block h-1 w-full overflow-hidden rounded-full bg-white/10">
+                            <span
+                              className={`block h-full rounded-full transition-all ${
+                                isActive ? 'bg-primary' : 'bg-white/40'
+                              }`}
+                              style={{ width: `${Math.round(usedRatio * 100)}%` }}
+                            />
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           )}

@@ -592,10 +592,7 @@ fn ctc_decode(logits: &[f32], num_classes: usize, timesteps: usize, dict: &[Stri
 pub fn recognize(photo_path: &str) -> Result<OcrResult, String> {
     let sessions = get_sessions()?;
 
-    let bytes = std::fs::read(photo_path)
-        .map_err(|e| format!("Failed to read image {}: {}", photo_path, e))?;
-    let mut img = image::load_from_memory(&bytes)
-        .map_err(|e| format!("Failed to decode image {}: {}", photo_path, e))?;
+    let mut img = crate::services::image_decode::decode_file(std::path::Path::new(photo_path))?;
     let (orig_w_f, orig_h_f) = (img.width() as f32, img.height() as f32);
 
     // ── Detection ────────────────────────────────────────────────────────

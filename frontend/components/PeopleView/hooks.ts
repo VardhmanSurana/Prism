@@ -17,12 +17,14 @@ export function usePeople() {
     setIsLoading(true);
     try {
       const response = await fetch(`${API_BASE}/api/v1/people/`);
-      if (response.ok) {
-        const data = await response.json();
-        setPeople(data);
+      if (!response.ok) {
+        throw new Error(`Failed to fetch people (${response.status})`);
       }
+      const data = await response.json();
+      setPeople(Array.isArray(data) ? data : []);
     } catch (e) {
       console.error('Failed to fetch people', e);
+      setPeople([]);
     } finally {
       setIsLoading(false);
     }
@@ -141,48 +143,57 @@ export function usePersonRename(
 }
 
 
+/**
+ * PendingFace - Mirrors the JSON returned by the backend face triage queue.
+ */
 export interface PendingFace {
   id: number;
   photo_id: number;
-  candidate_person_id: number;
-  best_score: number;
-  face_box_json: string;
-  thumb_filename: string;
-  created_at: string | null;
+  person_id: number | null;
+  candidate_name: string;
+  match_score: number | null;
+  thumbnail: string | null;
+  context_tag: string | null;
+  shot_count: number;
 }
 
 /**
- * usePendingFaces - Hook managing pending faces state.
+ * usePendingFaceQueue - Shared loader/feedback logic for the face triage queue.
  */
-export function usePendingFaces(personId: number | string | null) {
+function usePendingFaceQueue(endpoint: string | null) {
   const [pendingFaces, setPendingFaces] = useState<PendingFace[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
   /**
-   * fetchPendingFaces - Retrieves fetch pending faces.
+   * fetchPendingFaces - Loads pending face assignments from the backend.
    */
   const fetchPendingFaces = useCallback(async () => {
-    if (personId === null) return;
+    if (!endpoint) {
+      setPendingFaces([]);
+      return;
+    }
     setIsLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/api/v1/people/${personId}/pending-faces`);
-      if (response.ok) {
-        const data = await response.json();
-        setPendingFaces(data);
+      const response = await fetch(endpoint);
+      if (!response.ok) {
+        throw new Error(`Failed to fetch pending faces (${response.status})`);
       }
+      const data = await response.json();
+      setPendingFaces(Array.isArray(data) ? data : []);
     } catch (e) {
       console.error('Failed to fetch pending faces', e);
+      setPendingFaces([]);
     } finally {
       setIsLoading(false);
     }
-  }, [personId]);
+  }, [endpoint]);
 
   useEffect(() => {
     fetchPendingFaces();
   }, [fetchPendingFaces]);
 
   /**
-   * submitFeedback - Performs submit feedback.
+   * submitFeedback - Resolves a pending face and drops it from the local queue.
    */
   const submitFeedback = useCallback(async (pendingId: number, decision: 'same' | 'different') => {
     try {
@@ -191,17 +202,33 @@ export function usePendingFaces(personId: number | string | null) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision }),
       });
-      if (response.ok) {
-        // Remove from local list
-        setPendingFaces(prev => prev.filter(item => item.id !== pendingId));
-        return true;
+      if (!response.ok) {
+        throw new Error(`Failed to submit face feedback (${response.status})`);
       }
+      setPendingFaces(prev => prev.filter(item => item.id !== pendingId));
+      return true;
     } catch (e) {
       console.error('Failed to submit feedback', e);
+      return false;
     }
-    return false;
   }, []);
 
   return { pendingFaces, isLoading, fetchPendingFaces, submitFeedback };
+}
+
+/**
+ * usePendingFaces - Pending face assignments for a single person.
+ */
+export function usePendingFaces(personId: number | string | null) {
+  return usePendingFaceQueue(
+    personId === null ? null : `${API_BASE}/api/v1/people/${encodeURIComponent(String(personId))}/pending-faces`
+  );
+}
+
+/**
+ * useAllPendingFaces - Global face triage queue across the whole library.
+ */
+export function useAllPendingFaces() {
+  return usePendingFaceQueue(`${API_BASE}/api/v1/people/pending-faces`);
 }
 

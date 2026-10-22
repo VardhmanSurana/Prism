@@ -66,12 +66,7 @@ pub fn get_engine() -> Result<Arc<SiglipEngine>, String> {
 impl SiglipEngine {
     /// Generate 768-dimensional L2-normalized image embeddings
     pub fn embed_image(&self, photo_path: &str) -> Result<Vec<f32>, String> {
-        let bytes = std::fs::read(photo_path)
-            .map_err(|e| format!("Failed to read {}: {}", photo_path, e))?;
-        let format = image::guess_format(&bytes)
-            .map_err(|e| format!("Unsupported image format for {}: {}", photo_path, e))?;
-        let img = image::load_from_memory_with_format(&bytes, format)
-            .map_err(|e| format!("Failed to decode {}: {}", photo_path, e))?;
+        let img = crate::services::image_decode::decode_file(std::path::Path::new(photo_path))?;
         
         let resized = img.resize_exact(224, 224, FilterType::Triangle).to_rgb8();
         let mut pixel_values = vec![0.0f32; 1 * 3 * 224 * 224];

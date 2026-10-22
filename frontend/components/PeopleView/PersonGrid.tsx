@@ -1,12 +1,13 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Users, Search, ChevronDown, Check, X,
+  Search, ChevronDown, Check, X,
   LayoutGrid, List, Network, Sparkles, CheckCheck,
   ChevronLeft, ChevronRight, UserPlus, EyeOff, Radio
 } from 'lucide-react';
 import { Person } from './types';
 import { PersonCard } from './PersonCard';
+import { useAllPendingFaces } from './hooks';
 import { resolveUrl } from '../../constants';
 
 interface PersonGridProps {
@@ -22,19 +23,22 @@ interface PersonGridProps {
   onEditNameChange: (value: string) => void;
 }
 
-export type CategoryFilter = 'all' | 'favorites' | 'family' | 'studio' | 'uncategorized';
+export type CategoryFilter = 'all' | 'favorites' | 'named' | 'unnamed';
 export type SortMode = 'most_photos' | 'name_asc' | 'recently_added';
 export type ViewMode = 'grid' | 'list' | 'cluster';
 
-export interface PendingTriageCard {
-  id: string | number;
-  candidateName: string;
-  matchScore: number;
-  thumbnail: string;
-  contextTag: string;
-  shotCount: number;
-  personId?: number | string;
-}
+/**
+ * isUnnamedPerson - True when the backend has not resolved a real identity name yet.
+ */
+const isUnnamedPerson = (person: Person) => {
+  const name = person.name.trim();
+  return (
+    name === '' ||
+    name === 'New Person' ||
+    name.startsWith('Person #') ||
+    name.startsWith('Cluster #')
+  );
+};
 
 /**
  * PersonGrid - Prism Confirmed Identities & Face Triage Studio
@@ -88,77 +92,47 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
     });
   };
 
-  // Seed / mock pending face clusters for triage row (simulating InspireFace background queue)
-  const [pendingTriage, setPendingTriage] = useState<PendingTriageCard[]>(() => [
-    {
-      id: 'triage-1',
-      candidateName: 'Pulkit',
-      matchScore: 98.4,
-      thumbnail: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCLjRhkTMbNum1le5_C0M0SRAD2mRr44fyOmTgAn9axDxUrFrdmpZQcMmGuuM7j9ovxCDgNSnmUfM6Ifgo4k3fQzu6BcpFoLWx5B6J1IxE0GWQFOjnMYhZ-uYYf6itscNuavfuepm4_-twnr8lbJ14b8XFbsxdiYBgLF1ljVgqzd8npG1M1oBoUHfEuoUCDbzgeYkZ71Vzh8g4oqcLm1VW67bkzc8xXs6DLi_8ZHGApExqXLFPLZfoZPQ',
-      contextTag: 'Chitrakote Trip',
-      shotCount: 24,
-    },
-    {
-      id: 'triage-2',
-      candidateName: 'Manvik',
-      matchScore: 96.2,
-      thumbnail: 'https://lh3.googleusercontent.com/aida-public/AB6AXuA8lOMso2FjBtpzbhqsGChhxO92P1c3v4pCbP97KrWLQFuED5chUSuAcht2igP8DW2JwzlzQXE8dbyfojRrzgsudWwxIqGtMUKM-iTW8t54T4BsJuLwfGwh4W6ZOvvIoTvHeM-NBZHov0QtMcCMUcJecpJfn_C8r39CxHLxHvalZkwQ8lVlXZ2K-R2LWuCtRX0eC8W7pOPMDCuYUJ2OKKhpOM9J1kmm8aOwGCoJk2ZQ_LoiGPDGclUZcQ',
-      contextTag: 'Geedam Wedding',
-      shotCount: 18,
-    },
-    {
-      id: 'triage-3',
-      candidateName: 'Elena Rostova',
-      matchScore: 94.8,
-      thumbnail: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCKh9nJCmuGEf4-elrxVVkXtrZqppUO1aBWi3BGg_22lXTLQbg8JJJIBNcasFIdXk2FirjCcy8FtWhJ_jBY7FDereDUVFBGUNvpiA__1NQWheSR-VVZGozrW16Euv8ZL2rIRQfhRdUqhpsjcDPV-I2SnFm2fmGITMmg--Ac4hdlHEoJ_mVdHCDlXnLshjFff3xJnR9YnS5sByW9iFEzBjj-5h7NVdszdSesTn0vRCbpMPZky4icK23nWg',
-      contextTag: 'Studio Session #4',
-      shotCount: 12,
-    },
-    {
-      id: 'triage-4',
-      candidateName: 'Aarav Sharma',
-      matchScore: 91.5,
-      thumbnail: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCPDVhwkS2vvxLLr8aY7DHKpIgvhg5jkajzOzE82MHCwzbKJZOjbdvWgxzvh8TjfbAvzxnZYJPsLgeZBRosx-sqfHFr2PpOXgfkwl2fyiqR4pwwUs6e_ICftKNZaj_TToRX-lhuv2X2ZFyIZHWpChoEljKOJF0s1bDO_jES6DBmNArrCqVUfVsYTZXRURp5VxSBkxkxIR04Uniaw6O7gTlUxHQkHokbFj6QOhvjHmfmPSY6QXzCUgTUew',
-      contextTag: 'River Excursion',
-      shotCount: 9,
-    },
-  ]);
+  // Live face triage queue from the backend
+  const { pendingFaces, fetchPendingFaces, submitFeedback } = useAllPendingFaces();
+  const unassignedFaces = useMemo(
+    () => pendingFaces.filter((face) => face.person_id === null),
+    [pendingFaces]
+  );
 
   // Track ref for horizontal scrolling
   const triageTrackRef = useRef<HTMLDivElement>(null);
 
-  // Sync triage candidates with loaded people if candidate matches existing person
-  useEffect(() => {
-    if (people.length > 0) {
-      setPendingTriage((prev) =>
-        prev.map((card) => {
-          const match = people.find(
-            (p) => p.name.toLowerCase() === card.candidateName.toLowerCase()
-          );
-          if (match && match.cover_face_thumbnail) {
-            return {
-              ...card,
-              personId: match.uuid || match.id,
-              thumbnail: match.cover_face_thumbnail ? resolveUrl(match.cover_face_thumbnail) : card.thumbnail,
-            };
-          }
-          return card;
-        })
-      );
-    }
-  }, [people]);
-
-  // Handle triage actions
-  const handleConfirmTriage = (id: string | number) => {
-    setPendingTriage((prev) => prev.filter((item) => item.id !== id));
+  // Handle triage actions against the persisted pending_faces queue
+  const handleConfirmTriage = async (pendingId: number) => {
+    await submitFeedback(pendingId, 'same');
+    onRefresh();
   };
 
-  const handleDismissTriage = (id: string | number) => {
-    setPendingTriage((prev) => prev.filter((item) => item.id !== id));
+  const handleDismissTriage = async (pendingId: number) => {
+    await submitFeedback(pendingId, 'different');
+    onRefresh();
   };
 
-  const handleAcceptAllHighConfidence = () => {
-    setPendingTriage([]);
+  const handleAcceptAllHighConfidence = async () => {
+    const highConfidence = pendingFaces.filter(
+      (face) => face.person_id !== null && (face.match_score ?? 0) >= 90
+    );
+    await Promise.all(highConfidence.map((face) => submitFeedback(face.id, 'same')));
+    onRefresh();
+  };
+
+  const handleCreateIdentityFromUnassigned = async () => {
+    const candidate = unassignedFaces[0];
+    if (!candidate) return;
+    await submitFeedback(candidate.id, 'different');
+    onRefresh();
+  };
+
+  const handleDismissUnassigned = async () => {
+    const candidate = unassignedFaces[0];
+    if (!candidate) return;
+    await submitFeedback(candidate.id, 'same');
+    onRefresh();
   };
 
   const handleScrollTriage = (direction: 'left' | 'right') => {
@@ -171,6 +145,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
   const handleTriggerScan = () => {
     setIsScanning(true);
     onRefresh();
+    fetchPendingFaces();
     setTimeout(() => {
       setIsScanning(false);
     }, 2000);
@@ -186,31 +161,13 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
       result = result.filter((p) => p.name.toLowerCase().includes(q));
     }
 
-    // Category filter
+    // Category filter (derived from real backend people data)
     if (categoryFilter === 'favorites') {
       result = result.filter((p) => favoriteIds.has(String(p.uuid || p.id)) || p.is_favorite);
-    } else if (categoryFilter === 'family') {
-      result = result.filter(
-        (p) =>
-          p.category === 'family' ||
-          p.name.toLowerCase().includes('manvik') ||
-          p.name.toLowerCase().includes('pulkit')
-      );
-    } else if (categoryFilter === 'studio') {
-      result = result.filter(
-        (p) =>
-          p.category === 'studio' ||
-          p.name.toLowerCase().includes('elena') ||
-          p.name.toLowerCase().includes('marco') ||
-          p.name.toLowerCase().includes('sofia')
-      );
-    } else if (categoryFilter === 'uncategorized') {
-      result = result.filter(
-        (p) =>
-          p.name.startsWith('Person #') ||
-          p.name.startsWith('Cluster #') ||
-          p.category === 'uncategorized'
-      );
+    } else if (categoryFilter === 'named') {
+      result = result.filter((p) => !isUnnamedPerson(p));
+    } else if (categoryFilter === 'unnamed') {
+      result = result.filter((p) => isUnnamedPerson(p));
     }
 
     // Sorting
@@ -265,7 +222,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                   <span className="text-[#d0c4be]">{people.length} Identified</span>
                   <span className="text-[#998f8a] opacity-50">/</span>
                   <span className="px-2 py-0.5 rounded-full bg-[#c6c6c7]/10 text-[#c6c6c7] text-[11px] font-medium border border-white/[0.06]">
-                    {pendingTriage.length} Pending Triage
+                    {pendingFaces.length} Pending Triage
                   </span>
                 </div>
               </div>
@@ -434,9 +391,8 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                 [
                   { id: 'all', label: 'All' },
                   { id: 'favorites', label: 'Favorites ⭐' },
-                  { id: 'family', label: 'Family' },
-                  { id: 'studio', label: 'Clients & Studio' },
-                  { id: 'uncategorized', label: 'Uncategorized' },
+                  { id: 'named', label: 'Named' },
+                  { id: 'unnamed', label: 'Unnamed' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -513,7 +469,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
         </section>
 
         {/* ── 3. Pending Face Clusters: Requires Confirmation (Triage Section) ── */}
-        {pendingTriage.length > 0 && (
+        {pendingFaces.length > 0 && (
           <section className="flex flex-col gap-3 p-5 rounded-2xl bg-[#100e0d] border border-white/[0.05] shadow-xl relative overflow-hidden mt-4">
             {/* Ambient light bloom inside card */}
             <div className="absolute -top-24 right-1/3 w-80 h-40 bg-[#2c2928]/30 rounded-full blur-[80px] pointer-events-none" />
@@ -526,7 +482,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                     Pending Face Clusters
                   </h2>
                   <span className="px-2 py-0.5 rounded-full bg-[#c6c6c7]/10 text-[#c6c6c7] text-[11px] font-mono border border-white/[0.06]">
-                    {pendingTriage.length} Pending Triage
+                    {pendingFaces.length} Pending Triage
                   </span>
                 </div>
                 <p className="text-xs text-[#a8a29e] mt-1 max-w-2xl leading-relaxed">
@@ -588,7 +544,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                 ref={triageTrackRef}
                 className="z-10 pt-2 flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-none"
               >
-                {pendingTriage.map((card) => (
+                {pendingFaces.map((card) => (
                   <motion.div
                     key={card.id}
                     layout
@@ -599,28 +555,38 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                   >
                     {/* Card 4:5 Thumbnail with confidence pill */}
                     <div className="relative w-full aspect-[4/5] rounded-lg overflow-hidden bg-[#2c2928]">
-                      <img
-                        src={card.thumbnail}
-                        alt={card.candidateName}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          (e.currentTarget as HTMLImageElement).src =
-                            'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80';
-                        }}
-                      />
-                      <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-[#100e0d]/85 backdrop-blur-md text-[10px] font-mono text-[#c6c6c7] flex items-center gap-1 border border-white/[0.08]">
-                        <Sparkles size={11} className="text-[#c6c6c7]" />
-                        <span>{card.matchScore}% Match</span>
-                      </div>
-                      <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-[#100e0d]/85 backdrop-blur-md text-[10px] font-mono text-[#e7e1df] truncate max-w-[90%] border border-white/[0.06]">
-                        {card.contextTag} · {card.shotCount} shots
-                      </div>
+                      {card.thumbnail ? (
+                        <img
+                          src={resolveUrl(card.thumbnail)}
+                          alt={card.candidate_name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-[#998f8a]">
+                          <UserPlus size={24} />
+                        </div>
+                      )}
+                      {card.match_score !== null && (
+                        <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-[#100e0d]/85 backdrop-blur-md text-[10px] font-mono text-[#c6c6c7] flex items-center gap-1 border border-white/[0.08]">
+                          <Sparkles size={11} className="text-[#c6c6c7]" />
+                          <span>{card.match_score}% Match</span>
+                        </div>
+                      )}
+                      {card.context_tag && (
+                        <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-[#100e0d]/85 backdrop-blur-md text-[10px] font-mono text-[#e7e1df] truncate max-w-[90%] border border-white/[0.06]">
+                          {card.context_tag} · {card.shot_count} {card.shot_count === 1 ? 'shot' : 'shots'}
+                        </div>
+                      )}
                     </div>
 
                     {/* Candidate Identity Prompt */}
                     <div className="flex flex-col mt-2.5">
                       <div className="flex items-center justify-between w-full px-2 py-1 rounded-md bg-[#2c2928] text-[#e7e1df] text-xs font-serif">
-                        <span className="truncate">Is this {card.candidateName}?</span>
+                        <span className="truncate">
+                          {card.person_id !== null
+                            ? `Is this ${card.candidate_name}?`
+                            : 'Unassigned face cluster'}
+                        </span>
                         <ChevronDown size={14} className="text-[#998f8a] shrink-0 ml-1" />
                       </div>
 
@@ -628,63 +594,67 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                       <div className="flex items-center gap-1.5 mt-2">
                         <button
                           type="button"
-                          onClick={() => handleConfirmTriage(card.id)}
+                          onClick={() =>
+                            card.person_id !== null
+                              ? handleConfirmTriage(card.id)
+                              : handleDismissTriage(card.id)
+                          }
                           className="flex-1 flex items-center justify-center gap-1 py-1 rounded-md bg-[#c6c6c7] text-[#2f3131] hover:bg-[#e2e2e2] text-xs font-medium transition-colors shadow-sm cursor-pointer"
-                          title="Confirm Identity"
+                          title={card.person_id !== null ? 'Confirm Identity' : 'Create new identity'}
                         >
                           <Check size={13} />
-                          <span>Confirm</span>
+                          <span>{card.person_id !== null ? 'Confirm' : 'New Identity'}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDismissTriage(card.id)}
-                          className="w-7 h-7 flex items-center justify-center rounded-md bg-[#2c2928] hover:bg-[#93000a]/20 text-[#998f8a] hover:text-[#ffb4ab] transition-colors cursor-pointer"
-                          title="Reject Match"
-                        >
-                          <X size={14} />
-                        </button>
+                        {card.person_id !== null && (
+                          <button
+                            type="button"
+                            onClick={() => handleDismissTriage(card.id)}
+                            className="w-7 h-7 flex items-center justify-center rounded-md bg-[#2c2928] hover:bg-[#93000a]/20 text-[#998f8a] hover:text-[#ffb4ab] transition-colors cursor-pointer"
+                            title="Reject Match"
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </motion.div>
                 ))}
 
-                {/* Unidentified Cluster Card */}
-                <div className="w-[210px] shrink-0 flex flex-col p-2.5 rounded-xl bg-[#151312] border border-dashed border-white/[0.1] hover:border-white/[0.2] transition-all justify-between">
-                  <div className="relative w-full aspect-[4/5] rounded-lg overflow-hidden bg-[#1d1b1a] flex flex-col items-center justify-center text-center p-3">
-                    <div className="w-12 h-12 rounded-full bg-[#2c2928] flex items-center justify-center mb-2 text-[#998f8a]">
-                      <UserPlus size={22} />
+                {/* Unassigned cluster summary (only when the queue has unidentified faces) */}
+                {unassignedFaces.length > 0 && (
+                  <div className="w-[210px] shrink-0 flex flex-col p-2.5 rounded-xl bg-[#151312] border border-dashed border-white/[0.1] hover:border-white/[0.2] transition-all justify-between">
+                    <div className="relative w-full aspect-[4/5] rounded-lg overflow-hidden bg-[#1d1b1a] flex flex-col items-center justify-center text-center p-3">
+                      <div className="w-12 h-12 rounded-full bg-[#2c2928] flex items-center justify-center mb-2 text-[#998f8a]">
+                        <UserPlus size={22} />
+                      </div>
+                      <span className="text-xs font-serif text-[#e7e1df] leading-tight">
+                        Unidentified Cluster
+                      </span>
+                      <span className="text-[10px] font-mono text-[#a8a29e] mt-1">
+                        {unassignedFaces.length} unassigned {unassignedFaces.length === 1 ? 'face' : 'faces'} awaiting identity
+                      </span>
                     </div>
-                    <span className="text-xs font-serif text-[#e7e1df] leading-tight">
-                      Unidentified Cluster
-                    </span>
-                    <span className="text-[10px] font-mono text-[#a8a29e] mt-1">
-                      15 unassigned faces in Import #409
-                    </span>
-                  </div>
 
-                  <div className="flex flex-col mt-2.5 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        console.log('Create identity clicked');
-                      }}
-                      className="flex items-center justify-center gap-1 w-full px-2 py-1 rounded-md bg-[#2c2928] text-[#e7e1df] text-xs font-medium hover:bg-[#373433] transition-colors border border-white/[0.06] cursor-pointer"
-                    >
-                      <UserPlus size={13} className="text-[#c6c6c7]" />
-                      <span>Create Identity</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        console.log('Ignore cluster clicked');
-                      }}
-                      className="flex items-center justify-center gap-1 w-full py-1 rounded-md bg-transparent hover:bg-[#211f1e] text-[#998f8a] hover:text-[#e7e1df] text-xs transition-colors cursor-pointer"
-                    >
-                      <EyeOff size={13} />
-                      <span>Ignore</span>
-                    </button>
+                    <div className="flex flex-col mt-2.5 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleCreateIdentityFromUnassigned}
+                        className="flex items-center justify-center gap-1 w-full px-2 py-1 rounded-md bg-[#2c2928] text-[#e7e1df] text-xs font-medium hover:bg-[#373433] transition-colors border border-white/[0.06] cursor-pointer"
+                      >
+                        <UserPlus size={13} className="text-[#c6c6c7]" />
+                        <span>Create Identity</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDismissUnassigned}
+                        className="flex items-center justify-center gap-1 w-full py-1 rounded-md bg-transparent hover:bg-[#211f1e] text-[#998f8a] hover:text-[#e7e1df] text-xs transition-colors cursor-pointer"
+                      >
+                        <EyeOff size={13} />
+                        <span>Ignore</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </section>

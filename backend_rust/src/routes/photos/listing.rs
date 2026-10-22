@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{Json, Response},
 };
 use serde::Deserialize;
@@ -11,6 +11,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::models::Photo;
 use crate::services::thumbnail::{generate_thumbnail, generate_vault_thumbnail};
+use crate::services::video_thumb::{generate_animated_preview, generate_video_thumbnail_with_duration};
 use crate::AppState;
 use super::find_photo_by_id_or_uuid;
 
@@ -391,25 +392,117 @@ pub struct ThumbnailQuery {
     pub size: Option<u32>,
 }
 
-/// get_photo_thumbnail - Retrieves get photo thumbnail.
+/// get_photo_thumbnail - Retrieves photo thumbnail.
+/// Implements fast-path cache hits (bypassing content resolution), conditional ETag matching,
+/// fast single-pass video thumbnailing, and explicit dimension respect.
 pub async fn get_photo_thumbnail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(query): Query<ThumbnailQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
 
-    let max_dim = query.size.unwrap_or(400).clamp(64, 2048);
+    let default_dim = match state.config.thumb_quality.as_str() {
+        "fast" => 256,
+        "quality" => 800,
+        _ => 400,
+    };
+    let max_dim = query.size.unwrap_or(default_dim).clamp(64, 2048);
     let thumbnails_dir = state.config.thumbnails_dir.clone();
     let photo_id = photo.id;
     let thumb_quality = state.config.thumb_quality.clone();
+    let is_video = photo.is_video();
+    let video_duration = photo.duration;
 
-    // Vaulted photos: the decrypted thumbnail is encrypted-at-rest in the
-    // thumbnails dir (AES-256-GCM, `.thumb_enc`) so no plaintext image ever
-    // persists on disk; it is decrypted back into memory on every request.
+    let thumb_filename = if max_dim == 400 {
+        format!("{}_thumb.jpg", photo_id)
+    } else {
+        format!("{}_thumb_{}.jpg", photo_id, max_dim)
+    };
+    let thumb_path = thumbnails_dir.join(&thumb_filename);
+
+    // ── Fast path: Plaintext thumbnail already exists on disk ─────────
+    if !photo.is_locked && thumb_path.exists() {
+        let etag = format!("\"thumb-{}-{}-{}\"", photo_id, max_dim, photo.hash.as_deref().unwrap_or("0"));
+        if let Some(if_none_match) = headers.get(header::IF_NONE_MATCH) {
+            if if_none_match == etag.as_str() {
+                return Ok(Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header(header::ETAG, etag)
+                    .header(header::CACHE_CONTROL, "private, max-age=86400, stale-while-revalidate=604800")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(axum::body::Body::empty())
+                    .unwrap());
+            }
+        }
+
+        let file = File::open(&thumb_path)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        return Ok(Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::ETAG, etag)
+            .header(header::CACHE_CONTROL, "private, max-age=86400, stale-while-revalidate=604800")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(axum::body::Body::from_stream(ReaderStream::new(file)))
+            .unwrap());
+    }
+
+    // ── Vault fast path: cached encrypted thumbnail exists ─────────────
+    if photo.is_locked {
+        let enc_thumb_filename = if max_dim == 400 {
+            format!("{}_thumb.jpg.thumb_enc", photo_id)
+        } else {
+            format!("{}_thumb_{}.jpg.thumb_enc", photo_id, max_dim)
+        };
+        let enc_thumb_path = thumbnails_dir.join(&enc_thumb_filename);
+
+        if enc_thumb_path.exists() {
+            let key = crate::services::vault_crypto::get_vault().get_key().ok_or((
+                StatusCode::LOCKED,
+                "Vault is locked. Unlock the vault to view this photo.".to_string(),
+            ))?;
+            let plain = tokio::task::spawn_blocking(move || {
+                crate::services::vault_crypto::VaultManager::decrypt_file(
+                    std::path::Path::new(&enc_thumb_path),
+                    &key,
+                )
+            })
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+            return Ok(Response::builder()
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(axum::body::Body::from(plain))
+                .unwrap());
+        }
+    }
+
+    // ── Cache miss: Generate thumbnail on demand ───────────────────────
     let content = resolve_photo_content(&photo).await?;
 
-    let (thumb_path, thumb_bytes) = match content {
+    let (target_path, thumb_bytes) = match content {
+        PhotoContent::File(source_path) if is_video => {
+            let target = tokio::task::spawn_blocking(move || {
+                generate_video_thumbnail_with_duration(
+                    &source_path,
+                    &thumbnails_dir,
+                    photo_id,
+                    max_dim,
+                    Some(&thumb_quality),
+                    video_duration,
+                )
+            })
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            (target, None)
+        }
         PhotoContent::File(source_path) => {
             let source_path_clone = source_path.clone();
             let target = tokio::task::spawn_blocking(move || {
@@ -445,19 +538,71 @@ pub async fn get_photo_thumbnail(
         }
     };
 
-    let body = if let Some(bytes) = thumb_bytes {
-        axum::body::Body::from(bytes)
+    if let Some(bytes) = thumb_bytes {
+        Ok(Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(axum::body::Body::from(bytes))
+            .unwrap())
     } else {
-        let file = File::open(&thumb_path)
+        let etag = format!("\"thumb-{}-{}-{}\"", photo_id, max_dim, photo.hash.as_deref().unwrap_or("0"));
+        let file = File::open(&target_path)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        axum::body::Body::from_stream(ReaderStream::new(file))
+        Ok(Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::ETAG, etag)
+            .header(header::CACHE_CONTROL, "private, max-age=86400, stale-while-revalidate=604800")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(axum::body::Body::from_stream(ReaderStream::new(file)))
+            .unwrap())
+    }
+}
+
+/// get_photo_animated - Serves the short animated WebP hover preview for a
+/// video, generating and caching it on first request.
+pub async fn get_photo_animated(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, (StatusCode, String)> {
+    let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+    if !photo.is_video() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Animated previews exist only for videos".to_string(),
+        ));
+    }
+
+    let source_path = match resolve_photo_content(&photo).await? {
+        PhotoContent::File(path) => path,
+        // Locked media never writes plaintext derivatives to disk.
+        PhotoContent::DecryptedBytes(..) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                "Animated previews are unavailable for locked media".to_string(),
+            ));
+        }
     };
 
+    let thumbnails_dir = state.config.thumbnails_dir.clone();
+    let photo_id = photo.id;
+    let preview_path = tokio::task::spawn_blocking(move || {
+        generate_animated_preview(&source_path, &thumbnails_dir, photo_id)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let file = File::open(&preview_path)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
     Ok(Response::builder()
-        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CACHE_CONTROL, "private, max-age=86400")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .body(body)
+        .body(axum::body::Body::from_stream(ReaderStream::new(file)))
         .unwrap())
 }
 

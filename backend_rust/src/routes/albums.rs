@@ -59,26 +59,146 @@ pub async fn find_album_by_id_or_uuid(
     album_opt.ok_or((StatusCode::NOT_FOUND, "Album not found".to_string()))
 }
 
-/// list_albums - Retrieves list albums.
+/// list_albums - Lists user-created (non-smart) albums.
 pub async fn list_albums(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Album>>, (StatusCode, String)> {
-    let albums = sqlx::query_as::<_, Album>("SELECT * FROM albums ORDER BY name ASC")
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let albums = sqlx::query_as::<_, Album>(
+        "SELECT * FROM albums WHERE COALESCE(is_smart, 0) = 0 ORDER BY name ASC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(albums))
 }
 
-/// list_smart_albums - Retrieves list smart albums.
+/// System smart album definitions — filters are evaluated against the photos table.
+struct SystemSmartAlbum {
+    key: &'static str,
+    name: &'static str,
+    filter: &'static str,
+}
+
+const SYSTEM_SMART_ALBUMS: [SystemSmartAlbum; 7] = [
+    SystemSmartAlbum {
+        key: "favorites",
+        name: "Favorites & Starred",
+        filter: "is_favorite = 1",
+    },
+    SystemSmartAlbum {
+        key: "videos",
+        name: "Videos",
+        filter: "mime_type LIKE 'video/%'",
+    },
+    SystemSmartAlbum {
+        key: "recent",
+        name: "Recently Added",
+        filter: "date(COALESCE(date_taken, date)) >= date('now', '-30 days')",
+    },
+    SystemSmartAlbum {
+        key: "panoramas",
+        name: "Panoramas & Ultra-Wide",
+        filter: "aspect_ratio > 2.5",
+    },
+    SystemSmartAlbum {
+        key: "screenshots",
+        name: "Screenshots & Captures",
+        filter: "(filename LIKE '%creenshot%' OR filename LIKE '%Screen Shot%')",
+    },
+    SystemSmartAlbum {
+        key: "documents",
+        name: "Documents & OCR",
+        filter: "(mime_type LIKE 'application/%' OR filename LIKE '%.pdf')",
+    },
+    SystemSmartAlbum {
+        key: "places",
+        name: "Places & Geotags",
+        filter: "(latitude IS NOT NULL AND longitude IS NOT NULL)",
+    },
+];
+
+/// smart_filter - Maps a smart album key to its SQL predicate.
+fn smart_filter(smart_type: &str) -> &'static str {
+    SYSTEM_SMART_ALBUMS
+        .iter()
+        .find(|def| def.key == smart_type)
+        .map(|def| def.filter)
+        .unwrap_or("1=1")
+}
+
+/// photo_thumbnail_url - Builds the canonical thumbnail URL for a photo row.
+fn photo_thumbnail_url(uuid: Option<&str>, id: i64) -> String {
+    match uuid {
+        Some(uuid) if !uuid.is_empty() => format!("/api/v1/photos/{}/thumbnail", uuid),
+        _ => format!("/api/v1/photos/{}/thumbnail", id),
+    }
+}
+
+/// list_smart_albums - Returns system smart albums with live counts and covers,
+/// plus any user-defined smart albums stored in the database.
 pub async fn list_smart_albums(
     State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<Album>>, (StatusCode, String)> {
-    let albums = sqlx::query_as::<_, Album>("SELECT * FROM albums WHERE is_smart = 1 ORDER BY name ASC")
-        .fetch_all(&state.db)
+) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
+    let mut albums: Vec<Value> = Vec::new();
+
+    for def in SYSTEM_SMART_ALBUMS.iter() {
+        let count: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND ({})",
+            def.filter
+        ))
+        .fetch_one(&state.db)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .unwrap_or(0);
+
+        if count == 0 {
+            continue;
+        }
+
+        let cover: Option<(Option<String>, i64)> = sqlx::query_as(&format!(
+            "SELECT uuid, id FROM photos WHERE is_trash = 0 AND ({}) \
+             ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT 1",
+            def.filter
+        ))
+        .fetch_optional(&state.db)
+        .await
+        .unwrap_or(None);
+
+        albums.push(json!({
+            "id": def.key,
+            "uuid": Value::Null,
+            "name": def.name,
+            "type": "smart",
+            "is_smart": true,
+            "smart_type": def.key,
+            "cover_url": cover.map(|(uuid, id)| photo_thumbnail_url(uuid.as_deref(), id)),
+            "photo_count": count,
+        }));
+    }
+
+    let stored = sqlx::query_as::<_, Album>(
+        "SELECT * FROM albums WHERE is_smart = 1 ORDER BY name ASC",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    for album in stored {
+        let key = album.smart_type.clone().unwrap_or_else(|| album.name.clone());
+        if SYSTEM_SMART_ALBUMS.iter().any(|def| def.key == key) {
+            continue;
+        }
+        albums.push(json!({
+            "id": album.uuid.clone().unwrap_or(key.clone()),
+            "uuid": album.uuid,
+            "name": album.name,
+            "type": "smart",
+            "is_smart": true,
+            "smart_type": key,
+            "cover_url": album.cover_url,
+            "photo_count": album.photo_count,
+        }));
+    }
 
     Ok(Json(albums))
 }
@@ -384,7 +504,7 @@ pub async fn get_smart_album_photos_by_id(
 
     let photos = sqlx::query_as::<_, crate::models::Photo>(
         "SELECT p.* FROM photos p
-         JOIN photo_albums pa ON pa.photo_id = pa.album_id
+         JOIN photo_albums pa ON pa.photo_id = p.id
          WHERE pa.album_id = ? AND p.is_trash = 0
          ORDER BY p.date_taken DESC NULLS LAST
          LIMIT ? OFFSET ?"
@@ -398,7 +518,8 @@ pub async fn get_smart_album_photos_by_id(
 
     Json(json!({
         "photos": photos.iter().map(|p| json!({
-            "id": p.id, "filename": p.filename, "path": p.path,
+            "id": p.id, "uuid": p.uuid, "filename": p.filename, "path": p.path,
+            "url": photo_thumbnail_url(p.uuid.as_deref(), p.id),
             "date_taken": p.date_taken, "width": p.width, "height": p.height,
         })).collect::<Vec<_>>(),
         "total": photos.len(),
@@ -414,18 +535,11 @@ pub async fn get_smart_album_photos(
     Path(smart_type): Path<String>,
 ) -> Json<Value> {
     let limit: i64 = 100;
-    let filter = match smart_type.as_str() {
-        "favorites" => "is_favorite = 1",
-        "videos" => "mime_type LIKE 'video/%'",
-        "recent" => "1=1 ORDER BY upload_date DESC",
-        "panoramas" => "aspect_ratio > 2.5",
-        "selfies" => "1=1",
-        _ => "1=1",
-    };
+    let filter = smart_filter(&smart_type);
 
     let photos = sqlx::query_as::<_, crate::models::Photo>(
         &format!(
-            "SELECT * FROM photos WHERE is_trash = 0 AND {} ORDER BY date_taken DESC NULLS LAST LIMIT ?",
+            "SELECT * FROM photos WHERE is_trash = 0 AND ({}) ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT ?",
             filter
         )
     )
@@ -436,8 +550,11 @@ pub async fn get_smart_album_photos(
 
     Json(json!({
         "photos": photos.iter().map(|p| json!({
-            "id": p.id, "filename": p.filename, "path": p.path,
-            "date_taken": p.date_taken, "width": p.width, "height": p.height,
+            "id": p.id, "uuid": p.uuid, "filename": p.filename, "path": p.path,
+            "url": photo_thumbnail_url(p.uuid.as_deref(), p.id),
+            "width": p.width, "height": p.height, "aspect_ratio": p.aspect_ratio,
+            "date": p.date, "date_taken": p.date_taken, "mime_type": p.mime_type,
+            "is_favorite": p.is_favorite,
         })).collect::<Vec<_>>(),
         "total": photos.len(),
         "smart_type": smart_type,

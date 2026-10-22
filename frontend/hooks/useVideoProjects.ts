@@ -18,7 +18,9 @@ export interface VideoProject {
   width: number;
   height: number;
   fps: number;
+  status?: string | null;
   cover_photo_id: number | null;
+  project_json?: unknown;
   created_at: string;
   updated_at: string;
 }
@@ -27,7 +29,13 @@ interface UseVideoProjectsReturn {
   projects: VideoProject[];
   isLoading: boolean;
   error: string | null;
-  createProject: (name: string, width: number, height: number, fps: number) => Promise<VideoProject>;
+  createProject: (
+    name: string,
+    width: number,
+    height: number,
+    fps: number,
+    projectJson?: string
+  ) => Promise<VideoProject>;
   renameProject: (id: number | string, name: string) => Promise<void>;
   deleteProject: (id: number | string) => Promise<void>;
   refresh: () => Promise<void>;
@@ -76,8 +84,14 @@ export function useVideoProjects(): UseVideoProjectsReturn {
   }, []);
 
   const createProject = useCallback(
-    async (name: string, width: number, height: number, fps: number): Promise<VideoProject> => {
-      const body = { name, width, height, fps };
+    async (
+      name: string,
+      width: number,
+      height: number,
+      fps: number,
+      projectJson?: string
+    ): Promise<VideoProject> => {
+      const body = { name, width, height, fps, project_json: projectJson };
       const created = await apiClient.post<VideoProject>('/api/v1/nle/projects', body);
       // Non-optimistic: insert at top after confirmed response
       setProjects((prev) => [created, ...prev]);

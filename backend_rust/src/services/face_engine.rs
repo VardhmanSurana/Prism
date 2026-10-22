@@ -266,15 +266,9 @@ pub fn unload() -> bool {
 pub async fn scan_faces(photo_path: &str) -> Result<Vec<DetectedFace>, String> {
     let engine = get_engine().await?;
 
-    // Content-sniff the format instead of trusting the extension — photos
-    // with mislabeled extensions (e.g. JPEG named .png) are common in real
-    // libraries, and image::open() guesses by extension only.
-    let bytes = std::fs::read(photo_path)
-        .map_err(|e| format!("Failed to read {}: {}", photo_path, e))?;
-    let format = image::guess_format(&bytes)
-        .map_err(|e| format!("Unsupported image format for {}: {}", photo_path, e))?;
-    let img = image::load_from_memory_with_format(&bytes, format)
-        .map_err(|e| format!("Failed to decode {}: {}", photo_path, e))?;
+    // Content-sniffing happens inside the decoder (mislabeled extensions are
+    // common in real libraries) and it also transcodes HEIC/HEIF.
+    let img = crate::services::image_decode::decode_file(std::path::Path::new(photo_path))?;
     let (width, height) = (img.width(), img.height());
 
     let engine = engine.clone();

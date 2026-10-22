@@ -28,7 +28,7 @@ export const useAlbums = (): UseAlbumsReturn => {
   const [isLoading, setIsLoading] = useState(false);
 
   /**
-   * fetchAlbums - Retrieves fetch albums.
+   * fetchAlbums - Loads custom albums and live smart albums from the backend.
    */
   const fetchAlbums = useCallback(async () => {
     try {
@@ -36,13 +36,14 @@ export const useAlbums = (): UseAlbumsReturn => {
         fetch(`${API_BASE}/api/v1/albums/`),
         fetch(`${API_BASE}/api/v1/albums/smart`),
       ]);
-      const customData = await customRes.json();
-      const smartData = await smartRes.json();
-      const customAlbums = Array.isArray(customData) ? customData : [];
-      const smartAlbums = Array.isArray(smartData) ? smartData : [];
+      const customData = customRes.ok ? await customRes.json() : [];
+      const smartData = smartRes.ok ? await smartRes.json() : [];
+      const customAlbums: Album[] = Array.isArray(customData) ? customData : [];
+      const smartAlbums: SmartAlbum[] = Array.isArray(smartData) ? smartData : [];
       setAlbums([...smartAlbums, ...customAlbums]);
     } catch (e) {
       console.error('Failed to fetch albums', e);
+      setAlbums([]);
     }
   }, []);
 
@@ -51,7 +52,7 @@ export const useAlbums = (): UseAlbumsReturn => {
   }, [fetchAlbums]);
 
   /**
-   * fetchAlbumPhotos - Retrieves fetch album photos.
+   * fetchAlbumPhotos - Loads the photos that belong to an album or smart album.
    */
   const fetchAlbumPhotos = useCallback(async (album: Album | SmartAlbum) => {
     setIsLoading(true);
@@ -59,7 +60,8 @@ export const useAlbums = (): UseAlbumsReturn => {
     try {
       let url: string;
       if (album.type === 'smart') {
-        url = `${API_BASE}/api/v1/albums/smart/photos?album_id=${encodeURIComponent(String(album.id))}`;
+        const smartType = album.smart_type || String(album.id);
+        url = `${API_BASE}/api/v1/albums/smart/${encodeURIComponent(smartType)}/photos`;
       } else {
         url = `${API_BASE}/api/v1/albums/${album.id}/photos`;
       }

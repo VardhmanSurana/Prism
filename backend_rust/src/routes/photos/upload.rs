@@ -497,6 +497,9 @@ pub async fn import_from_url(
 
     let p_key = photo.uuid.as_deref().unwrap_or(&photo.id.to_string()).to_string();
     photo.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
+    if is_video {
+        photo.animated_url = Some(format!("/api/v1/photos/{}/animated", p_key));
+    }
 
     if photo.date_taken.is_none() {
         photo.date_taken = Some(Utc::now());
@@ -518,13 +521,21 @@ pub async fn import_from_url(
     )
     .await;
 
-    // Pre-generate thumbnail in background
+    // Pre-generate thumbnail in background. Videos need the ffmpeg frame
+    // extractor; the image decoder cannot read their containers.
     let src_path = target_path.clone();
     let thumb_dir = state.config.thumbnails_dir.clone();
     let photo_id = photo.id;
     let thumb_quality = state.config.thumb_quality.clone();
     tokio::task::spawn_blocking(move || {
-        let _ = crate::services::thumbnail::generate_thumbnail(&src_path, &thumb_dir, photo_id, 400, Some(&thumb_quality));
+        let result = if is_video {
+            crate::services::video_thumb::generate_video_thumbnail(&src_path, &thumb_dir, photo_id, 400, Some(&thumb_quality))
+        } else {
+            crate::services::thumbnail::generate_thumbnail(&src_path, &thumb_dir, photo_id, 400, Some(&thumb_quality))
+        };
+        if let Err(err) = result {
+            tracing::warn!("Thumbnail generation failed for photo {}: {}", photo_id, err);
+        }
     });
 
     // Enqueue for 4-stage AI processing

@@ -124,11 +124,20 @@ impl Photo {
         self.uuid.as_deref().unwrap_or(&self.id.to_string()).to_string()
     }
 
+    /// True when this row is a video; MIME is the fallback for legacy rows that
+    /// predate `file_type`.
+    pub fn is_video(&self) -> bool {
+        self.file_type == "video" || self.mime_type.starts_with("video/")
+    }
+
     /// Normalizes display fields: ensures standard thumbnail URL, date_taken fallback, and date synchronization
     pub fn normalize_display_fields(&mut self) {
         let p_key = self.key();
         if self.url.as_deref().unwrap_or("").is_empty() {
             self.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
+        }
+        if self.is_video() && self.animated_url.as_deref().unwrap_or("").is_empty() {
+            self.animated_url = Some(format!("/api/v1/photos/{}/animated", p_key));
         }
         if self.date_taken.is_none() {
             self.date_taken = self.upload_date.or(Some(Utc::now()));

@@ -51,7 +51,11 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
       return `${photo.fps}fps`;
     }
     if (isVideo) {
-      return '4K';
+      // Derive the resolution badge from the probe instead of claiming 4K.
+      if (photo.height >= 2000) return '4K';
+      if (photo.height >= 1000) return '1080p';
+      if (photo.height > 0) return `${photo.height}p`;
+      return null;
     }
     return null;
   })();

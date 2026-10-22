@@ -271,6 +271,8 @@ export const FileFolderBrowserDialog: React.FC = () => {
                 recentFolders={browser.recentFolders}
                 smartFolders={browser.smartFolders}
                 mounts={browser.mounts}
+                removableDevices={browser.removableDevices}
+                activePath={browser.currentPath}
                 externalLocations={browser.externalLocations}
                 activeSmartFolderId={browser.activeSmartFolderId}
                 onShortcutClick={handleShortcutClick}

@@ -10,16 +10,16 @@ import { usePlatform } from './hooks/usePlatform';
 import { MainContent } from './components/layout/MainContent';
 import { BulkActionsBar } from './components/layout/bulk-actions-bar/BulkActionsBar';
 import { useEditStore } from '@/store/editStore';
-import { FloatingActions } from './components/layout/floating-actions/FloatingActions';
 import { ErrorBoundary } from './components/wrappers/ErrorBoundary';
 import { DragDropOverlay } from './components/import/DragDropOverlay';
+import { ImportProgressIndicator } from './components/import/ImportProgressIndicator';
 import { useDragDropImport } from './hooks/import/useDragDropImport';
 import { useAppState } from './hooks/useAppState';
 import { API_BASE } from './constants';
 import { apiClient } from '@/services/apiClient';
 import { useSettingsStore } from './store';
 import { eventService } from '@/services/EventService';
-import { normalizePhoto, type Album, type Photo, type ViewMode } from './types';
+import { normalizePhoto, isKnownView, type Album, type Photo, type ViewMode } from './types';
 import { LiveAnnouncer } from './components/ui/LiveAnnouncer';
 import { ToastHost } from './components/ui/ToastHost';
 import { useAnnounce } from './hooks/useAnnounce';
@@ -238,6 +238,15 @@ function App() {
       setCurrentView('gallery');
     }
   }, [currentView, isAgentEnabled, setCurrentView]);
+
+  // Track 404s so broken or stale routes show up in telemetry.
+  React.useEffect(() => {
+    if (!isKnownView(currentView)) {
+      logAction('Router', 'not_found', {
+        path: typeof window !== 'undefined' ? window.location.pathname : `/${currentView}`,
+      });
+    }
+  }, [currentView, logAction]);
 
   /**
    * handlePhotoLocationUpdate - Handles photo location update.
@@ -531,6 +540,13 @@ function App() {
                   if (files.length === 0) return;
 
                   const uploadedPhotos: Photo[] = [];
+                  let processed = 0;
+                  setImportStatus({
+                    is_scanning: true,
+                    total_files: files.length,
+                    processed_files: 0,
+                    progress: 0,
+                  });
                   for (const file of files) {
                     try {
                       const formData = new FormData();
@@ -549,7 +565,17 @@ function App() {
                     } catch (err) {
                       logError('MobileUpload', 'upload_failed', err);
                     }
+                    processed++;
+                    setImportStatus({
+                      is_scanning: true,
+                      total_files: files.length,
+                      processed_files: processed,
+                      progress: Math.round((processed / files.length) * 100),
+                    });
                   }
+                  setTimeout(() => {
+                    setImportStatus({ is_scanning: false, total_files: 0, processed_files: 0, progress: 0 });
+                  }, 2000);
                   if (uploadedPhotos.length > 0) {
                     handleUpload(uploadedPhotos);
                   }
@@ -642,7 +668,8 @@ function App() {
           </AnimatePresence>
         </Suspense>
 
-        {/* Import is now prominently featured in Header */}
+        {/* Import entry points live in the Header; progress surfaces bottom-right */}
+        <ImportProgressIndicator status={importStatus} />
 
         <LiveAnnouncer />
 

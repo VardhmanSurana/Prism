@@ -55,7 +55,6 @@ export const AlbumsView: React.FC<AlbumsViewProps> = ({
   const [sortBy, setSortBy] = useState<SortKey>('Date Created');
   const [isSortOpen, setIsSortOpen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('comfortable');
-  const [activeCategory, setActiveCategory] = useState<string>('all');
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const sortContainerRef = useRef<HTMLDivElement>(null);
@@ -268,8 +267,6 @@ export const AlbumsView: React.FC<AlbumsViewProps> = ({
         searchQuery={searchQuery}
         sortBy={sortBy}
         viewMode={viewMode}
-        activeCategory={activeCategory}
-        onSelectCategory={setActiveCategory}
       />
 
       {/* ── Create Dialog ── */}

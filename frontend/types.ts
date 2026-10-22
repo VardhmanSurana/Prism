@@ -72,10 +72,10 @@ export interface Album {
   name: string;
   type: 'places' | 'memories' | 'people' | 'custom' | 'smart';
   photo_count: number;
-  cover_url?: string;
+  cover_url?: string | null;
   metadata?: AlbumMetadata;
   is_smart?: boolean;
-  smart_type?: 'screenshots' | 'documents' | 'places';
+  smart_type?: string;
   video_count?: number;
   category?: 'travel' | 'events' | 'projects' | 'custom' | string;
   date_label?: string;
@@ -87,13 +87,13 @@ export interface Album {
 }
 
 export interface SmartAlbum {
-  id: string;
+  id: string | number;
   uuid?: string;
   name: string;
   type: 'smart';
-  smart_type: 'screenshots' | 'documents' | 'places';
+  smart_type: string;
   photo_count: number;
-  cover_url?: string;
+  cover_url?: string | null;
   metadata?: AlbumMetadata;
 }
 
@@ -107,6 +107,35 @@ interface Place {
 }
 
 export type ViewMode = 'gallery' | 'explore' | 'sharing' | 'albums' | 'favorites' | 'utilities' | 'appearance' | 'locked' | 'map' | 'trash' | 'people' | 'projects' | 'agent' | 'toolbox' | 'dashboard';
+
+/**
+ * VIEW_MODES - Runtime list of routable views, used to tell known routes
+ * apart from paths that should render the 404 page.
+ */
+export const VIEW_MODES: ReadonlyArray<ViewMode> = [
+  'gallery',
+  'explore',
+  'sharing',
+  'albums',
+  'favorites',
+  'utilities',
+  'appearance',
+  'locked',
+  'map',
+  'trash',
+  'people',
+  'projects',
+  'agent',
+  'toolbox',
+  'dashboard',
+];
+
+/**
+ * isKnownView - Type guard for paths that map to a real view.
+ */
+export function isKnownView(view: string): view is ViewMode {
+  return (VIEW_MODES as ReadonlyArray<string>).includes(view);
+}
 
 export type SortMode = 'newest' | 'oldest' | 'added';
 

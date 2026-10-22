@@ -108,23 +108,31 @@ export const PersonDetail: React.FC<PersonDetailProps> = ({
 
               {/* Candidate Face */}
               <div className="w-12 h-14 rounded-lg overflow-hidden border border-white/30 shadow-md z-10 bg-[#2c2928]">
-                <img
-                  src={resolveUrl(`/thumbnails/Face_Thumbnail/${currentPending.thumb_filename}`)}
-                  alt="Candidate face match"
-                  className="w-full h-full object-cover"
-                />
+                {currentPending.thumbnail ? (
+                  <img
+                    src={resolveUrl(currentPending.thumbnail)}
+                    alt="Candidate face match"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-[#998f8a]">
+                    <HelpCircle size={16} />
+                  </div>
+                )}
               </div>
             </div>
 
             <div>
               <div className="flex items-center gap-2">
                 <h4 className="text-sm font-serif text-[#e7e1df] tracking-tight">Same Identity?</h4>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#c6c6c7]/10 text-[#c6c6c7] border border-white/[0.08]">
-                  {Math.round((currentPending.best_score || 0.85) * 100)}% match
-                </span>
+                {currentPending.match_score !== null && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#c6c6c7]/10 text-[#c6c6c7] border border-white/[0.08]">
+                    {currentPending.match_score}% match
+                  </span>
+                )}
               </div>
               <p className="text-xs text-[#a8a29e] mt-0.5 max-w-md">
-                InspireFace detected an unverified cluster match for <span className="text-[#e7e1df] font-serif">{person.name}</span>. Confirm to train the identity model.
+                On-device face clustering detected an unverified match for <span className="text-[#e7e1df] font-serif">{person.name}</span>. Confirm to link this photo to the identity.
               </p>
             </div>
           </div>

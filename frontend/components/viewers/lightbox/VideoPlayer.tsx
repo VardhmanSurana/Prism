@@ -1,5 +1,4 @@
-import React, { useRef, useEffect, useCallback, useReducer, useState, useMemo } from 'react';
-import Hls from 'hls.js';
+import React, { useRef, useEffect, useCallback, useReducer, useState } from 'react';
 import {
   Play, Pause, Volume2, VolumeX,
   Maximize, Minimize, PictureInPicture2,
@@ -14,6 +13,11 @@ import { useVideoPlayerStore } from '@/store/videoPlayerStore';
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
 const CONTROLS_HIDE_DELAY_MS = 3000;
+// Proxy encode polling cadence. The encode is async server-side (ffmpeg on
+// the blocking pool); a 4K→720p transcode of a long clip can take minutes,
+// so the overall budget is generous but finite.
+const PROXY_POLL_INTERVAL_MS = 2000;
+const PROXY_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 
 // ─── State Machine ────────────────────────────────────────────────────────────
 
@@ -125,8 +129,11 @@ function playerReducer(state: PlayerState, action: PlayerAction): PlayerState {
 // ─── Component ────────────────────────────────────────────────────────────────
 
 /**
- * Full-featured video player with HLS/transcode fallback, custom controls,
- * keyboard shortcuts, PiP/fullscreen and auto-hide chrome.
+ * Full-featured video player with probe-driven codec gating: tries native
+ * playback of the original first and transparently swaps to a server-generated
+ * H.264/AAC proxy (served with HTTP Range support) when ffprobe says this
+ * platform cannot decode the original. Custom controls, keyboard shortcuts,
+ * PiP/fullscreen and auto-hide chrome.
  */
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   photo,
@@ -142,44 +149,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const stallTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seekDragRef = useRef(false);
   const progressBarRef = useRef<HTMLDivElement>(null);
-  const isHevc = photo.codec && ['hevc', 'h265', 'hev1', 'hvc1'].includes(photo.codec.toLowerCase());
-  const isUnsupportedCodec = useMemo(() => {
-    if (!photo.codec) return false;
-    const c = photo.codec.toLowerCase();
-    return ['vp9', 'vp09', 'av1', 'av01', 'mpeg2video', 'mpeg4', 'divx', 'xvid',
-            'wmv3', 'wmv', 'vc1', 'theora'].includes(c);
-  }, [photo.codec]);
-  const isNonStandardContainer = useMemo(() => {
-    if (!photo.path) return false;
-    const lowerPath = photo.path.toLowerCase();
-    return !lowerPath.endsWith('.mp4') && !lowerPath.endsWith('.webm') && !lowerPath.endsWith('.ogg');
-  }, [photo.path]);
-  const isUnsupportedAudio = useMemo(() => {
-    if (!photo.audio_codec) return false;
-    const lowerAudio = photo.audio_codec.toLowerCase();
-    const supported = ['aac', 'mp3', 'opus', 'vorbis', 'flac', 'wav'];
-    return !supported.includes(lowerAudio);
-  }, [photo.audio_codec]);
-  const isUnsupportedPixFmt = useMemo(() => {
-
-    if (!photo.pix_fmt) return false;
-    const p = photo.pix_fmt.toLowerCase();
-    return p.includes('j') || p.includes('10') || p.includes('12') || p.includes('422') || p.includes('444');
-  }, [photo.pix_fmt]);
-  const hasRotation = photo.rotation !== undefined && photo.rotation !== 0;
-  const needsTranscodeImmediately = isHevc || isUnsupportedCodec || isNonStandardContainer
-    || isUnsupportedAudio || isUnsupportedPixFmt || hasRotation
-    || (photo.width >= 3840 || photo.height >= 3840);
-
-
   const [state, dispatch] = useReducer(playerReducer, initialState);
   const [dragPct, setDragPct] = useState<number | null>(null);
   const [manualRotation, setManualRotation] = useState(0);
-  const [isConverting, setIsConverting] = useState(needsTranscodeImmediately);
+  const [isConverting, setIsConverting] = useState(false);
   const [errorReason, setErrorReason] = useState<'codec' | 'transcode' | 'stall' | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const retriedWithTranscodeRef = useRef(false);
   const extendedTimeoutRef = useRef(false);
-  const transcodeSrcRef = useRef<string>('');
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const loadSeqRef = useRef(0);
+  const attemptRef = useRef(0);
+  const lastProxyPathRef = useRef<string | null>(null);
+  const probedPathRef = useRef<string | null>(null);
   const isConvertingRef = useRef(isConverting);
   isConvertingRef.current = isConverting;
   const { volume, isMuted, playbackRate, setVolume, setMuted, setPlaybackRate } =
@@ -188,16 +170,109 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onEndedPropRef.current = onEndedProp;
   const autoPlayRef = useRef(autoPlay);
   autoPlayRef.current = autoPlay;
-  const videoSrc = needsTranscodeImmediately
-    ? resolveUrl(`hls://${photo.path}`)
-    : resolveUrl(`local://${photo.path}`);
-  const transcodeSrc = resolveUrl(`transcode://${photo.path}`);
-  transcodeSrcRef.current = transcodeSrc;
-  const useHls = needsTranscodeImmediately && Hls.isSupported();
-  const hlsRef = useRef<Hls | null>(null);
-  if (needsTranscodeImmediately && !isHevc) {
-    extendedTimeoutRef.current = true;
-  }
+
+  // Probe-driven source model: start optimistic with the original file (the
+  // overwhelming majority are browser-friendly H.264 MP4s) and swap to a
+  // server-generated H.264/AAC proxy when /probe — or a media error — says
+  // this platform cannot decode the original. The `r=` attempt counter makes
+  // every retry a fresh URL so the element reliably reloads.
+  const nativeSrc = resolveUrl(`local://${photo.path}`);
+  const [activeSrc, setActiveSrc] = useState<string>(nativeSrc);
+
+  /** Bumps the attempt counter and appends it as a cache-busting query param. */
+  const withAttempt = useCallback((url: string) => {
+    attemptRef.current += 1;
+    return `${url}${url.includes('?') ? '&' : '?'}r=${attemptRef.current}`;
+  }, []);
+
+  /** Stops any in-flight proxy encode polling. */
+  const stopProxyPolling = useCallback(() => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+  }, []);
+
+  /** Stream URL for a finished proxy (Range-capable gated file server). */
+  const streamUrlFor = useCallback(
+    (proxyPath: string) => `${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(proxyPath)}`,
+    [],
+  );
+
+  /**
+   * Requests an H.264/AAC browser proxy from the backend and swaps playback
+   * to it once the async encode completes. The backend reuses an already
+   * materialised proxy instantly. All failure modes land in the error state.
+   */
+  const startProxyFlow = useCallback(
+    (seq: number) => {
+      stopProxyPolling();
+      retriedWithTranscodeRef.current = true;
+      extendedTimeoutRef.current = true;
+      setIsConverting(true);
+      setErrorReason('transcode');
+      setActiveSrc('');
+
+      const applyProxy = (proxyPath: string) => {
+        if (seq !== loadSeqRef.current) return;
+        lastProxyPathRef.current = proxyPath;
+        stopProxyPolling();
+        setIsConverting(false);
+        setErrorReason(null);
+        dispatch({ type: 'RETRY' });
+        setActiveSrc(withAttempt(streamUrlFor(proxyPath)));
+      };
+
+      const fail = (detail: string) => {
+        if (seq !== loadSeqRef.current) return;
+        console.error(`[VideoPlayer] Proxy flow failed — ${detail}`);
+        stopProxyPolling();
+        setIsConverting(false);
+        setErrorReason('transcode');
+        dispatch({ type: 'ERROR' });
+      };
+
+      const poll = (jobId: string) => {
+        const startedAt = Date.now();
+        pollIntervalRef.current = setInterval(async () => {
+          try {
+            const res = await fetch(`${API_BASE}/api/v1/nle/clips/proxy/${jobId}`);
+            const j = await res.json();
+            if (j.status === 'ready' && j.proxy_path) {
+              applyProxy(j.proxy_path);
+            } else if (j.status === 'error' || j.status === 'not_found') {
+              fail(`proxy job ${j.status}${j.error ? `: ${j.error}` : ''}`);
+            } else if (Date.now() - startedAt > PROXY_POLL_TIMEOUT_MS) {
+              fail('proxy encode timed out');
+            }
+          } catch (e) {
+            fail(`proxy poll error: ${e}`);
+          }
+        }, PROXY_POLL_INTERVAL_MS);
+      };
+
+      fetch(`${API_BASE}/api/v1/nle/clips/proxy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_path: photo.path,
+          // Full-res originals down to 1080p keep detail on big screens; the
+          // usual case gets a snappy 720p encode.
+          target_height: photo.height >= 2160 ? 1080 : 720,
+        }),
+      })
+        .then(async (res) => {
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) return fail(j?.message ?? `proxy request failed (HTTP ${res.status})`);
+          if (j.status === 'ready' && j.proxy_path) return applyProxy(j.proxy_path);
+          if (j.status === 'processing' && j.job_id) return poll(j.job_id);
+          if (j.status === 'skipped') return fail('FFmpeg is not available on this host');
+          return fail(`unexpected proxy status: ${j.status}`);
+        })
+        .catch((e) => fail(`proxy request error: ${e}`));
+    },
+    [photo.path, photo.height, stopProxyPolling, streamUrlFor, withAttempt],
+  );
   const effectivePct =
     dragPct !== null
       ? dragPct
@@ -226,43 +301,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   /**
-   * Handles unrecoverable playback failure: retries via transcode endpoint once,
-   * otherwise surfaces an error state.
+   * Handles unrecoverable playback failure: kicks off the H.264 proxy flow
+   * once (covering probe failures and container-level demux errors), then
+   * surfaces an honest error state.
    */
   const handlePlaybackFailure = useCallback(() => {
     if (loadingTimeoutRef.current) clearTimeout(loadingTimeoutRef.current);
     if (stallTimeoutRef.current) clearTimeout(stallTimeoutRef.current);
-    if (!retriedWithTranscodeRef.current && !isHevc) {
-      retriedWithTranscodeRef.current = true;
+    if (isConvertingRef.current) return; // proxy already in flight — let it finish
+    if (!retriedWithTranscodeRef.current) {
       extendedTimeoutRef.current = true;
-      console.warn(
-        `[VideoPlayer] Playback failed — transparently retrying via /transcode endpoint ` +
-        `(codec=${photo.codec ?? 'unknown'}, path=${photo.path})`
-      );
-      setIsConverting(true);
-      setErrorReason('transcode');
-      const v = videoRef.current;
-      if (v) {
-        dispatch({ type: 'RETRY' });
-        if (hlsRef.current) {
-          hlsRef.current.destroy();
-          hlsRef.current = null;
-        }
-        v.src = transcodeSrcRef.current + (transcodeSrcRef.current.includes('?') ? '&' : '?') + 'force=true';
-        console.log(`[VideoPlayer] Retry src: ${v.src}`);
-        v.load();
-        return;
-      }
+      console.warn(`[VideoPlayer] Playback failed — requesting H.264 proxy (path=${photo.path})`);
+      startProxyFlow(loadSeqRef.current);
+      return;
     }
-    const reason = isConvertingRef.current ? 'transcode' : 'codec';
-    console.error(
-      `[VideoPlayer] Giving up — errorReason=${reason} ` +
-      `retriedWithTranscode=${retriedWithTranscodeRef.current} isHevc=${isHevc}`
-    );
-    setErrorReason(reason);
+    console.error('[VideoPlayer] Giving up — proxy flow already attempted for this photo');
+    setErrorReason('codec');
     setIsConverting(false);
     dispatch({ type: 'ERROR' });
-  }, [isHevc, photo.codec, photo.path]);
+  }, [photo.path, startProxyFlow]);
 
   const handlePlaybackFailureRef = useRef(handlePlaybackFailure);
   handlePlaybackFailureRef.current = handlePlaybackFailure;
@@ -298,6 +355,65 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [state.loadState]);
 
+  // ── Probe-driven load orchestration ───────────────────────────────────────
+  // Optimistically point the element at the original, ask the backend what it
+  // actually contains, and start preparing an H.264 proxy up-front when the
+  // probe says this platform cannot decode it. If the probe fails or lies,
+  // the media-error path runs the same proxy flow as a safety net.
+
+  useEffect(() => {
+    const seq = ++loadSeqRef.current;
+    stopProxyPolling();
+    retriedWithTranscodeRef.current = false;
+    extendedTimeoutRef.current = false;
+    setIsConverting(false);
+    setErrorReason(null);
+
+    // Photo changed: forget the previous photo's proxy so a stale cutout of
+    // some other file is never played. A manual retry (same path) reuses a
+    // proxy that already succeeded instead of re-fetching the known-bad
+    // original.
+    if (probedPathRef.current !== photo.path) {
+      probedPathRef.current = photo.path;
+      lastProxyPathRef.current = null;
+    }
+
+    if (lastProxyPathRef.current) {
+      setActiveSrc(withAttempt(streamUrlFor(lastProxyPathRef.current)));
+      return () => stopProxyPolling();
+    }
+
+    setActiveSrc(withAttempt(nativeSrc));
+
+    fetch(`${API_BASE}/api/v1/nle/clips/probe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_path: photo.path }),
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`probe HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((info) => {
+        if (seq !== loadSeqRef.current) return;
+        console.log(
+          `[VideoPlayer] probe — codec=${info.codec} pix_fmt=${info.pix_fmt} ` +
+          `audio=${info.audio_codec} browser_compatible=${info.browser_compatible}`
+        );
+        if (!info.browser_compatible) {
+          console.warn('[VideoPlayer] Original not decodable here — preparing proxy up-front');
+          startProxyFlow(seq);
+        }
+      })
+      .catch((e) => {
+        // No ffprobe or probe failure: rely on native playback plus the
+        // error-driven proxy fallback.
+        console.warn(`[VideoPlayer] probe failed (${e}); relying on native playback`);
+      });
+
+    return () => stopProxyPolling();
+  }, [photo.path, reloadNonce, nativeSrc, startProxyFlow, stopProxyPolling, streamUrlFor, withAttempt]);
+
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -309,109 +425,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     v.muted = isMuted;
     v.playbackRate = playbackRate;
 
-    if (useHls) {
-      const hls = new Hls({
-        autoStartLoad: true,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        manifestLoadingTimeOut: 90_000,
-        levelLoadingTimeOut: 90_000,
-        fragLoadingTimeOut: 120_000,
-        fragLoadingMaxRetry: 4,
-        fragLoadingRetryDelay: 1000,
-        xhrSetup: (xhr: XMLHttpRequest) => {
-          xhr.withCredentials = true;
-        },
-      });
-
-      hlsRef.current = hls;
-      const playlistUrl = resolveUrl(`hls://${photo.path}`);
-      console.log(`[VideoPlayer/HLS] Loading playlist: ${playlistUrl}`);
-
-      hls.loadSource(playlistUrl);
-      hls.attachMedia(v);
-
-      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-        let duration = v.duration;
-        if (!isFinite(duration) || duration <= 0) {
-          const level = data.levels?.[0];
-          const totalDur = (level as any)?.details?.totalduration;
-          if (totalDur && isFinite(totalDur) && totalDur > 0) {
-            duration = totalDur;
-          }
-        }
-        console.log(
-          `[VideoPlayer/HLS] MANIFEST_PARSED — levels=${data.levels.length} ` +
-          `duration=${duration}`
-        );
-        setIsConverting(false);
-        if (isFinite(duration) && duration > 0) {
-          dispatch({ type: 'METADATA_LOADED', duration });
-        }
-        if (autoPlayRef.current) {
-          v.play().catch((err) => {
-            console.warn(`[VideoPlayer/HLS] autoplay rejected: ${err.message}`);
-          });
-        }
-      });
-
-      hls.on(Hls.Events.FRAG_LOADING, (_evt, data) => {
-        console.log(
-          `[VideoPlayer/HLS] Loading seg=${data.frag.sn} ` +
-          `start=${data.frag.start.toFixed(1)}s ` +
-          `duration=${data.frag.duration.toFixed(1)}s`
-        );
-      });
-
-      hls.on(Hls.Events.FRAG_LOADED, (_evt, data) => {
-        console.log(
-          `[VideoPlayer/HLS] Segment loaded seg=${data.frag.sn} ` +
-          `size=${(data.frag.stats.total / 1024).toFixed(0)} KB`
-        );
-      });
-
-      let recoveryAttempts = 0;
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (data.fatal) {
-          if (data.type === 'mediaError') {
-            recoveryAttempts++;
-            if (recoveryAttempts <= 3) {
-              console.warn(
-                `[VideoPlayer/HLS] Fatal media error details=${data.details}. Attempting recovery #${recoveryAttempts}...`
-              );
-              hls.recoverMediaError();
-            } else {
-              console.error(
-                `[VideoPlayer/HLS] Fatal media error recovery failed after 3 attempts. Falling back to /transcode.`
-              );
-              hls.destroy();
-              hlsRef.current = null;
-              handlePlaybackFailureRef.current?.();
-            }
-          } else {
-            console.error(
-              `[VideoPlayer/HLS] Fatal non-media error type=${data.type} details=${data.details}. Falling back to /transcode.`
-            );
-            hls.destroy();
-            hlsRef.current = null;
-            handlePlaybackFailureRef.current?.();
-          }
-        } else {
-          console.warn(
-            `[VideoPlayer/HLS] Non-fatal error type=${data.type} details=${data.details}`
-          );
-        }
-      });
-    }
-
-    // ── Native <video> path (direct play — H.264 MP4, etc.) ──────────────
+    // ── Native <video> path (original, or proxy once /probe swapped it in) ──
 
     const onLoadStart = () => {
       console.log(
         `[VideoPlayer] loadstart — src=${v.src.slice(0, 120)} ` +
-        `codec=${photo.codec ?? 'unknown'} ` +
-        `container=${photo.path?.split('.').pop() ?? '?'} ` +
-        `needsTranscode=${needsTranscodeImmediately}`
+        `container=${photo.path?.split('.').pop() ?? '?'}`
       );
       dispatch({ type: 'LOAD_START' });
     };
@@ -538,9 +557,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       // Resume background jobs on player unmount
       fetch(`${API_BASE}/api/v1/utilities/background-jobs/resume`, { method: 'POST' }).catch(() => {});
 
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
       }
 
       v.removeEventListener('loadstart', onLoadStart);
@@ -660,60 +679,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     showControlsNow();
   }, [showControlsNow]);
 
-  /** Manually retries loading via HLS or transcode fallback after an error. */
+  /** Manually re-runs the probe-driven load (native first, proxy on demand). */
   const retry = useCallback(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    retriedWithTranscodeRef.current = false;
-    extendedTimeoutRef.current = false;
     dispatch({ type: 'RETRY' });
-
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
-    if (needsTranscodeImmediately && Hls.isSupported()) {
-      extendedTimeoutRef.current = true;
-      setIsConverting(true);
-      setErrorReason('transcode');
-      const hls = new Hls({
-        autoStartLoad: true,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        manifestLoadingTimeOut: 90_000,
-        levelLoadingTimeOut: 90_000,
-        fragLoadingTimeOut: 120_000,
-        fragLoadingMaxRetry: 4,
-        fragLoadingRetryDelay: 1000,
-        xhrSetup: (xhr) => { xhr.withCredentials = true; },
-      });
-      hlsRef.current = hls;
-      const playlistUrl = resolveUrl(`hls://${photo.path}`);
-      hls.loadSource(playlistUrl);
-      hls.attachMedia(v);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setIsConverting(false);
-        if (isFinite(v.duration) && v.duration > 0) {
-          dispatch({ type: 'METADATA_LOADED', duration: v.duration });
-        }
-        v.play().catch(() => {});
-      });
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (data.fatal) {
-          hls.destroy();
-          hlsRef.current = null;
-          handlePlaybackFailureRef.current?.();
-        }
-      });
-      console.log(`[VideoPlayer] Manual retry → HLS ${playlistUrl}`);
-      return;
-    }
-
-    const fallbackSrc = resolveUrl(`transcode://${photo.path}`);
-    v.src = fallbackSrc;
-    v.load();
-    console.log(`[VideoPlayer] Manual retry → ${fallbackSrc}`);
-  }, [photo.path, needsTranscodeImmediately]);
+    setReloadNonce((n) => n + 1);
+    console.log(`[VideoPlayer] Manual retry — re-running probe-driven load for ${photo.path}`);
+  }, [photo.path]);
 
   // ── Progress bar drag ─────────────────────────────────────────────────────
 
@@ -836,7 +807,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     >
       <video
         ref={videoRef}
-        src={useHls ? undefined : videoSrc}
+        src={activeSrc || undefined}
         className="w-full h-full object-contain transition-transform duration-200"
         style={videoStyle}
         playsInline
@@ -856,7 +827,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <div className="absolute top-4 right-4 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/70 border border-white/10">
             <div className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
             <span className="text-[10px] text-white/60 tracking-wide">
-              {isConverting ? 'Converting…' : useHls ? 'Preparing…' : 'Fetching data'}
+              {isConverting ? 'Converting…' : 'Fetching data'}
             </span>
           </div>
         </div>

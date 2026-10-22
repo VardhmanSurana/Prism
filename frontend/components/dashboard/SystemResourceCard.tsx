@@ -1,13 +1,35 @@
 import React from 'react';
 import type { HardwareTelemetry } from '@/store/jobsStore';
 import type { InferenceSlotStatus } from './useDashboardStats';
-import { Cpu, HardDrive, Zap, ShieldCheck } from 'lucide-react';
+import { Zap } from 'lucide-react';
 
 interface SystemResourceCardProps {
   hardware: HardwareTelemetry | null;
   gpuAvailable?: boolean;
   gpuDevice?: string | null;
   inferenceSlot?: InferenceSlotStatus | null;
+}
+
+/**
+ * formatCapacity - Formats a gigabyte value as a short capacity label.
+ */
+function formatCapacity(gb: number): string {
+  if (!Number.isFinite(gb) || gb <= 0) return '—';
+  if (gb >= 1024) {
+    const tb = gb / 1024;
+    return `${tb >= 10 ? Math.round(tb) : tb.toFixed(1)} TB`;
+  }
+  if (gb >= 100) return `${Math.round(gb)} GB`;
+  return `${gb.toFixed(1)} GB`;
+}
+
+/**
+ * diskHeadroomStatus - Severity color + label for a free-space percentage.
+ */
+function diskHeadroomStatus(freePct: number) {
+  if (freePct < 5) return { label: 'Critical', color: 'text-rose-400', stroke: '#f43f5e' };
+  if (freePct < 15) return { label: 'Low', color: 'text-amber-400', stroke: '#f59e0b' };
+  return { label: 'Healthy', color: 'text-emerald-400', stroke: '#10b981' };
 }
 
 export const SystemResourceCard: React.FC<SystemResourceCardProps> = ({
@@ -17,13 +39,14 @@ export const SystemResourceCard: React.FC<SystemResourceCardProps> = ({
   inferenceSlot,
 }) => {
   const cpuPercent = hardware ? Math.min(100, Math.max(0, Math.round(hardware.cpu_usage))) : 0;
-  const diskFreeGb = hardware ? hardware.disk_free_gb : 0;
+  const diskFreeGb = hardware?.disk_free_gb ?? 0;
   const diskTotalGb =
-    hardware?.disk_total_gb && hardware.disk_total_gb > 0
-      ? hardware.disk_total_gb
-      : diskFreeGb > 0
-        ? diskFreeGb + 100
-        : 0;
+    hardware?.disk_total_gb && hardware.disk_total_gb > 0 ? hardware.disk_total_gb : 0;
+  const hasDiskInfo = diskFreeGb > 0 && diskTotalGb > 0;
+  const diskFreePct = hasDiskInfo
+    ? Math.min(100, Math.max(0, (diskFreeGb / diskTotalGb) * 100))
+    : 0;
+  const diskStatus = diskHeadroomStatus(diskFreePct);
   const onBattery = hardware ? hardware.on_battery : false;
   const batteryPct = hardware ? hardware.battery_percent : 100;
 
@@ -40,11 +63,6 @@ export const SystemResourceCard: React.FC<SystemResourceCardProps> = ({
       : cpuPercent >= 65
         ? '#f59e0b'
         : '#38bdf8';
-
-  const diskUsedPct =
-    diskTotalGb > 0
-      ? Math.min(100, Math.max(0, Math.round(((diskTotalGb - diskFreeGb) / diskTotalGb) * 100)))
-      : 0;
 
   return (
     <div className="bg-[#151312] border border-[#211f1e] hover:border-white/10 rounded-2xl p-6 transition-all shadow-xl flex flex-col justify-between h-full">
@@ -114,20 +132,24 @@ export const SystemResourceCard: React.FC<SystemResourceCardProps> = ({
                 <path
                   d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                   fill="none"
-                  stroke="#10b981"
+                  stroke={diskStatus.stroke}
                   strokeWidth="3.5"
-                  strokeDasharray={`${diskUsedPct}, 100`}
+                  strokeDasharray={`${Math.round(diskFreePct)}, 100`}
                   strokeLinecap="round"
                   className="transition-all duration-300"
                 />
               </svg>
-              <div className="absolute inset-0 flex items-center justify-center font-serif text-sm text-[#f5f0ed]">
-                {diskFreeGb}G
+              <div className="absolute inset-0 flex items-center justify-center px-1 font-serif text-[13px] leading-none text-[#f5f0ed]">
+                <span className="truncate">{formatCapacity(diskFreeGb)}</span>
               </div>
             </div>
             <span className="text-xs font-medium text-[#f5f0ed]">Disk Headroom</span>
-            <span className="text-[10px] font-mono text-emerald-400 mt-0.5">
-              {diskFreeGb} GB Available
+            <span
+              className={`text-[10px] font-mono mt-0.5 ${
+                hasDiskInfo ? diskStatus.color : 'text-[#78716c]'
+              }`}
+            >
+              {hasDiskInfo ? `${Math.round(diskFreePct)}% free · ${diskStatus.label}` : 'No telemetry'}
             </span>
           </div>
         </div>

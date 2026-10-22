@@ -22,6 +22,7 @@ pub struct VideoProject {
     pub width: i32,
     pub height: i32,
     pub fps: i32,
+    pub status: Option<String>,
     pub project_json: Option<String>,
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
@@ -34,6 +35,7 @@ pub struct CreateProjectRequest {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub fps: Option<i32>,
+    pub status: Option<String>,
     pub project_json: Option<String>,
 }
 
@@ -44,6 +46,45 @@ pub struct UpdateProjectRequest {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub fps: Option<i32>,
+    pub status: Option<String>,
+}
+
+/// normalize_status - Validates a project status, falling back to "draft".
+fn normalize_status(status: &str) -> &'static str {
+    match status {
+        "in-progress" => "in-progress",
+        "final" => "final",
+        _ => "draft",
+    }
+}
+
+/// derive_status_from_timeline - Computes the project status from its saved timeline.
+///
+/// A timeline with at least one clip is considered in progress; an empty one stays
+/// a draft. A project explicitly marked "final" keeps that status.
+fn derive_status_from_timeline(project_json: Option<&str>, current: Option<&str>) -> String {
+    if current == Some("final") {
+        return "final".to_string();
+    }
+    let has_clips = project_json
+        .and_then(|json| serde_json::from_str::<Value>(json).ok())
+        .and_then(|value| value.get("tracks").and_then(|t| t.as_array()).cloned())
+        .map(|tracks| {
+            tracks.iter().any(|track| {
+                track
+                    .get("clips")
+                    .and_then(|c| c.as_array())
+                    .map(|clips| !clips.is_empty())
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+
+    if has_clips {
+        "in-progress".to_string()
+    } else {
+        current.unwrap_or("draft").to_string()
+    }
 }
 
 /// find_project_by_id_or_uuid - Performs find project by id or uuid.
@@ -95,13 +136,18 @@ pub async fn create_project(
     let width = payload.width.unwrap_or(1920);
     let height = payload.height.unwrap_or(1080);
     let fps = payload.fps.unwrap_or(30);
+    let status = payload
+        .status
+        .as_deref()
+        .map(normalize_status)
+        .unwrap_or("draft");
     let now = Utc::now();
     let new_uuid = Uuid::new_v4().to_string();
 
     let id = sqlx::query(
         r#"
-        INSERT INTO video_projects (uuid, name, cover_photo_id, width, height, fps, project_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO video_projects (uuid, name, cover_photo_id, width, height, fps, status, project_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#
     )
     .bind(&new_uuid)
@@ -110,9 +156,10 @@ pub async fn create_project(
     .bind(width)
     .bind(height)
     .bind(fps)
+    .bind(status)
     .bind(&payload.project_json)
-    .bind(&now)
-    .bind(&now)
+    .bind(now)
+    .bind(now)
     .execute(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -143,6 +190,7 @@ pub async fn get_project(
         "width": project.width,
         "height": project.height,
         "fps": project.fps,
+        "status": project.status,
         "cover_photo_id": project.cover_photo_id,
         "project_json": parsed_json,
         "created_at": project.created_at,
@@ -175,12 +223,16 @@ pub async fn update_project(
     if let Some(pj) = payload.project_json {
         project.project_json = Some(pj);
     }
+    project.status = Some(match payload.status.as_deref() {
+        Some(status) => normalize_status(status).to_string(),
+        None => derive_status_from_timeline(project.project_json.as_deref(), project.status.as_deref()),
+    });
     project.updated_at = Some(now);
 
     sqlx::query(
         r#"
         UPDATE video_projects
-        SET name = ?, width = ?, height = ?, fps = ?, project_json = ?, updated_at = ?
+        SET name = ?, width = ?, height = ?, fps = ?, status = ?, project_json = ?, updated_at = ?
         WHERE id = ?
         "#
     )
@@ -188,8 +240,9 @@ pub async fn update_project(
     .bind(project.width)
     .bind(project.height)
     .bind(project.fps)
+    .bind(&project.status)
     .bind(&project.project_json)
-    .bind(&now)
+    .bind(now)
     .bind(project.id)
     .execute(&state.db)
     .await
@@ -198,6 +251,12 @@ pub async fn update_project(
     Ok(Json(json!({
         "id": project.id,
         "uuid": project.uuid,
+        "name": project.name,
+        "width": project.width,
+        "height": project.height,
+        "fps": project.fps,
+        "status": project.status,
+        "project_json": project.project_json,
         "updated_at": now
     })))
 }
@@ -237,66 +296,77 @@ pub fn is_ffmpeg_installed() -> bool {
         .unwrap_or(false)
 }
 
-/// generate_proxy_video - Performs generate proxy video.
+#[derive(Deserialize)]
+pub struct ProbeRequest {
+    pub source_path: String,
+}
+
+/// probe_video - Report a file's codec/dimensions and whether a browser can
+/// play it natively. Runs ffprobe on the blocking pool so it never stalls a
+/// tokio worker.
+pub async fn probe_video(
+    Json(payload): Json<ProbeRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let source = payload.source_path;
+    if !std::path::Path::new(&source).exists() {
+        return Err((StatusCode::NOT_FOUND, "Source video file not found".to_string()));
+    }
+    let info = tokio::task::spawn_blocking(move || {
+        crate::services::video_probe::probe_video_blocking(&source)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(serde_json::to_value(info).unwrap_or_else(|_| json!({}))))
+}
+
+/// generate_proxy_video - Kick off (or reuse) an async H.264 browser-proxy
+/// encode. Returns a `job_id` to poll at `/nle/clips/proxy/:job_id`, or an
+/// immediate `ready` + `proxy_path` when the proxy already exists.
 pub async fn generate_proxy_video(
     Json(payload): Json<GenerateProxyRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if !is_ffmpeg_installed() {
-        return Ok(json!({
+        return Ok(Json(json!({
             "status": "skipped",
             "message": "FFmpeg binary not detected on host system. Using native original video source.",
             "ffmpeg_available": false
-        }).into());
-    }
-
-    let height = payload.target_height.unwrap_or(720);
-    let source_path = std::path::Path::new(&payload.source_path);
-
-    if !source_path.exists() {
-        return Err((StatusCode::NOT_FOUND, "Source video file not found".to_string()));
-    }
-
-    let stem = source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("proxy");
-    let proxy_filename = format!("{}_proxy_{}p.webm", stem, height);
-    let proxy_dir = std::env::temp_dir().join("prism_proxies");
-
-    if let Err(e) = std::fs::create_dir_all(&proxy_dir) {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create proxy directory: {}", e)));
-    }
-
-    let proxy_path = proxy_dir.join(proxy_filename);
-    let proxy_path_str = proxy_path.to_string_lossy().to_string();
-
-    if proxy_path.exists() {
-        return Ok(Json(json!({
-            "status": "ready",
-            "proxy_path": proxy_path_str,
-            "ffmpeg_available": true
         })));
     }
 
-    let status = std::process::Command::new("ffmpeg")
-        .arg("-i")
-        .arg(&payload.source_path)
-        .arg("-vf")
-        .arg(format!("scale=-2:{}", height))
-        .arg("-c:v")
-        .arg("libvpx-vp9")
-        .arg("-b:v")
-        .arg("1M")
-        .arg("-c:a")
-        .arg("libopus")
-        .arg("-y")
-        .arg(&proxy_path_str)
-        .status();
+    let source = payload.source_path;
+    if !std::path::Path::new(&source).exists() {
+        return Err((StatusCode::NOT_FOUND, "Source video file not found".to_string()));
+    }
 
-    match status {
-        Ok(s) if s.success() => Ok(Json(json!({
-            "status": "created",
-            "proxy_path": proxy_path_str,
-            "ffmpeg_available": true
+    let height = payload.target_height.unwrap_or(720).max(1) as u32;
+    let start = crate::services::video_proxy::start_or_reuse(&source, height);
+
+    Ok(Json(json!({
+        "status": start.status,
+        "job_id": start.job_id,
+        "proxy_path": start.proxy_path,
+        "ffmpeg_available": true
+    })))
+}
+
+/// get_proxy_status - Poll the state of a proxy job started by
+/// [`generate_proxy_video`].
+pub async fn get_proxy_status(
+    axum::extract::Path(job_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    match crate::services::video_proxy::job_status(&job_id) {
+        Some(job) => Ok(Json(json!({
+            "job_id": job_id,
+            "status": job.status,
+            "proxy_path": job.proxy_path,
+            "error": job.error
         }))),
-        _ => Err((StatusCode::INTERNAL_SERVER_ERROR, "FFmpeg proxy transcoding failed".to_string())),
+        None => Ok(Json(json!({
+            "job_id": job_id,
+            "status": "not_found"
+        }))),
     }
 }
 
@@ -306,18 +376,76 @@ pub struct AnalyzeClipRequest {
     pub source_path: Option<String>,
 }
 
-/// analyze_video_clip - Performs analyze video clip.
+/// analyze_video_clip - Real clip analysis via ffprobe. Returns true duration,
+/// fps, dimensions and codec (previously hardcoded to 5s/30fps for every
+/// file), plus a browser-compatibility verdict. Sources the browser cannot
+/// decode get an H.264 proxy started (or reused) eagerly so the NLE can swap
+/// `clip.proxyPath` in as soon as the encode finishes.
 pub async fn analyze_video_clip(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<AnalyzeClipRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let photo_id = payload.photo_id.unwrap_or(json!(0));
-    let source_path = payload.source_path.unwrap_or_default();
+    let photo_id = payload.photo_id.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
+    let mut source = payload.source_path.unwrap_or_default();
+
+    // Fall back to the photos table when only an id was supplied.
+    if source.is_empty() && photo_id != 0 {
+        source = sqlx::query_scalar::<_, String>("SELECT path FROM photos WHERE id = ?")
+            .bind(photo_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Video not found".to_string()))?;
+    }
+    if source.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "source_path or photo_id required".to_string()));
+    }
+    if !std::path::Path::new(&source).exists() {
+        return Err((StatusCode::NOT_FOUND, "Source video file not found".to_string()));
+    }
+
+    // ffprobe is a process spawn — keep it off the async runtime.
+    let probe_source = source.clone();
+    let info = tokio::task::spawn_blocking(move || {
+        crate::services::video_probe::probe_video_blocking(&probe_source)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let (proxy_path, proxy_status, job_id) = if info.browser_compatible {
+        (Value::Null, "not_needed", Value::Null)
+    } else if !is_ffmpeg_installed() {
+        (Value::Null, "unavailable", Value::Null)
+    } else {
+        let start = crate::services::video_proxy::start_or_reuse(&source, 720);
+        let proxy_path = start
+            .proxy_path
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        let job_id = if start.job_id.is_empty() {
+            Value::Null
+        } else {
+            Value::String(start.job_id)
+        };
+        (proxy_path, start.status, job_id)
+    };
 
     Ok(Json(json!({
         "clip_id": photo_id,
-        "source_path": source_path,
-        "duration": 5.0,
-        "fps": 30
+        "source_path": source,
+        "duration": info.duration,
+        "fps": if info.fps > 0.0 { info.fps } else { 30.0 },
+        "width": info.width,
+        "height": info.height,
+        "codec": info.codec,
+        "pix_fmt": info.pix_fmt,
+        "audio_codec": info.audio_codec,
+        "has_audio": !info.audio_codec.is_empty(),
+        "browser_compatible": info.browser_compatible,
+        "proxy_path": proxy_path,
+        "proxy_status": proxy_status,
+        "job_id": job_id,
     })))
 }
 

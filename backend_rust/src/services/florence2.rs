@@ -134,10 +134,7 @@ fn load_tokenizer() -> Result<Tokenizer, String> {
 
 /// Resize + normalize image to Florence-2 input tensor [1, 3, 768, 768] f32.
 fn preprocess_image(photo_path: &str) -> Result<ndarray::Array4<f32>, String> {
-    let bytes = std::fs::read(photo_path)
-        .map_err(|e| format!("Failed to read image {}: {}", photo_path, e))?;
-    let img = image::load_from_memory(&bytes)
-        .map_err(|e| format!("Failed to decode image {}: {}", photo_path, e))?;
+    let img = crate::services::image_decode::decode_file(std::path::Path::new(photo_path))?;
     let resized =
         img.resize_exact(IMG_SIZE, IMG_SIZE, image::imageops::FilterType::Triangle);
     let rgb = resized.to_rgb8();

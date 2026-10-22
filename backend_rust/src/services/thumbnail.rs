@@ -3,6 +3,8 @@
 use image::GenericImageView;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct ImageInfo {
     pub width: u32,
@@ -10,7 +12,19 @@ pub struct ImageInfo {
     pub aspect_ratio: f64,
 }
 
-/// Thumbnail quality preset mapping: (jpeg_quality, max_dim).
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn temp_path(dir: &Path, photo_id: i64, tag: &str, ext: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    dir.join(format!(".{photo_id}_{tag}_{pid}_{seq}_{nanos}.{ext}"))
+}
+
+/// Thumbnail quality preset mapping: (jpeg_quality, default_max_dim).
 /// - "fast":     60% quality, 256px — smallest files, fastest generation
 /// - "balanced": 85% quality, 400px — good default
 /// - "quality":  95% quality, 800px — sharpest, largest files
@@ -20,6 +34,17 @@ pub fn quality_preset(preset: &str) -> (u8, u32) {
         "quality" => (95, 800),
         _ => (85, 400), // "balanced" or unknown → balanced
     }
+}
+
+/// Resolves compression quality and dimension. If `max_dim > 0`, it preserves
+/// the explicit requested dimension while extracting compression quality from the preset.
+fn resolve_quality_and_dim(quality: Option<&str>, max_dim: u32) -> (u8, u32) {
+    let (jpeg_quality, preset_dim) = match quality {
+        Some(q) => quality_preset(q),
+        None => (85, 400),
+    };
+    let effective_max_dim = if max_dim > 0 { max_dim } else { preset_dim };
+    (jpeg_quality, effective_max_dim)
 }
 
 /// Size estimate per thumbnail in bytes for a given quality preset.
@@ -32,8 +57,7 @@ pub fn thumb_size_estimate(preset: &str) -> usize {
 }
 
 fn load_image_sniffed(path: &Path) -> Result<image::DynamicImage, String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    image::load_from_memory(&bytes).map_err(|e| e.to_string())
+    crate::services::image_decode::decode_file(path)
 }
 
 pub fn get_image_info(path: &Path) -> Result<ImageInfo, String> {
@@ -54,7 +78,7 @@ pub fn get_image_info(path: &Path) -> Result<ImageInfo, String> {
 
 /// generate_thumbnail - Generates thumbnail with optional quality preset.
 /// `quality` is one of "fast", "balanced", "quality" (default: "balanced").
-/// When provided, the max_dim is overridden by the preset's value.
+/// When max_dim is provided (> 0), it is respected rather than overridden by preset defaults.
 pub fn generate_thumbnail(
     source_path: &Path,
     thumb_dir: &Path,
@@ -64,10 +88,7 @@ pub fn generate_thumbnail(
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(thumb_dir).map_err(|e| e.to_string())?;
 
-    let (jpeg_quality, effective_max_dim) = match quality {
-        Some(q) => quality_preset(q),
-        None => (85, max_dim),
-    };
+    let (jpeg_quality, effective_max_dim) = resolve_quality_and_dim(quality, max_dim);
 
     let thumb_filename = if effective_max_dim == 400 {
         format!("{}_thumb.jpg", photo_id)
@@ -83,14 +104,23 @@ pub fn generate_thumbnail(
     let img = load_image_sniffed(source_path)?;
     let resized = img.thumbnail(effective_max_dim, effective_max_dim);
 
-    // Encode with explicit JPEG quality
-    let mut jpeg_buf = std::io::Cursor::new(Vec::new());
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
-    resized
-        .write_with_encoder(encoder)
-        .map_err(|e| e.to_string())?;
+    let temp = temp_path(thumb_dir, photo_id, "thumb", "jpg");
+    {
+        let file = fs::File::create(&temp).map_err(|e| e.to_string())?;
+        let mut writer = std::io::BufWriter::with_capacity(32 * 1024, file);
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, jpeg_quality);
+        resized
+            .write_with_encoder(encoder)
+            .map_err(|e| {
+                let _ = fs::remove_file(&temp);
+                e.to_string()
+            })?;
+    }
 
-    fs::write(&thumb_path, jpeg_buf.into_inner()).map_err(|e| e.to_string())?;
+    if let Err(_e) = fs::rename(&temp, &thumb_path) {
+        let _ = fs::copy(&temp, &thumb_path);
+        let _ = fs::remove_file(&temp);
+    }
 
     Ok(thumb_path)
 }
@@ -107,10 +137,7 @@ pub fn generate_thumbnail_from_bytes(
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(thumb_dir).map_err(|e| e.to_string())?;
 
-    let (jpeg_quality, effective_max_dim) = match quality {
-        Some(q) => quality_preset(q),
-        None => (85, max_dim),
-    };
+    let (jpeg_quality, effective_max_dim) = resolve_quality_and_dim(quality, max_dim);
 
     let thumb_filename = if effective_max_dim == 400 {
         format!("{}_thumb.jpg", photo_id)
@@ -123,16 +150,26 @@ pub fn generate_thumbnail_from_bytes(
         return Ok(thumb_path);
     }
 
-    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let img = crate::services::image_decode::decode_bytes(bytes).map_err(|e| e.to_string())?;
     let resized = img.thumbnail(effective_max_dim, effective_max_dim);
 
-    let mut jpeg_buf = std::io::Cursor::new(Vec::new());
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
-    resized
-        .write_with_encoder(encoder)
-        .map_err(|e| e.to_string())?;
+    let temp = temp_path(thumb_dir, photo_id, "thumb", "jpg");
+    {
+        let file = fs::File::create(&temp).map_err(|e| e.to_string())?;
+        let mut writer = std::io::BufWriter::with_capacity(32 * 1024, file);
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, jpeg_quality);
+        resized
+            .write_with_encoder(encoder)
+            .map_err(|e| {
+                let _ = fs::remove_file(&temp);
+                e.to_string()
+            })?;
+    }
 
-    fs::write(&thumb_path, jpeg_buf.into_inner()).map_err(|e| e.to_string())?;
+    if let Err(_e) = fs::rename(&temp, &thumb_path) {
+        let _ = fs::copy(&temp, &thumb_path);
+        let _ = fs::remove_file(&temp);
+    }
 
     Ok(thumb_path)
 }
@@ -154,10 +191,7 @@ pub fn generate_vault_thumbnail(
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(thumb_dir).map_err(|e| e.to_string())?;
 
-    let (jpeg_quality, effective_max_dim) = match quality {
-        Some(q) => quality_preset(q),
-        None => (85, max_dim),
-    };
+    let (jpeg_quality, effective_max_dim) = resolve_quality_and_dim(quality, max_dim);
 
     let thumb_filename = if effective_max_dim == 400 {
         format!("{}_thumb.jpg.thumb_enc", photo_id)
@@ -170,7 +204,7 @@ pub fn generate_vault_thumbnail(
         return Ok(thumb_path);
     }
 
-    let img = image::load_from_memory(decrypted_bytes).map_err(|e| e.to_string())?;
+    let img = crate::services::image_decode::decode_bytes(decrypted_bytes).map_err(|e| e.to_string())?;
     let resized = img.thumbnail(effective_max_dim, effective_max_dim);
     let mut jpeg_buf = std::io::Cursor::new(Vec::new());
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
@@ -180,7 +214,13 @@ pub fn generate_vault_thumbnail(
 
     let ciphertext =
         crate::services::vault_crypto::VaultManager::encrypt_bytes(jpeg_buf.get_ref(), key)?;
-    fs::write(&thumb_path, ciphertext).map_err(|e| e.to_string())?;
+
+    let temp = temp_path(thumb_dir, photo_id, "venc", "tmp");
+    fs::write(&temp, ciphertext).map_err(|e| e.to_string())?;
+    if let Err(_e) = fs::rename(&temp, &thumb_path) {
+        let _ = fs::copy(&temp, &thumb_path);
+        let _ = fs::remove_file(&temp);
+    }
 
     Ok(thumb_path)
 }

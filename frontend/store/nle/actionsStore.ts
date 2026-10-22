@@ -1,7 +1,8 @@
 import { StateCreator } from 'zustand';
 import { NLEStore } from './types';
-import { Clip, Track, DEFAULT_EFFECTS, DEFAULT_TRANSFORM } from '@/types/nle';
+import { Clip, Track, DEFAULT_EFFECTS, DEFAULT_TRANSFORM, VideoClipAnalysis } from '@/types/nle';
 import { apiClient } from '@/services/apiClient';
+import { pollProxyJob } from '@/services/videoProxy';
 import { clipsOverlap, computeTimelineDuration } from './timelineMath';
 import { nextClipId } from './helpers';
 
@@ -10,6 +11,7 @@ export interface ActionsSlice {
     trackId: string,
     photo: { id: number | string; path: string; filename?: string; duration?: number; width?: number; height?: number; fps?: number }
   ) => Promise<void>;
+  setClipProxyPath: (clipId: string, proxyPath: string) => void;
   linkClips: (clipIdA: string, clipIdB: string) => void;
   unlinkClip: (clipId: string) => void;
   generateSubtitles: (trackId: string, sourcePath: string) => Promise<void>;
@@ -26,9 +28,9 @@ export const createActionsSlice: StateCreator<NLEStore, [], [], ActionsSlice> = 
     const fps = photo.fps ?? state.projectFps;
     const duration = photo.duration ?? 5;
 
-    let clipAnalysis: { clip_id: number | string; source_path: string; duration: number; fps?: number } | null = null;
+    let clipAnalysis: VideoClipAnalysis | null = null;
     try {
-      clipAnalysis = await apiClient.post(`/api/v1/nle/clips/analyze`, { photo_id: photo.id, source_path: photo.path });
+      clipAnalysis = await apiClient.post<VideoClipAnalysis>(`/api/v1/nle/clips/analyze`, { photo_id: photo.id, source_path: photo.path });
     } catch (e) {
       console.warn('Clip analysis fallback:', e);
     }
@@ -76,7 +78,7 @@ export const createActionsSlice: StateCreator<NLEStore, [], [], ActionsSlice> = 
       id: nextClipId(),
       sourceId: clipAnalysis?.clip_id ?? photo.id,
       sourcePath: clipAnalysis?.source_path ?? photo.path,
-      proxyPath: (clipAnalysis as any)?.proxy_path,
+      proxyPath: clipAnalysis?.proxy_path ?? undefined,
       sourceDuration: clipDuration,
       startFrame,
       durationFrames: Math.max(1, Math.round(clipDuration * clipFps)),
@@ -102,6 +104,27 @@ export const createActionsSlice: StateCreator<NLEStore, [], [], ActionsSlice> = 
       );
       return { tracks: updatedTracks, duration: computeTimelineDuration(updatedTracks, s.projectFps), isDirty: true };
     });
+
+    // Incompatible source: analyze already started the H.264 encode. Attach
+    // the proxy path when it settles so PreviewArea stops using the original.
+    const proxyJobId = clipAnalysis?.job_id;
+    if (!clip.proxyPath && proxyJobId) {
+      pollProxyJob(proxyJobId, ({ proxyPath, error }) => {
+        if (proxyPath) get().setClipProxyPath(clip.id, proxyPath);
+        else console.warn('[NLE] Proxy encode failed:', error);
+      });
+    }
+  },
+
+  setClipProxyPath: (clipId: string, proxyPath: string) => {
+    // In-memory only: proxies live in the OS temp dir and are not part of the
+    // project document, so this must not mark the project dirty.
+    set((s) => ({
+      tracks: s.tracks.map((t) => ({
+        ...t,
+        clips: t.clips.map((c) => (c.id === clipId ? { ...c, proxyPath } : c)),
+      })),
+    }));
   },
 
   linkClips: (clipIdA, clipIdB) => {

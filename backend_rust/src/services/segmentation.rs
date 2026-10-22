@@ -85,8 +85,7 @@ fn segmentation_cache() -> &'static Mutex<Option<Arc<SegmentationEngine>>> {
 }
 
 fn load_image_sniffed(path: &str) -> Result<DynamicImage, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read {}: {}", path, e))?;
-    image::load_from_memory(&bytes).map_err(|e| format!("Failed to decode {}: {}", path, e))
+    crate::services::image_decode::decode_file(std::path::Path::new(path))
 }
 
 impl SegmentationEngine {

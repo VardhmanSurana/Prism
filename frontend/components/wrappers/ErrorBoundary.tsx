@@ -1,5 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
 import { API_BASE } from '../../constants';
+import { NotFound } from './NotFound';
 
 interface Props {
   children: ReactNode;
@@ -8,6 +9,21 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
+}
+
+/**
+ * CHUNK_LOAD_ERROR - Matches the error messages browsers/bundlers produce when
+ * a lazily imported module (or its chunk) fails to load, which is effectively
+ * a 404 for a code-split asset.
+ */
+const CHUNK_LOAD_ERROR =
+  /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk \d+ failed/i;
+
+/**
+ * isChunkLoadError - Returns true when the error came from a failed module fetch.
+ */
+function isChunkLoadError(error: Error | null): boolean {
+  return !!error && CHUNK_LOAD_ERROR.test(error.message);
 }
 
 export class ErrorBoundary extends Component<Props, State> {
@@ -47,8 +63,22 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({ hasError: false, error: null });
   };
 
+  private handleBackHome = () => {
+    // A failed dynamic import leaves the module cached as failed, so a full
+    // page load (rather than client-side navigation) is required to recover.
+    window.location.assign('/');
+  };
+
   public render() {
     if (this.state.hasError) {
+      if (isChunkLoadError(this.state.error)) {
+        return (
+          <div className="flex min-h-screen w-full flex-col items-center justify-center bg-background text-gray-100">
+            <NotFound hardNavigation onBackHome={this.handleBackHome} />
+          </div>
+        );
+      }
+
       return (
         <div className="flex min-h-screen flex-col items-center justify-center bg-background p-6 text-gray-100">
           <div className="max-w-md w-full rounded-2xl bg-surface border border-border p-8 text-center shadow-xl">
