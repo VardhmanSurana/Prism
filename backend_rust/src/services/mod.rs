@@ -16,6 +16,7 @@ pub mod depth;
 pub mod enhance;
 pub mod denoise;
 pub mod florence2;
+pub mod fusion;
 pub mod object_detector;
 pub mod sam;
 pub mod interrogate;

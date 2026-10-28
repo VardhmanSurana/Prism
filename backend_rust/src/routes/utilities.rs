@@ -26,16 +26,19 @@ pub async fn list_directory_contents(
     Json(payload): Json<ListDirRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let show_hidden = payload.show_hidden.unwrap_or(false);
-    let path_str = payload.path.unwrap_or_else(|| {
-        env::var("HOME").unwrap_or_else(|_| "/".to_string())
-    });
+    let path_str = payload
+        .path
+        .unwrap_or_else(|| env::var("HOME").unwrap_or_else(|_| "/".to_string()));
 
     let target_path = PathBuf::from(&path_str);
     if !target_path.exists() {
         return Err((StatusCode::NOT_FOUND, "Path not found".to_string()));
     }
     if !target_path.is_dir() {
-        return Err((StatusCode::BAD_REQUEST, "Path is not a directory".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Path is not a directory".to_string(),
+        ));
     }
 
     let canonical = target_path.canonicalize().unwrap_or(target_path.clone());
@@ -74,7 +77,18 @@ pub async fn list_directory_contents(
 
                 let is_image = matches!(
                     ext.as_str(),
-                    "jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "bmp" | "tiff" | "dng" | "arw" | "cr2" | "nef"
+                    "jpg"
+                        | "jpeg"
+                        | "png"
+                        | "webp"
+                        | "gif"
+                        | "heic"
+                        | "bmp"
+                        | "tiff"
+                        | "dng"
+                        | "arw"
+                        | "cr2"
+                        | "nef"
                 );
                 let is_video = matches!(
                     ext.as_str(),
@@ -112,9 +126,7 @@ pub async fn list_directory_contents(
             .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
     });
 
-    let parent_path = canonical
-        .parent()
-        .map(|p| p.to_string_lossy().to_string());
+    let parent_path = canonical.parent().map(|p| p.to_string_lossy().to_string());
 
     Ok(Json(json!({
         "current_path": canonical.to_string_lossy(),
@@ -126,9 +138,7 @@ pub async fn list_directory_contents(
 }
 
 /// get_browser_locations - Retrieves get browser locations.
-pub async fn get_browser_locations(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn get_browser_locations(State(state): State<Arc<AppState>>) -> Json<Value> {
     let home = env::var("HOME").unwrap_or_else(|_| "/".to_string());
     let mut mounts = vec![
         json!({ "name": "Home", "path": home.clone() }),
@@ -139,10 +149,12 @@ pub async fn get_browser_locations(
         json!({ "name": "Root (/)", "path": "/" }),
     ];
 
-    let rows = sqlx::query("SELECT id, name, provider, mount_path, enabled FROM external_locations WHERE enabled = 1")
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default();
+    let rows = sqlx::query(
+        "SELECT id, name, provider, mount_path, enabled FROM external_locations WHERE enabled = 1",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
 
     let mut ext_locations = Vec::new();
     for row in rows {
@@ -239,28 +251,30 @@ pub async fn get_removable_devices() -> Json<Value> {
 }
 
 /// list_external_locations_api - Retrieves list external locations api.
-pub async fn list_external_locations_api(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
-    let rows = sqlx::query("SELECT id, name, provider, mount_path, enabled FROM external_locations")
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default();
+pub async fn list_external_locations_api(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let rows =
+        sqlx::query("SELECT id, name, provider, mount_path, enabled FROM external_locations")
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
 
-    let locations: Vec<Value> = rows.into_iter().map(|row| {
-        let id: i64 = row.get("id");
-        let name: String = row.get("name");
-        let provider: String = row.get("provider");
-        let mount_path: String = row.get("mount_path");
-        let enabled: bool = row.get("enabled");
-        json!({
-            "id": id,
-            "name": name,
-            "provider": provider,
-            "mount_path": mount_path,
-            "enabled": enabled
+    let locations: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let id: i64 = row.get("id");
+            let name: String = row.get("name");
+            let provider: String = row.get("provider");
+            let mount_path: String = row.get("mount_path");
+            let enabled: bool = row.get("enabled");
+            json!({
+                "id": id,
+                "name": name,
+                "provider": provider,
+                "mount_path": mount_path,
+                "enabled": enabled
+            })
         })
-    }).collect();
+        .collect();
 
     Json(json!({
         "locations": locations,
@@ -271,34 +285,51 @@ pub async fn list_external_locations_api(
     }))
 }
 
-/// get_duplicates - Retrieves get duplicates.
+/// get_duplicates - Retrieves exact-hash duplicate clusters.
+///
+/// One grouped join replaces the previous pattern of an unindexed `GROUP BY`
+/// followed by a full-table `SELECT *` per matching hash (N+1 scans).
 pub async fn get_duplicates(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let rows = sqlx::query(
-        "SELECT hash FROM photos WHERE hash IS NOT NULL AND is_trash = 0 GROUP BY hash HAVING COUNT(*) > 1"
+    let photos = sqlx::query_as::<_, Photo>(
+        "SELECT p.* FROM photos p \
+         JOIN (SELECT hash FROM photos \
+               WHERE hash IS NOT NULL AND is_trash = 0 \
+               GROUP BY hash HAVING COUNT(*) > 1) dup ON p.hash = dup.hash \
+         WHERE p.is_trash = 0 \
+         ORDER BY p.hash",
     )
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
 
-    let mut clusters = Vec::new();
-    for row in rows {
-        if let Ok(hash_val) = row.try_get::<String, _>("hash") {
-            let photos = sqlx::query_as::<_, Photo>(
-                "SELECT * FROM photos WHERE hash = ? AND is_trash = 0"
-            )
-            .bind(&hash_val)
-            .fetch_all(&state.db)
-            .await
-            .unwrap_or_default();
-
-            if photos.len() > 1 {
-                clusters.push(json!({
-                    "key": hash_val,
-                    "photo_count": photos.len(),
-                    "photos": photos
-                }));
-            }
+    fn push_cluster(clusters: &mut Vec<Value>, hash: &str, photos: Vec<Photo>) {
+        if photos.len() > 1 {
+            clusters.push(json!({
+                "key": hash,
+                "photo_count": photos.len(),
+                "photos": photos
+            }));
         }
+    }
+
+    let mut clusters: Vec<Value> = Vec::new();
+    let mut current_hash: Option<String> = None;
+    let mut current: Vec<Photo> = Vec::new();
+
+    for photo in photos {
+        match photo.hash.clone() {
+            Some(hash) if current_hash.as_deref() == Some(hash.as_str()) => current.push(photo),
+            Some(hash) => {
+                if let Some(previous) = current_hash.replace(hash) {
+                    push_cluster(&mut clusters, &previous, std::mem::take(&mut current));
+                }
+                current.push(photo);
+            }
+            None => {}
+        }
+    }
+    if let Some(previous) = current_hash {
+        push_cluster(&mut clusters, &previous, current);
     }
 
     Json(json!(clusters))
@@ -351,7 +382,9 @@ pub fn dir_size_recursive(path: &std::path::Path) -> u64 {
 pub async fn get_diagnostics(State(state): State<Arc<AppState>>) -> Json<Value> {
     let db_path = state.config.database_url.trim_start_matches("sqlite://");
     let db_size = fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
-    let wal_size = fs::metadata(format!("{}-wal", db_path)).map(|m| m.len()).unwrap_or(0);
+    let wal_size = fs::metadata(format!("{}-wal", db_path))
+        .map(|m| m.len())
+        .unwrap_or(0);
     let total_db_size = db_size + wal_size;
 
     let thumb_size = dir_size_recursive(&state.config.thumbnails_dir);
@@ -362,21 +395,24 @@ pub async fn get_diagnostics(State(state): State<Arc<AppState>>) -> Json<Value> 
         .await
         .unwrap_or(0);
 
-    let missing_photos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND missing_since IS NOT NULL")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
-
-    let external_locs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT name, mount_path, enabled FROM external_locations"
+    let missing_photos: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND missing_since IS NOT NULL",
     )
-    .fetch_all(&state.db)
+    .fetch_one(&state.db)
     .await
-    .unwrap_or_default();
+    .unwrap_or(0);
+
+    let external_locs: Vec<(String, Option<String>, bool)> =
+        sqlx::query_as("SELECT name, mount_path, enabled FROM external_locations")
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
 
     let mut active_mounts = Vec::new();
     for (name, mount_path, enabled) in external_locs {
-        let is_available = mount_path.as_ref().map_or(false, |p| std::path::Path::new(p).exists());
+        let is_available = mount_path
+            .as_ref()
+            .map_or(false, |p| std::path::Path::new(p).exists());
         active_mounts.push(json!({
             "name": name,
             "path": mount_path,
@@ -386,6 +422,31 @@ pub async fn get_diagnostics(State(state): State<Arc<AppState>>) -> Json<Value> 
     }
 
     let worker_snapshot = state.worker.status_snapshot();
+
+    // Queue figures come from the durable job table rather than process-local
+    // counters so they survive restarts and reflect every enqueue path.
+    let queue_rows =
+        sqlx::query("SELECT status, COUNT(*) as cnt FROM background_jobs GROUP BY status")
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+
+    let mut pending_jobs: i64 = 0;
+    let mut processing_jobs: i64 = 0;
+    let mut completed_jobs: i64 = 0;
+    let mut failed_jobs: i64 = 0;
+    for row in &queue_rows {
+        let status: String = row.get("status");
+        let cnt: i64 = row.get("cnt");
+        match status.as_str() {
+            "pending" => pending_jobs = cnt,
+            "processing" => processing_jobs = cnt,
+            "completed" => completed_jobs = cnt,
+            "failed" => failed_jobs = cnt,
+            _ => {}
+        }
+    }
+
     let home = env::var("HOME").unwrap_or_else(|_| "/".to_string());
 
     Json(json!({
@@ -400,10 +461,10 @@ pub async fn get_diagnostics(State(state): State<Arc<AppState>>) -> Json<Value> 
         "missing_photos_count": missing_photos,
         "sync_status": {
             "is_running": !worker_snapshot.paused,
-            "is_processing": worker_snapshot.is_processing,
-            "queue_size": worker_snapshot.total_photos.saturating_sub(worker_snapshot.completed),
-            "processed_count": worker_snapshot.completed,
-            "failed_count": worker_snapshot.failed
+            "is_processing": processing_jobs > 0,
+            "queue_size": pending_jobs + processing_jobs,
+            "processed_count": completed_jobs,
+            "failed_count": failed_jobs
         },
         "active_mounts": active_mounts,
         "watched_folders": [format!("{}/Pictures", home)],
@@ -430,21 +491,38 @@ pub async fn get_logs() -> Json<Value> {
     }))
 }
 
+/// Derived per-stage completion counts for the jobs status endpoint.
+#[derive(Clone)]
+pub struct BackgroundDerivedCounts {
+    total_photos: i64,
+    clip_done: i64,
+    face_done: i64,
+    vision_done: i64,
+    ocr_done: i64,
+    thumbnail_done: i64,
+}
 
-/// get_background_jobs_status - Retrieves get background jobs status.
-pub async fn get_background_jobs_status(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
-    let s = state.worker.status_snapshot_with_scheduler(&state.scheduler);
-    let sys = state.scheduler.get_system_state();
+/// Several UI components poll `/utilities/background-jobs/status` every 3-4 s.
+/// The counts below require five photo scans, a faces DISTINCT and a full
+/// directory walk, so share one snapshot for a short window to collapse
+/// concurrent pollers. The cache lives on `AppState` so it is bound to a single
+/// database instead of leaking counts between pools (notably across tests).
+const BACKGROUND_COUNTS_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// derived_background_counts - Returns cached per-stage completion counts.
+async fn derived_background_counts(state: &AppState) -> BackgroundDerivedCounts {
+    if let Some((cached_at, counts)) = state.background_counts_cache.lock().clone() {
+        if cached_at.elapsed() < BACKGROUND_COUNTS_TTL {
+            return counts;
+        }
+    }
 
     // Query DB for total photos and per-stage completion counts
-    let total_photos: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0"
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let total_photos: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
 
     let clip_done: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0 AND embedding IS NOT NULL AND embedding != ''"
@@ -453,12 +531,10 @@ pub async fn get_background_jobs_status(
     .await
     .unwrap_or(0);
 
-    let face_done: i64 = sqlx::query_scalar(
-        "SELECT COUNT(DISTINCT photo_id) FROM faces"
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let face_done: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT photo_id) FROM faces")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
 
     let vision_done: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0 AND ai_summary IS NOT NULL AND ai_summary != ''"
@@ -490,18 +566,61 @@ pub async fn get_background_jobs_status(
         0
     };
 
-    let queue_counts = sqlx::query(
-        "SELECT status, COUNT(*) as cnt FROM background_jobs GROUP BY status"
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let counts = BackgroundDerivedCounts {
+        total_photos,
+        clip_done,
+        face_done,
+        vision_done,
+        ocr_done,
+        thumbnail_done,
+    };
+    *state.background_counts_cache.lock() = Some((std::time::Instant::now(), counts.clone()));
+    counts
+}
+
+/// get_background_jobs_status - Retrieves get background jobs status.
+pub async fn get_background_jobs_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    // One scheduler snapshot: `status_snapshot_with_scheduler` already reads
+    // the live system state internally, so reuse its hardware block below.
+    let s = state
+        .worker
+        .status_snapshot_with_scheduler(&state.scheduler);
+    let BackgroundDerivedCounts {
+        total_photos,
+        clip_done,
+        face_done,
+        vision_done,
+        ocr_done,
+        thumbnail_done,
+    } = derived_background_counts(&state).await;
+
+    let queue_counts =
+        sqlx::query("SELECT status, COUNT(*) as cnt FROM background_jobs GROUP BY status")
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
 
     let mut queue = json!({ "pending": 0, "processing": 0, "failed": 0, "completed": 0 });
     for row in &queue_counts {
         let status: String = row.get("status");
         let cnt: i64 = row.get("cnt");
         if let Some(slot) = queue.get_mut(&status) {
+            *slot = json!(cnt);
+        }
+    }
+
+    let caption_counts = sqlx::query(
+        "SELECT status, COUNT(*) as cnt FROM background_jobs WHERE job_type = 'ai_caption' GROUP BY status"
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let mut caption_queue = json!({ "pending": 0, "processing": 0, "failed": 0, "completed": 0 });
+    for row in &caption_counts {
+        let status: String = row.get("status");
+        let cnt: i64 = row.get("cnt");
+        if let Some(slot) = caption_queue.get_mut(&status) {
             *slot = json!(cnt);
         }
     }
@@ -545,17 +664,26 @@ pub async fn get_background_jobs_status(
             "progress": (ocr_done as f64 / t * 100.0).round() as i64,
             "is_processing": false
         },
+        "ai_caption": {
+            "processed": vision_done,
+            "total": total_photos,
+            "progress": (vision_done as f64 / t * 100.0).round() as i64,
+            "pending": caption_queue["pending"],
+            "processing": caption_queue["processing"],
+            "failed": caption_queue["failed"],
+            "completed": caption_queue["completed"]
+        },
         "queue": queue,
         "system": {
-            "cpu_usage": sys.cpu_usage,
-            "on_battery": sys.on_battery,
-            "battery_percent": sys.battery_percent,
-            "cpu_temp_c": sys.cpu_temp_c,
-            "disk_free_bytes": sys.disk_free_bytes,
-            "disk_free_gb": sys.disk_free_gb,
-            "gpu_busy": sys.gpu_busy,
-            "external_disconnected": sys.external_disconnected,
-            "user_active": sys.user_active,
+            "cpu_usage": s.hardware.cpu_usage,
+            "on_battery": s.hardware.on_battery,
+            "battery_percent": s.hardware.battery_percent,
+            "cpu_temp_c": s.hardware.cpu_temp_c,
+            "disk_free_bytes": s.hardware.disk_free_bytes,
+            "disk_free_gb": s.hardware.disk_free_gb,
+            "gpu_busy": s.hardware.gpu_busy,
+            "external_disconnected": s.hardware.external_disconnected,
+            "user_active": s.hardware.user_active,
             "is_throttled": s.hardware.is_throttled
         }
     }))
@@ -593,6 +721,87 @@ pub async fn resume_stage(
     }))
 }
 
+#[derive(Deserialize)]
+pub struct AiCaptionPayload {
+    /// "uncaptioned" (default) | "album" | "ids"
+    #[serde(default)]
+    pub scope: Option<String>,
+    pub album_id: Option<i64>,
+    pub photo_ids: Option<Vec<i64>>,
+}
+
+/// enqueue_ai_captions - On-demand Gemma/Florence-2 captioning for a scope.
+///
+/// Captioning is no longer part of the default indexing pipeline: it costs two
+/// LLM calls per photo, so it runs only when the user asks for it from Utilities.
+pub async fn enqueue_ai_captions(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<AiCaptionPayload>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let scope = payload.scope.as_deref().unwrap_or("uncaptioned");
+
+    let photo_ids: Vec<i64> = match scope {
+        "ids" => Ok(payload.photo_ids.unwrap_or_default()),
+        "album" => {
+            let album_id = payload.album_id.ok_or((
+                StatusCode::BAD_REQUEST,
+                "album_id is required when scope=album".to_string(),
+            ))?;
+            sqlx::query_scalar(
+                r#"
+                SELECT p.id
+                FROM photos p
+                JOIN photo_albums pa ON pa.photo_id = p.id
+                WHERE pa.album_id = ?
+                  AND p.is_trash = 0
+                  AND p.is_locked = 0
+                  AND (p.ai_summary IS NULL OR p.ai_summary = '')
+                ORDER BY p.date_taken ASC
+                "#,
+            )
+            .bind(album_id)
+            .fetch_all(&state.db)
+            .await
+        }
+        "uncaptioned" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT id FROM photos
+                WHERE is_trash = 0
+                  AND is_locked = 0
+                  AND (ai_summary IS NULL OR ai_summary = '')
+                ORDER BY date_taken ASC
+                "#,
+            )
+            .fetch_all(&state.db)
+            .await
+        }
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "unknown scope '{}' (expected uncaptioned, album, or ids)",
+                    other
+                ),
+            ))
+        }
+    }
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let candidates = photo_ids.len();
+    let enqueued = crate::services::worker::enqueue_ai_caption_jobs(&state.db, &photo_ids).await;
+    if enqueued > 0 {
+        state.worker.notify.notify_one();
+    }
+
+    Ok(Json(json!({
+        "success": true,
+        "scope": scope,
+        "candidates": candidates,
+        "enqueued": enqueued
+    })))
+}
+
 /// prioritize_album - Prioritizes background jobs for photos inside an album.
 pub async fn prioritize_album(
     State(state): State<Arc<AppState>>,
@@ -610,47 +819,31 @@ pub async fn prioritize_album(
 }
 
 /// start_background_jobs - Performs start background jobs.
-pub async fn start_background_jobs(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
-    use std::sync::atomic::Ordering;
-    state.worker.paused.store(false, Ordering::Relaxed);
-    state.worker.notify.notify_one();
+pub async fn start_background_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
+    crate::routes::jobs::resume_worker(&state);
     Json(json!({ "status": "started", "paused": false }))
 }
 
 /// stop_background_jobs - Performs stop background jobs.
-pub async fn stop_background_jobs(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
-    use std::sync::atomic::Ordering;
-    state.worker.paused.store(true, Ordering::Relaxed);
+pub async fn stop_background_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
+    crate::routes::jobs::pause_worker(&state);
     Json(json!({ "status": "stopped", "paused": true }))
 }
 
 /// pause_background_jobs - Performs pause background jobs.
-pub async fn pause_background_jobs(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
-    use std::sync::atomic::Ordering;
-    state.worker.paused.store(true, Ordering::Relaxed);
+pub async fn pause_background_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
+    crate::routes::jobs::pause_worker(&state);
     Json(json!({ "status": "paused", "paused": true }))
 }
 
 /// resume_background_jobs - Performs resume background jobs.
-pub async fn resume_background_jobs(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
-    use std::sync::atomic::Ordering;
-    state.worker.paused.store(false, Ordering::Relaxed);
-    state.worker.notify.notify_one();
-    Json(json!({ "status": "resumed", "paused": true }))
+pub async fn resume_background_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
+    crate::routes::jobs::resume_worker(&state);
+    Json(json!({ "status": "resumed", "paused": false }))
 }
 
 /// GET /api/v1/utilities/system-state — Current system resource snapshot.
-pub async fn get_system_state(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn get_system_state(State(state): State<Arc<AppState>>) -> Json<Value> {
     let s = state.scheduler.get_system_state();
     Json(json!({
         "cpu_usage": s.cpu_usage,
@@ -662,20 +855,7 @@ pub async fn get_system_state(
     }))
 }
 
-
 // ── Utility endpoints (Python-only, TODO stubs) ────────────────────────────
-
-fn compute_phash_distance(ha: &str, hb: &str) -> u32 {
-    if ha.len() == hb.len() {
-        if let (Ok(val_a), Ok(val_b)) = (u64::from_str_radix(ha, 16), u64::from_str_radix(hb, 16)) {
-            (val_a ^ val_b).count_ones()
-        } else {
-            ha.bytes().zip(hb.bytes()).map(|(x, y)| (x ^ y).count_ones()).sum()
-        }
-    } else {
-        u32::MAX
-    }
-}
 
 #[derive(sqlx::FromRow)]
 struct PhotoHashItem {
@@ -685,58 +865,164 @@ struct PhotoHashItem {
     phash: Option<String>,
 }
 
-/// GET /api/v1/utilities/visual-duplicates — Visual duplicate detection by perceptual hash.
-pub async fn get_visual_duplicates(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+/// Visual duplicate detection by perceptual hash.
+///
+/// A naive pairwise scan is O(n²) — 5×10⁹ comparisons at 100k photos, each
+/// re-parsing two hex strings. Instead we use multi-index hashing: split the
+/// 64-bit pHash into six blocks. By the pigeonhole principle, any pair within
+/// Hamming distance 5 must match exactly on at least one block, so only
+/// same-bucket candidates are compared. Duplicate hash values are collapsed
+/// first, which keeps pathological inputs (e.g. many blank frames) linear.
+pub async fn get_visual_duplicates(State(state): State<Arc<AppState>>) -> Json<Value> {
     let photos: Vec<PhotoHashItem> = sqlx::query_as::<_, PhotoHashItem>(
-        "SELECT id, filename, path, phash FROM photos WHERE is_trash = 0 AND phash IS NOT NULL"
+        "SELECT id, filename, path, phash FROM photos WHERE is_trash = 0 AND phash IS NOT NULL",
     )
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
 
-    let mut clusters: Vec<Value> = Vec::new();
-    let mut visited: std::collections::HashSet<i64> = std::collections::HashSet::new();
-
-    for (i, a) in photos.iter().enumerate() {
-        if visited.contains(&a.id) {
-            continue;
-        }
-        let Some(ref ha) = a.phash else { continue };
-
-        let mut cluster = vec![json!({ "id": a.id, "filename": a.filename, "path": a.path })];
-
-        for b in photos.iter().skip(i + 1) {
-            if visited.contains(&b.id) {
-                continue;
-            }
-            if let Some(ref hb) = b.phash {
-                let dist = compute_phash_distance(ha, hb);
-                if dist <= 5 {
-                    cluster.push(json!({ "id": b.id, "filename": b.filename, "path": b.path, "distance": dist }));
-                    visited.insert(b.id);
-                }
-            }
-        }
-
-        if cluster.len() > 1 {
-            visited.insert(a.id);
-            clusters.push(json!({ "photos": cluster }));
-        }
-    }
+    let clusters = tokio::task::spawn_blocking(move || cluster_visual_duplicates(photos))
+        .await
+        .unwrap_or_default();
 
     Json(json!({ "clusters": clusters }))
 }
 
+const PHASH_BLOCK_BITS: [u32; 6] = [11, 11, 11, 11, 10, 10];
+const PHASH_DUPLICATE_DISTANCE: u32 = 5;
+
+fn cluster_visual_duplicates(photos: Vec<PhotoHashItem>) -> Vec<Value> {
+    use std::collections::HashMap;
+
+    // Parse once, grouping photos that share an identical hash.
+    let mut by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (idx, photo) in photos.iter().enumerate() {
+        if let Some(hash) = photo
+            .phash
+            .as_deref()
+            .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
+        {
+            by_hash.entry(hash).or_default().push(idx);
+        }
+    }
+
+    let hashes: Vec<u64> = by_hash.keys().copied().collect();
+    let hash_index: HashMap<u64, usize> = hashes.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+
+    let mut parent: Vec<usize> = (0..hashes.len()).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            parent[rb] = ra;
+        }
+    }
+
+    // Bucket unique hashes by each block value.
+    let mut buckets: Vec<HashMap<u64, Vec<usize>>> = vec![HashMap::new(); PHASH_BLOCK_BITS.len()];
+    for (hash_pos, hash) in hashes.iter().enumerate() {
+        let mut shift = 0u32;
+        for (block, bits) in PHASH_BLOCK_BITS.iter().enumerate() {
+            let mask = (1u64 << bits) - 1;
+            buckets[block]
+                .entry((hash >> shift) & mask)
+                .or_default()
+                .push(hash_pos);
+            shift += bits;
+        }
+    }
+
+    let mut compared: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    for bucket in &buckets {
+        for members in bucket.values() {
+            for i in 0..members.len() {
+                for j in (i + 1)..members.len() {
+                    let (a, b) = (members[i], members[j]);
+                    let pair = if a < b { (a, b) } else { (b, a) };
+                    if !compared.insert(pair) {
+                        continue;
+                    }
+                    if (hashes[a] ^ hashes[b]).count_ones() <= PHASH_DUPLICATE_DISTANCE {
+                        union(&mut parent, a, b);
+                    }
+                }
+            }
+        }
+    }
+
+    // Collapse hash groups into photo clusters.
+    let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (hash, photo_indices) in &by_hash {
+        let root = find(&mut parent, hash_index[hash]);
+        clusters
+            .entry(root)
+            .or_default()
+            .extend(photo_indices.iter().copied());
+    }
+
+    let mut out: Vec<Value> = clusters
+        .into_values()
+        .filter(|members| members.len() > 1)
+        .map(|mut members| {
+            members.sort_unstable();
+            let base_photo = &photos[members[0]];
+            let base_hash = base_photo
+                .phash
+                .as_deref()
+                .and_then(|s| u64::from_str_radix(s.trim(), 16).ok());
+
+            let cluster: Vec<Value> = members
+                .iter()
+                .map(|idx| {
+                    let photo = &photos[*idx];
+                    let distance = match (
+                        base_hash,
+                        photo
+                            .phash
+                            .as_deref()
+                            .and_then(|s| u64::from_str_radix(s.trim(), 16).ok()),
+                    ) {
+                        (Some(a), Some(b)) => Some((a ^ b).count_ones()),
+                        _ => None,
+                    };
+                    json!({
+                        "id": photo.id,
+                        "filename": photo.filename,
+                        "path": photo.path,
+                        "distance": distance,
+                    })
+                })
+                .collect();
+
+            json!({ "photos": cluster })
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        let len_a = a["photos"].as_array().map_or(0, |p| p.len());
+        let len_b = b["photos"].as_array().map_or(0, |p| p.len());
+        len_b.cmp(&len_a)
+    });
+    out
+}
 
 /// POST /api/v1/utilities/backup/export — Export atomic backup via SQLite VACUUM INTO.
 pub async fn export_backup(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let backups_dir = PathBuf::from("backups");
-    fs::create_dir_all(&backups_dir)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create backups directory: {}", e)))?;
+    fs::create_dir_all(&backups_dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to create backups directory: {}", e),
+        )
+    })?;
 
     let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let filename = format!("prism_backup_{}.db", timestamp);
@@ -750,7 +1036,12 @@ pub async fn export_backup(
     sqlx::query(&format!("VACUUM INTO '{}'", backup_path_str))
         .execute(&state.db)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("SQLite VACUUM INTO failed: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("SQLite VACUUM INTO failed: {}", e),
+            )
+        })?;
 
     // PRAGMA quick_check to verify database integrity
     let integrity_check: String = sqlx::query_scalar("PRAGMA quick_check;")
@@ -791,7 +1082,10 @@ pub struct RestoreBackupRequest {
 
 fn find_latest_backup_file(backups_dir: &std::path::Path) -> Result<PathBuf, (StatusCode, String)> {
     if !backups_dir.exists() {
-        return Err((StatusCode::NOT_FOUND, "No backups directory found".to_string()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "No backups directory found".to_string(),
+        ));
     }
     let mut files = Vec::new();
     if let Ok(entries) = fs::read_dir(backups_dir) {
@@ -806,7 +1100,103 @@ fn find_latest_backup_file(backups_dir: &std::path::Path) -> Result<PathBuf, (St
         }
     }
     files.sort_by_key(|(_, mtime)| *mtime);
-    files.last().map(|(p, _)| p.clone()).ok_or((StatusCode::NOT_FOUND, "No backup files found in backups directory".to_string()))
+    files.last().map(|(p, _)| p.clone()).ok_or((
+        StatusCode::NOT_FOUND,
+        "No backup files found in backups directory".to_string(),
+    ))
+}
+
+/// Validate that `candidate` is a regular file directly inside `backups_dir`,
+/// then run `PRAGMA integrity_check` against a temporary copy of it.
+async fn validate_backup_for_restore(
+    db: &crate::db::DbPool,
+    candidate: &std::path::Path,
+    backups_dir: &std::path::Path,
+    db_path_str: &str,
+) -> Result<PathBuf, (StatusCode, String)> {
+    let canonical_backups = backups_dir.canonicalize().map_err(|_| {
+        (
+            StatusCode::NOT_FOUND,
+            "No backups directory found".to_string(),
+        )
+    })?;
+    let canonical = candidate.canonicalize().map_err(|_| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("Backup file not found: {}", candidate.to_string_lossy()),
+        )
+    })?;
+
+    if !canonical.is_file() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Backup path is not a regular file".to_string(),
+        ));
+    }
+    // `parent() == backups_dir` (rather than `starts_with`) rejects files in
+    // nested directories and any path outside the configured backups folder.
+    if canonical.parent() != Some(canonical_backups.as_path()) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Backup must be a file directly inside the backups directory".to_string(),
+        ));
+    }
+
+    let meta = fs::metadata(&canonical).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Cannot read backup metadata: {}", e),
+        )
+    })?;
+    if meta.len() == 0 {
+        return Err((StatusCode::BAD_REQUEST, "Backup file is empty".to_string()));
+    }
+
+    // Check integrity on a throwaway copy so the candidate (and any adjacent
+    // WAL/SHM) is never attached to the live connection.
+    let temp_path = PathBuf::from(format!("{}.restore_check.tmp", db_path_str));
+    let _ = fs::remove_file(&temp_path);
+    fs::copy(&canonical, &temp_path).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to stage backup for integrity check: {}", e),
+        )
+    })?;
+
+    let check_result: Result<Vec<String>, sqlx::Error> = async {
+        let mut conn = db.acquire().await?;
+        sqlx::query("ATTACH DATABASE ? AS restore_check")
+            .bind(temp_path.to_string_lossy().to_string())
+            .execute(&mut *conn)
+            .await?;
+        let rows: Vec<String> = sqlx::query_scalar("PRAGMA restore_check.integrity_check")
+            .fetch_all(&mut *conn)
+            .await?;
+        let _ = sqlx::query("DETACH DATABASE restore_check")
+            .execute(&mut *conn)
+            .await;
+        Ok(rows)
+    }
+    .await;
+
+    let _ = fs::remove_file(&temp_path);
+    let _ = fs::remove_file(format!("{}-wal", temp_path.to_string_lossy()));
+    let _ = fs::remove_file(format!("{}-shm", temp_path.to_string_lossy()));
+
+    let rows = check_result.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Backup integrity check failed to run: {}", e),
+        )
+    })?;
+    if rows.is_empty() || rows.iter().any(|r| r != "ok") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Backup failed PRAGMA integrity_check: {}", rows.join("; ")),
+        ));
+    }
+
+    Ok(canonical)
 }
 
 /// POST /api/v1/utilities/backup/restore — Restore backup.
@@ -814,23 +1204,30 @@ pub async fn restore_backup(
     State(state): State<Arc<AppState>>,
     payload: Option<Json<RestoreBackupRequest>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    use std::sync::atomic::Ordering;
+
+    // Never swap the database file while jobs are writing to it.
+    if state.worker.currently_processing.load(Ordering::Relaxed) {
+        return Err((
+            StatusCode::CONFLICT,
+            "Cannot restore a backup while background jobs are processing".to_string(),
+        ));
+    }
+    let was_paused = state.worker.paused.load(Ordering::Relaxed);
+
+    // Stop the scheduler before we spend time validating the backup, so no new
+    // job can start between validation and the file swap.
+    crate::routes::jobs::pause_worker(&state);
+
     let db_path_str = state.config.database_url.trim_start_matches("sqlite://");
     let db_path = PathBuf::from(db_path_str);
 
     let backups_dir = PathBuf::from("backups");
-    let target_backup_file = if let Some(Json(req)) = payload {
+    let requested_backup_file = if let Some(Json(req)) = payload {
         if let Some(ref path) = req.path {
-            let p = PathBuf::from(path);
-            if !p.exists() {
-                return Err((StatusCode::NOT_FOUND, format!("Backup file not found at path: {}", path)));
-            }
-            p
+            PathBuf::from(path)
         } else if let Some(ref filename) = req.filename {
-            let p = backups_dir.join(filename);
-            if !p.exists() {
-                return Err((StatusCode::NOT_FOUND, format!("Backup file not found: {}", filename)));
-            }
-            p
+            backups_dir.join(filename)
         } else {
             find_latest_backup_file(&backups_dir)?
         }
@@ -838,10 +1235,47 @@ pub async fn restore_backup(
         find_latest_backup_file(&backups_dir)?
     };
 
-    let meta = fs::metadata(&target_backup_file)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Cannot read backup metadata: {}", e)))?;
-    if meta.len() == 0 {
-        return Err((StatusCode::BAD_REQUEST, "Backup file is empty".to_string()));
+    let target_backup_file = match validate_backup_for_restore(
+        &state.db,
+        &requested_backup_file,
+        &backups_dir,
+        db_path_str,
+    )
+    .await
+    {
+        Ok(path) => path,
+        Err(e) => {
+            // Validation failed without touching the DB; restore prior state.
+            if !was_paused {
+                crate::routes::jobs::resume_worker(&state);
+            }
+            return Err(e);
+        }
+    };
+
+    // A job that was already running when we paused may still be writing.
+    if state.worker.currently_processing.load(Ordering::Relaxed) {
+        if !was_paused {
+            crate::routes::jobs::resume_worker(&state);
+        }
+        return Err((
+            StatusCode::CONFLICT,
+            "Cannot restore a backup while background jobs are processing".to_string(),
+        ));
+    }
+
+    // Flush the live WAL into the main DB file before it is overwritten.
+    if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&state.db)
+        .await
+    {
+        if !was_paused {
+            crate::routes::jobs::resume_worker(&state);
+        }
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to checkpoint WAL before restore: {}", e),
+        ));
     }
 
     // Clean up any existing WAL / SHM files to prevent corruption upon restore
@@ -850,14 +1284,21 @@ pub async fn restore_backup(
     let _ = fs::remove_file(&wal_path);
     let _ = fs::remove_file(&shm_path);
 
-    // Overwrite the DB file
-    fs::copy(&target_backup_file, &db_path)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to restore backup: {}", e)))?;
+    // Overwrite the DB file. The shared pool is intentionally NOT hot-swapped:
+    // re-opening it safely would require shutting down the worker and every
+    // in-flight request, so the caller must restart the backend.
+    if let Err(e) = fs::copy(&target_backup_file, &db_path) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to restore backup: {}", e),
+        ));
+    }
 
     Ok(Json(json!({
         "status": "success",
         "restored_from": target_backup_file.to_string_lossy(),
-        "message": "Database restored successfully. Please restart the application if connections are cached.",
+        "restart_required": true,
+        "message": "Database restored successfully. Restart the application: the connection pool still points at the previous database state.",
     })))
 }
 
@@ -895,15 +1336,23 @@ pub async fn create_external_location(
 
     if payload.provider == "local_path" || payload.provider == "smb" {
         if mount.trim().is_empty() {
-            return Err((StatusCode::BAD_REQUEST, Json(json!({"detail": "Mount path is required"}))));
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"detail": "Mount path is required"})),
+            ));
         }
         if !std::path::Path::new(&mount).exists() {
-            return Err((StatusCode::BAD_REQUEST, Json(json!({"detail": format!("Mount path '{}' does not exist on this system", mount)}))));
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(
+                    json!({"detail": format!("Mount path '{}' does not exist on this system", mount)}),
+                ),
+            ));
         }
     }
 
     let result = sqlx::query(
-        "INSERT INTO external_locations (name, provider, mount_path, enabled) VALUES (?, ?, ?, ?)"
+        "INSERT INTO external_locations (name, provider, mount_path, enabled) VALUES (?, ?, ?, ?)",
     )
     .bind(&payload.name)
     .bind(&payload.provider)
@@ -911,7 +1360,12 @@ pub async fn create_external_location(
     .bind(payload.enabled)
     .execute(&state.db)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail": format!("Database error: {}", e)}))))?;
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"detail": format!("Database error: {}", e)})),
+        )
+    })?;
 
     let id = result.last_insert_rowid();
 
@@ -973,12 +1427,12 @@ pub struct BatchRenameRequest {
 }
 
 /// default_preserve_ext - Performs default preserve ext.
-fn default_preserve_ext() -> bool { true }
+fn default_preserve_ext() -> bool {
+    true
+}
 
 /// POST /api/v1/utilities/batch-rename — Pattern-based batch file rename.
-pub async fn batch_rename_files(
-    Json(payload): Json<BatchRenameRequest>,
-) -> Json<Value> {
+pub async fn batch_rename_files(Json(payload): Json<BatchRenameRequest>) -> Json<Value> {
     let mut renamed = 0;
     let mut skipped = 0;
     let mut failed = 0;
@@ -992,14 +1446,20 @@ pub async fn batch_rename_files(
         }
 
         let ext = if payload.preserve_extension {
-            src.extension().and_then(|e| e.to_string_lossy().to_string().into()).unwrap_or_default()
+            src.extension()
+                .and_then(|e| e.to_string_lossy().to_string().into())
+                .unwrap_or_default()
         } else {
             String::new()
         };
 
-        let name = payload.pattern
+        let name = payload
+            .pattern
             .replace("{n}", &format!("{}", payload.start_index + i as i32))
-            .replace("{name}", src.file_stem().and_then(|s| s.to_str()).unwrap_or(""))
+            .replace(
+                "{name}",
+                src.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
+            )
             .replace("{ext}", &ext);
 
         let new_path = src.parent().unwrap_or(src).join(&name);
@@ -1010,11 +1470,20 @@ pub async fn batch_rename_files(
         }
 
         if payload.dry_run {
-            results.push(json!({ "from": path, "to": new_path.to_string_lossy(), "status": "preview" }));
+            results.push(
+                json!({ "from": path, "to": new_path.to_string_lossy(), "status": "preview" }),
+            );
         } else {
             match std::fs::rename(src, &new_path) {
-                Ok(_) => { renamed += 1; results.push(json!({ "from": path, "to": new_path.to_string_lossy(), "status": "renamed" })); }
-                Err(e) => { failed += 1; results.push(json!({ "from": path, "status": "failed", "error": e.to_string() })); }
+                Ok(_) => {
+                    renamed += 1;
+                    results.push(json!({ "from": path, "to": new_path.to_string_lossy(), "status": "renamed" }));
+                }
+                Err(e) => {
+                    failed += 1;
+                    results
+                        .push(json!({ "from": path, "status": "failed", "error": e.to_string() }));
+                }
             }
         }
     }
@@ -1034,9 +1503,7 @@ pub struct OpenInExplorerRequest {
 }
 
 /// POST /api/v1/utilities/open-in-os-explorer — Open a path in the host OS file explorer.
-pub async fn open_in_os_explorer(
-    Json(payload): Json<OpenInExplorerRequest>,
-) -> Json<Value> {
+pub async fn open_in_os_explorer(Json(payload): Json<OpenInExplorerRequest>) -> Json<Value> {
     let path = std::path::Path::new(&payload.path);
     let target = if path.is_file() {
         path.parent().unwrap_or(path)
@@ -1062,248 +1529,87 @@ pub async fn open_in_os_explorer(
 
 // ── New stubs for Python-parity endpoints ──────────────────────────────────
 
-/// GET /api/v1/utilities/search/fused — Multi-strategy fused search.
-fn extract_search_snippet(text: &str, term: &str) -> String {
-    let lower = text.to_lowercase();
-    let term_lower = term.to_lowercase();
-    if let Some(idx) = lower.find(&term_lower) {
-        let start = idx.saturating_sub(25);
-        let end = (idx + term.len() + 25).min(text.len());
-        let prefix = if start > 0 { "..." } else { "" };
-        let suffix = if end < text.len() { "..." } else { "" };
-        format!("{}{}{}", prefix, text[start..end].trim(), suffix)
-    } else {
-        text.chars().take(60).collect()
-    }
-}
-
 /// GET /api/v1/utilities/search/fused — Multi-strategy fused search with match explanations and negative keyword filtering.
+///
+/// Thin wrapper: parses `q`/`limit`, parses terms, and delegates to
+/// `services::fusion` (media-graph M1 fusion extraction, spec §3.1). Behaviour
+/// is pinned by the `fused_search_characterization` / negative-term tests.
 pub async fn fused_search(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
 ) -> Json<Value> {
     let raw_query = params.get("q").map(|s| s.as_str()).unwrap_or("").trim();
-    let limit: usize = params.get("limit")
+    let limit: usize = params
+        .get("limit")
         .and_then(|s| s.parse().ok())
         .unwrap_or(20);
 
     if raw_query.is_empty() {
-        let results = sqlx::query_as::<_, (i64, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)>(
+        let results = sqlx::query_as::<
+            _,
+            (
+                i64,
+                String,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >(
             "SELECT id, uuid, filename, path, date_taken, city, state, country, caption, ai_summary
-             FROM photos WHERE is_trash = 0 AND is_locked = 0 ORDER BY date_taken DESC LIMIT ?"
+             FROM photos WHERE is_trash = 0 AND is_locked = 0 ORDER BY date_taken DESC LIMIT ?",
         )
         .bind(limit as i64)
         .fetch_all(&state.db)
         .await
-        .map(|rows| rows.into_iter().map(|(id, uuid, filename, path, date_taken, city, state_val, country, caption, ai_summary)| {
-            json!({
-                "id": id, "uuid": uuid, "filename": filename, "path": path,
-                "date_taken": date_taken, "city": city, "state": state_val,
-                "country": country, "caption": caption, "ai_summary": ai_summary,
-                "match_reasons": []
-            })
-        }).collect::<Vec<_>>())
+        .map(|rows| {
+            rows.into_iter()
+                .map(
+                    |(
+                        id,
+                        uuid,
+                        filename,
+                        path,
+                        date_taken,
+                        city,
+                        state_val,
+                        country,
+                        caption,
+                        ai_summary,
+                    )| {
+                        json!({
+                            "id": id, "uuid": uuid, "filename": filename, "path": path,
+                            "date_taken": date_taken, "city": city, "state": state_val,
+                            "country": country, "caption": caption, "ai_summary": ai_summary,
+                            "match_reasons": []
+                        })
+                    },
+                )
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
 
         return Json(json!({ "results": results, "total": results.len() }));
     }
 
-    // Parse query terms into positive and negative exclusion filters
-    let all_tokens: Vec<&str> = raw_query.split_whitespace().collect();
-    let mut positive_terms: Vec<&str> = Vec::new();
-    let mut negative_terms: Vec<String> = Vec::new();
-
-    for token in all_tokens {
-        if let Some(neg) = token.strip_prefix('-') {
-            if !neg.is_empty() {
-                negative_terms.push(neg.to_lowercase());
-            }
-        } else {
-            positive_terms.push(token);
-        }
-    }
-
-    let positive_query = positive_terms.join(" ");
-
-    // Helper: checks if a photo text matches any negative keyword
-    let matches_negative = |caption: &str, ai_summary: &str, auto_tags: &str, ocr_text: &str, filename: &str| -> bool {
-        for neg in &negative_terms {
-            if caption.to_lowercase().contains(neg)
-                || ai_summary.to_lowercase().contains(neg)
-                || auto_tags.to_lowercase().contains(neg)
-                || ocr_text.to_lowercase().contains(neg)
-                || filename.to_lowercase().contains(neg)
-            {
-                return true;
-            }
-        }
-        false
-    };
-
+    let (positive_terms, negative_terms) = crate::services::fusion::parse_terms(raw_query);
     let search_tools = crate::services::agent_search::SearchTools::new(
         state.db.clone(),
         crate::services::siglip::get_engine().ok(),
         crate::services::vector_index::get_vector_index(),
     );
-
-    let mut results = Vec::new();
-    let mut seen_ids = std::collections::HashSet::new();
-
-    // 1. Semantic search if positive query exists
-    if !positive_query.is_empty() {
-        let scored_matches = search_tools.semantic_search_with_scores(&positive_query, limit, false).await;
-
-        for (id, score) in scored_matches {
-            if let Ok(row) = sqlx::query_as::<_, (i64, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)>(
-                "SELECT id, uuid, filename, path, date_taken, city, state, country, caption, ai_summary, auto_tags, ocr_text
-                 FROM photos WHERE id = ? AND is_trash = 0 AND is_locked = 0"
-            )
-            .bind(id)
-            .fetch_one(&state.db)
-            .await {
-                let caption_str = row.8.as_deref().unwrap_or("");
-                let summary_str = row.9.as_deref().unwrap_or("");
-                let tags_str = row.10.as_deref().unwrap_or("");
-                let ocr_str = row.11.as_deref().unwrap_or("");
-
-                // Negative keyword exclusion check
-                if matches_negative(caption_str, summary_str, tags_str, ocr_str, &row.2) {
-                    continue;
-                }
-
-                let mut match_reasons = Vec::new();
-                match_reasons.push(json!({
-                    "type": "semantic",
-                    "label": format!("Matched concept: {}", positive_query),
-                    "score": ((score * 100.0).round() / 100.0)
-                }));
-
-                for term in &positive_terms {
-                    if !ocr_str.is_empty() && ocr_str.to_lowercase().contains(&term.to_lowercase()) {
-                        match_reasons.push(json!({
-                            "type": "ocr",
-                            "label": "Matched text in image",
-                            "snippet": extract_search_snippet(ocr_str, term)
-                        }));
-                        break;
-                    }
-                }
-
-                seen_ids.insert(row.0);
-                results.push(json!({
-                    "id": row.0, "uuid": row.1, "filename": row.2, "path": row.3,
-                    "date_taken": row.4, "city": row.5, "state": row.6,
-                    "country": row.7, "caption": row.8, "ai_summary": row.9,
-                    "match_reasons": match_reasons
-                }));
-            }
-        }
-    }
-
-    // 2. Keyword fallback / supplement
-    if results.len() < limit && !positive_terms.is_empty() {
-        type FullPhotoRow = (i64, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
-        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT id, uuid, filename, path, date_taken, city, state, country, caption, ai_summary, auto_tags, ocr_text \
-             FROM photos WHERE is_trash = 0 AND is_locked = 0"
-        );
-
-        qb.push(" AND (");
-        let mut first_term = true;
-        for t in &positive_terms {
-            if !first_term {
-                qb.push(" OR ");
-            }
-            first_term = false;
-            let escaped = format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            qb.push("(ai_summary LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR caption LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR auto_tags LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR ocr_text LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR filename LIKE ")
-              .push_bind(escaped)
-              .push(" ESCAPE '\\')");
-        }
-        qb.push(")");
-
-        if !seen_ids.is_empty() {
-            qb.push(" AND id NOT IN (");
-            let mut sep = qb.separated(", ");
-            for id in &seen_ids {
-                sep.push_bind(*id);
-            }
-            qb.push(")");
-        }
-
-        qb.push(" ORDER BY date_taken DESC LIMIT ");
-        qb.push_bind((limit - results.len()) as i64);
-
-        if let Ok(text_rows) = qb.build_query_as::<FullPhotoRow>().fetch_all(&state.db).await {
-            for row in text_rows {
-                let caption_str = row.8.as_deref().unwrap_or("");
-                let summary_str = row.9.as_deref().unwrap_or("");
-                let tags_str = row.10.as_deref().unwrap_or("");
-                let ocr_str = row.11.as_deref().unwrap_or("");
-
-                if matches_negative(caption_str, summary_str, tags_str, ocr_str, &row.2) {
-                    continue;
-                }
-
-                let mut match_reasons = Vec::new();
-                for term in &positive_terms {
-                    if !ocr_str.is_empty() && ocr_str.to_lowercase().contains(&term.to_lowercase()) {
-                        match_reasons.push(json!({
-                            "type": "ocr",
-                            "label": "Matched text in image",
-                            "snippet": extract_search_snippet(ocr_str, term)
-                        }));
-                        break;
-                    }
-                    if !summary_str.is_empty() && summary_str.to_lowercase().contains(&term.to_lowercase()) {
-                        match_reasons.push(json!({
-                            "type": "text",
-                            "label": "Matched visual summary",
-                            "snippet": extract_search_snippet(summary_str, term)
-                        }));
-                        break;
-                    }
-                    if !caption_str.is_empty() && caption_str.to_lowercase().contains(&term.to_lowercase()) {
-                        match_reasons.push(json!({
-                            "type": "text",
-                            "label": "Matched caption",
-                            "snippet": extract_search_snippet(caption_str, term)
-                        }));
-                        break;
-                    }
-                    if !tags_str.is_empty() && tags_str.to_lowercase().contains(&term.to_lowercase()) {
-                        match_reasons.push(json!({
-                            "type": "tag",
-                            "label": format!("Matched tag: {}", term)
-                        }));
-                        break;
-                    }
-                }
-
-                if match_reasons.is_empty() {
-                    match_reasons.push(json!({
-                        "type": "keyword",
-                        "label": "Matched filename or keyword"
-                    }));
-                }
-
-                results.push(json!({
-                    "id": row.0, "uuid": row.1, "filename": row.2, "path": row.3,
-                    "date_taken": row.4, "city": row.5, "state": row.6,
-                    "country": row.7, "caption": row.8, "ai_summary": row.9,
-                    "match_reasons": match_reasons
-                }));
-            }
-        }
-    }
+    let results = crate::services::fusion::fused(
+        &state.db,
+        &search_tools,
+        &positive_terms,
+        &negative_terms,
+        limit,
+    )
+    .await;
 
     Json(json!({ "results": results, "total": results.len() }))
 }
@@ -1312,19 +1618,19 @@ pub async fn fused_search(
 /// app-side data (DB rows + derived thumbnail files). Media files on disk are
 /// NEVER touched.
 pub async fn purge_trash(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let trashed = sqlx::query_as::<_, crate::models::Photo>(
-        "SELECT * FROM photos WHERE is_trash = 1"
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    // Only the id is needed; materialising full rows (OCR text, embeddings,
+    // bboxes) for a large trash would be a pure memory spike.
+    let trashed_ids = sqlx::query_scalar::<_, i64>("SELECT id FROM photos WHERE is_trash = 1")
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
 
     let mut purged: i64 = 0;
-    for photo in &trashed {
+    for photo_id in &trashed_ids {
         if crate::routes::photos::purge_photo_app_data(
             &state.db,
             &state.config.thumbnails_dir,
-            photo.id,
+            *photo_id,
         )
         .await
         .is_ok()

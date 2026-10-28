@@ -9,15 +9,22 @@ use std::sync::Arc;
 use tokio::fs;
 use uuid::Uuid;
 
-use crate::models::{AgentChatRequest, AgentMessage, AgentMessageRow, AgentSession, AgentUploadResponse, Photo};
+use crate::models::{
+    AgentChatRequest, AgentMessage, AgentMessageRow, AgentSession, AgentUploadResponse, Photo,
+};
+use crate::routes::agent_retrieval;
 use crate::AppState;
 
 /// percent_encode - Performs percent encode.
 fn percent_encode(s: &str) -> String {
-    s.bytes().map(|b| match b {
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-        _ => format!("%{:02X}", b),
-    }).collect()
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{:02X}", b),
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -52,17 +59,15 @@ pub async fn create_session(
     let session_uuid = Uuid::new_v4().to_string();
     let title = payload.title.unwrap_or_else(|| "New Chat".to_string());
 
-    sqlx::query(
-        "INSERT INTO agent_sessions (uuid, title) VALUES (?, ?)"
-    )
-    .bind(&session_uuid)
-    .bind(&title)
-    .execute(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sqlx::query("INSERT INTO agent_sessions (uuid, title) VALUES (?, ?)")
+        .bind(&session_uuid)
+        .bind(&title)
+        .execute(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let session = sqlx::query_as::<_, AgentSession>(
-        "SELECT id, uuid, title, created_at, updated_at FROM agent_sessions WHERE uuid = ?"
+        "SELECT id, uuid, title, created_at, updated_at FROM agent_sessions WHERE uuid = ?",
     )
     .bind(&session_uuid)
     .fetch_one(&state.db)
@@ -103,7 +108,9 @@ pub async fn get_session(
         let photos: Option<Vec<Photo>> = r.photos_json.and_then(|s| serde_json::from_str(&s).ok());
         let plan: Option<Value> = r.plan_json.and_then(|s| serde_json::from_str(&s).ok());
         let tools: Option<Vec<Value>> = r.tools_json.and_then(|s| serde_json::from_str(&s).ok());
-        let attached_image: Option<Value> = r.attached_image_json.and_then(|s| serde_json::from_str(&s).ok());
+        let attached_image: Option<Value> = r
+            .attached_image_json
+            .and_then(|s| serde_json::from_str(&s).ok());
 
         messages.push(AgentMessage {
             id: Some(r.id),
@@ -175,18 +182,29 @@ pub async fn upload_image(
     while let Ok(Some(field)) = multipart.next_field().await {
         let name = field.name().unwrap_or_default().to_string();
         if name == "file" {
-            let filename = field.file_name().unwrap_or("uploaded_image.jpg").to_string();
-            let data = field.bytes().await.map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+            let filename = field
+                .file_name()
+                .unwrap_or("uploaded_image.jpg")
+                .to_string();
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 
             let target_dir = std::path::Path::new("uploads/agent");
             fs::create_dir_all(target_dir).await.ok();
 
             let unique_name = format!("{}_{}", Uuid::new_v4().simple(), filename);
             let dest_path = target_dir.join(&unique_name);
-            fs::write(&dest_path, &data).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            fs::write(&dest_path, &data)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
             file_path = dest_path.to_string_lossy().to_string();
-            file_url = format!("http://127.0.0.1:8269/local?path={}", percent_encode(&file_path));
+            file_url = format!(
+                "http://127.0.0.1:8269/local?path={}",
+                percent_encode(&file_path)
+            );
             break;
         }
     }
@@ -209,7 +227,9 @@ pub async fn preload_model(
         Ok(_) => Ok(Json(json!({ "status": "preloaded", "model": "gemma-4b" }))),
         Err(e) => {
             tracing::warn!("[Agent] Preload model notice: {}", e);
-            Ok(Json(json!({ "status": "unavailable", "model": "gemma-4b", "error": e })))
+            Ok(Json(
+                json!({ "status": "unavailable", "model": "gemma-4b", "error": e }),
+            ))
         }
     }
 }
@@ -219,7 +239,9 @@ pub async fn chat(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AgentChatRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let session_id = payload.session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let session_id = payload
+        .session_id
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let query = payload.message.trim().to_string();
     let query_lower = query.to_lowercase();
     let has_image = payload.image_path.is_some();
@@ -235,11 +257,18 @@ pub async fn chat(
     .await
     .ok();
 
-    // Auto-update session title if default
+    // Auto-update session title if default. Truncate by characters, not bytes:
+    // slicing at a fixed byte offset panics on multi-byte UTF-8 input.
+    let title_preview: String = query.chars().take(30).collect();
+    let session_title = if query.chars().count() > 30 {
+        format!("{}...", title_preview)
+    } else {
+        query.clone()
+    };
     sqlx::query(
         "UPDATE agent_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE uuid = ? AND (title = 'New Chat' OR title IS NULL)"
     )
-    .bind(if query.len() > 30 { format!("{}...", &query[..30]) } else { query.clone() })
+    .bind(session_title)
     .bind(&session_id)
     .execute(&state.db)
     .await
@@ -247,21 +276,24 @@ pub async fn chat(
 
     let mut body_chunks = Vec::new();
 
-    // Ambiguity Check Protocol
-    let is_ambiguous = (query_lower.contains("photo") || query_lower.contains("picture"))
-        && (query_lower.contains("john") || query_lower.contains("vacation") || query_lower.contains("trip"))
-        && !query_lower.contains("202")
-        && !query_lower.contains("201")
-        && !query_lower.contains("paris")
-        && !query_lower.contains("beach");
-
-    if is_ambiguous && !has_image {
+    /// push_clarification - Ships the clarify contract (spec §3.2, chunks from the
+    /// former inline ambiguity block): a `progress` chunk with
+    /// `plan.intent = "ambiguity_check"`, a `result` chunk with `photos: []`, and
+    /// the clarification persistence insert. Shared verbatim by the router probe
+    /// and the empty-retrieval fallback — never duplicated.
+    async fn push_clarification(
+        state: &Arc<AppState>,
+        session_id: &str,
+        body_chunks: &mut Vec<String>,
+    ) {
         let detail_chunk = json!({
             "type": "progress",
             "detail": "Analyzing user prompt for parameters...",
             "plan": { "intent": "ambiguity_check", "status": "ambiguous" },
             "tools": []
-        }).to_string() + "\n";
+        })
+        .to_string()
+            + "\n";
         body_chunks.push(detail_chunk);
 
         let clarification_text = "I notice your search query is broad. Could you clarify:\n1. Which year or date range are you looking for?\n2. Is there a specific location (e.g. Hawaii, Paris) or person identity you'd like to filter by?";
@@ -269,27 +301,28 @@ pub async fn chat(
             "type": "result",
             "text": clarification_text,
             "photos": []
-        }).to_string() + "\n";
+        })
+        .to_string()
+            + "\n";
         body_chunks.push(result_chunk);
 
         // Save Assistant Clarification Message
         sqlx::query(
-            "INSERT INTO agent_messages (session_id, role, content) VALUES (?, 'assistant', ?)"
+            "INSERT INTO agent_messages (session_id, role, content) VALUES (?, 'assistant', ?)",
         )
-        .bind(&session_id)
+        .bind(session_id)
         .bind(clarification_text)
         .execute(&state.db)
         .await
         .ok();
-
-        return Ok((
-            [("Content-Type", "application/x-ndjson")],
-            body_chunks.join(""),
-        ));
     }
 
     // MODE 1: Ask Image (Single-Image Interrogation)
-    if has_image || query_lower.contains("inspect") || query_lower.contains("analyze photo") || query_lower.contains("describe this image") {
+    if has_image
+        || query_lower.contains("inspect")
+        || query_lower.contains("analyze photo")
+        || query_lower.contains("describe this image")
+    {
         let progress_chunk = json!( {
             "type": "progress",
             "detail": "Interrogating single image via YOLO detection, SAM segmentation, OCR, and EXIF analysis...",
@@ -302,7 +335,14 @@ pub async fn chat(
         let mut text_parts: Vec<String> = Vec::new();
         text_parts.push(format!("Single-Image Analysis for `{}`:\n", img_ref));
 
-        match crate::services::interrogate::run_interrogate(img_ref, Some(&query), &state.ml_client.llm, &state.db).await {
+        match crate::services::interrogate::run_interrogate(
+            img_ref,
+            Some(&query),
+            &state.ml_client.llm,
+            &state.db,
+        )
+        .await
+        {
             Ok(result) => {
                 let data = serde_json::to_value(result).unwrap_or(serde_json::json!({}));
                 if let Some(exif) = data.get("exif").and_then(|v| v.as_object()) {
@@ -317,8 +357,14 @@ pub async fn chat(
                     if !objects.is_empty() {
                         text_parts.push(format!("\n**Detected Objects** ({}):", objects.len()));
                         for obj in objects.iter().take(10) {
-                            let label = obj.get("label").and_then(|v| v.as_str()).unwrap_or("object");
-                            let conf = obj.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let label = obj
+                                .get("label")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("object");
+                            let conf = obj
+                                .get("confidence")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
                             text_parts.push(format!("- {} ({:.0}%)", label, conf * 100.0));
                         }
                     }
@@ -342,7 +388,10 @@ pub async fn chat(
                     }
                     if let Some(tags) = vision.get("tags").and_then(|v| v.as_array()) {
                         if !tags.is_empty() {
-                            let tag_str: Vec<String> = tags.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                            let tag_str: Vec<String> = tags
+                                .iter()
+                                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                .collect();
                             text_parts.push(format!("\n**Tags**: {}", tag_str.join(", ")));
                         }
                     }
@@ -358,11 +407,13 @@ pub async fn chat(
             "type": "result",
             "text": response_text,
             "photos": []
-        }).to_string() + "\n";
+        })
+        .to_string()
+            + "\n";
         body_chunks.push(result_chunk);
 
         sqlx::query(
-            "INSERT INTO agent_messages (session_id, role, content) VALUES (?, 'assistant', ?)"
+            "INSERT INTO agent_messages (session_id, role, content) VALUES (?, 'assistant', ?)",
         )
         .bind(&session_id)
         .bind(&response_text)
@@ -376,98 +427,82 @@ pub async fn chat(
         ));
     }
 
-    // MODE 2: Search Prism (Planning-First Multi-Index Retrieval)
-    // Enforce strictly: is_locked = 0 (Zero-Trust Privacy Protocol)
-    let is_summary_request = query_lower.contains("summarize") || query_lower.contains("summary") || query_lower.contains("timeline") || query_lower.contains("how many") || query_lower.contains("count");
+    // MODE 2: Search Prism — orchestrated multi-tool retrieval
+    // (docs/spec/media-graph.md §3.1–3.2).
+    // Enforce strictly: is_locked = 0 (Zero-Trust Privacy Protocol) — hard
+    // predicates live inside `execute_retrieval` (spec D7).
+    let is_summary_request = query_lower.contains("summarize")
+        || query_lower.contains("summary")
+        || query_lower.contains("timeline")
+        || query_lower.contains("how many")
+        || query_lower.contains("count");
 
-    let progress_chunk = json!({
-        "type": "progress",
-        "detail": "Executing planning-first retrieval across search_metadata, search_people, search_captions, semantic_search, search_albums, search_ocr, search_similar_by_embedding, search_events, and fused_search...",
-        "plan": {
-            "mode": "search_prism",
-            "modality": if is_summary_request { "text_summary" } else { "visual_grid" },
-            "tools_used": ["search_metadata", "search_people", "search_captions", "semantic_search", "search_albums", "search_ocr", "search_similar_by_embedding", "search_events", "fused_search"]
-        },
-        "tools": [
-            { "name": "search_metadata", "status": "executed" },
-            { "name": "search_people", "status": "executed" },
-            { "name": "search_captions", "status": "executed" },
-            { "name": "semantic_search", "status": "executed" },
-            { "name": "search_albums", "status": "executed" },
-            { "name": "search_ocr", "status": "executed" },
-            { "name": "search_similar_by_embedding", "status": "executed" },
-            { "name": "search_events", "status": "executed" },
-            { "name": "fused_search", "status": "executed" }
-        ],
-        "total_candidates": 50
-    }).to_string() + "\n";
-    body_chunks.push(progress_chunk);
+    // Mode router (§3.2): deterministic-first. A summary request goes to
+    // summary mode; otherwise a cheap probe (fused limit 5 + semantic 8) must
+    // demonstrate a hit, or we down-shift to the clarify contract.
+    if !is_summary_request {
+        let probe = agent_retrieval::probe_retrieval(&state, &query).await;
+        if probe.photos.is_empty()
+            && probe.top_semantic_score < agent_retrieval::CLARIFY_SCORE_FLOOR
+        {
+            push_clarification(&state, &session_id, &mut body_chunks).await;
+            return Ok((
+                [("Content-Type", "application/x-ndjson")],
+                body_chunks.join(""),
+            ));
+        }
+    }
 
-    // Fetch matching photos from SQLite enforcing is_locked = 0 & is_trash = 0
-    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT * FROM photos WHERE is_trash = 0 AND is_locked = 0"
+    // Note: the old inline query's `is_favorite` semantics (agent.rs:450-452:
+    // query contains "favorite"/"starred" → results must be favorites) are
+    // preserved centrally — `execute_retrieval` pins `is_favorite = 1` at the
+    // final row fetch, with `search_content` supplying the attribute facets.
+    let retrieval = agent_retrieval::execute_retrieval(&query, &query_lower, &state, 30).await;
+
+    // §3.2: an empty retrieval is the only hard down-shift signal — clarify
+    // instead of fabricating a summary row count.
+    if !is_summary_request && retrieval.photos.is_empty() {
+        push_clarification(&state, &session_id, &mut body_chunks).await;
+        return Ok((
+            [("Content-Type", "application/x-ndjson")],
+            body_chunks.join(""),
+        ));
+    }
+
+    // Honest tools chunk (§3.1): statuses reflect what each tool actually did.
+    body_chunks.push(
+        agent_retrieval::tools_progress_chunk(&retrieval, is_summary_request).to_string() + "\n",
     );
 
-    let clean_terms: Vec<&str> = query.split_whitespace()
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|w| !w.is_empty() && !["show", "find", "get", "photos", "photo", "images", "pictures", "me", "my", "all", "the", "in", "at", "of"].contains(&w.to_lowercase().as_str()))
-        .collect();
-
-    if !clean_terms.is_empty() {
-        qb.push(" AND (");
-        let mut first = true;
-        for t in &clean_terms {
-            if !first {
-                qb.push(" OR ");
-            }
-            first = false;
-            let escaped = format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            qb.push("(caption LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR ai_summary LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR location LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR city LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR auto_tags LIKE ")
-              .push_bind(escaped.clone())
-              .push(" ESCAPE '\\' OR ocr_text LIKE ")
-              .push_bind(escaped)
-              .push(" ESCAPE '\\')");
-        }
-        qb.push(")");
-    }
-
-    if query_lower.contains("favorite") || query_lower.contains("starred") {
-        qb.push(" AND is_favorite = 1");
-    }
-
-    qb.push(" ORDER BY date_taken DESC LIMIT 30");
-
-    let photos = qb.build_query_as::<Photo>()
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default();
-
-    // Modality Determination Routing
+    let photo_count = retrieval.photos.len();
     let response_text = if is_summary_request {
         format!(
             "### Prism AI Library Summary & Timeline\n\nFound **{}** media items matching your search criteria (`{}`).\n\n- **Distribution**: Most photos were captured between recent trips and key events.\n- **Top Highlights**: Spatiotemporal clusters identify distinct photo groupings with complete metadata.",
-            photos.len(),
+            photo_count,
             query
         )
-    } else if photos.is_empty() {
-        format!("I searched your library using fused search (metadata, vector similarity, OCR, face index), but no confident matches were found for `{}`.", query)
     } else {
-        format!("Found {} photos matching your request for `{}`.", photos.len(), query)
+        let mut text = format!(
+            "Found {} photos matching your request for `{}`.",
+            photo_count, query
+        );
+        if let Some(suggestion) = agent_retrieval::soft_clarify_suggestion(&retrieval, &query) {
+            // §3.2 soft ambiguity: single-tool hit on a broad query — suggest,
+            // never block.
+            text.push_str(&suggestion);
+        }
+        text
     };
+
+    let photos = retrieval.photos;
 
     let result_chunk = json!({
         "type": "result",
         "text": response_text,
         "photos": photos
-    }).to_string() + "\n";
+    })
+    .to_string()
+        + "\n";
     body_chunks.push(result_chunk);
 
     // Save Assistant Response to Session
@@ -488,13 +523,15 @@ pub async fn chat(
     ))
 }
 
-
 /// GET /api/v1/agent/uploads/:filename — Serve an uploaded agent image.
 pub async fn serve_agent_upload(
     Path(filename): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
-        return Err((StatusCode::FORBIDDEN, "Access denied: invalid filename".to_string()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access denied: invalid filename".to_string(),
+        ));
     }
 
     let upload_dir = std::env::var("AGENT_UPLOAD_DIR")
@@ -502,11 +539,17 @@ pub async fn serve_agent_upload(
 
     let dir_path = std::path::Path::new(&upload_dir);
     if !dir_path.exists() {
-        return Err((StatusCode::NOT_FOUND, "Upload directory not found".to_string()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Upload directory not found".to_string(),
+        ));
     }
-    let canonical_dir = dir_path
-        .canonicalize()
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Invalid upload directory".to_string()))?;
+    let canonical_dir = dir_path.canonicalize().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Invalid upload directory".to_string(),
+        )
+    })?;
 
     let file_path = dir_path.join(&filename);
     let canonical_file = file_path
@@ -514,13 +557,15 @@ pub async fn serve_agent_upload(
         .map_err(|_| (StatusCode::NOT_FOUND, "File not found".to_string()))?;
 
     if !canonical_file.starts_with(&canonical_dir) {
-        return Err((StatusCode::FORBIDDEN, "Access denied: path traversal detected".to_string()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access denied: path traversal detected".to_string(),
+        ));
     }
 
     if !canonical_file.exists() {
         return Err((StatusCode::NOT_FOUND, "File not found".to_string()));
     }
-
 
     Ok(Json(json!({
         "status": "success",

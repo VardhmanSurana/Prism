@@ -9,22 +9,21 @@ mod server_enhancement_tests {
         let pool = init_db("sqlite::memory:").await.unwrap();
 
         // Verify webhooks table exists and inserts cleanly
-        let res = sqlx::query(
-            "INSERT INTO webhooks (url, events, secret, enabled) VALUES (?, ?, ?, ?)"
-        )
-        .bind("http://localhost:9999/webhook")
-        .bind("photo.imported,album.created")
-        .bind("secret123")
-        .bind(true)
-        .execute(&pool)
-        .await
-        .unwrap();
+        let res =
+            sqlx::query("INSERT INTO webhooks (url, events, secret, enabled) VALUES (?, ?, ?, ?)")
+                .bind("http://localhost:9999/webhook")
+                .bind("photo.imported,album.created")
+                .bind("secret123")
+                .bind(true)
+                .execute(&pool)
+                .await
+                .unwrap();
 
         let id = res.last_insert_rowid();
         assert!(id > 0);
 
         let list: Vec<Webhook> = sqlx::query_as::<_, Webhook>(
-            "SELECT id, url, events, secret, enabled, created_at FROM webhooks"
+            "SELECT id, url, events, secret, enabled, created_at FROM webhooks",
         )
         .fetch_all(&pool)
         .await
@@ -55,10 +54,11 @@ mod server_enhancement_tests {
         let pool = init_db("sqlite::memory:").await.unwrap();
 
         // Initially no settings key set
-        let enabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'api_key_enabled'")
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
+        let enabled: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'api_key_enabled'")
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
         assert!(enabled.is_none());
 
         // Set api key and enable
@@ -66,15 +66,18 @@ mod server_enhancement_tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO settings (key, value) VALUES ('api_key_value', 'my_secret_key_123')")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('api_key_value', 'my_secret_key_123')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
 
-        let key: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'api_key_value'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let key: String =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'api_key_value'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(key, "my_secret_key_123");
     }
 
@@ -103,16 +106,28 @@ mod server_enhancement_tests {
         assert!(defs.iter().any(|d| d.id == "rmbg-1.4"));
 
         // Test license acknowledgment
-        let isnet_status = packs_info[0].models.iter().find(|m| m.id == "isnet-general-use").unwrap();
+        let isnet_status = packs_info[0]
+            .models
+            .iter()
+            .find(|m| m.id == "isnet-general-use")
+            .unwrap();
         assert_eq!(isnet_status.license_acknowledged, true);
 
-        let rmbg_status = packs_info[0].models.iter().find(|m| m.id == "rmbg-1.4").unwrap();
+        let rmbg_status = packs_info[0]
+            .models
+            .iter()
+            .find(|m| m.id == "rmbg-1.4")
+            .unwrap();
         assert_eq!(rmbg_status.gated, true);
         assert_eq!(rmbg_status.license_acknowledged, false);
 
         manager.acknowledge_license("rmbg-1.4");
         let updated_packs = manager.get_packs_info().await;
-        let updated_rmbg = updated_packs[0].models.iter().find(|m| m.id == "rmbg-1.4").unwrap();
+        let updated_rmbg = updated_packs[0]
+            .models
+            .iter()
+            .find(|m| m.id == "rmbg-1.4")
+            .unwrap();
         assert_eq!(updated_rmbg.license_acknowledged, true);
     }
 
@@ -126,7 +141,8 @@ mod server_enhancement_tests {
         let packs_dir = temp.path().join("packs");
         let models_dir = temp.path().join("models");
 
-        let manager = PluginManager::new(plugins_dir.clone(), packs_dir.clone(), models_dir.clone());
+        let manager =
+            PluginManager::new(plugins_dir.clone(), packs_dir.clone(), models_dir.clone());
 
         // 1. Initial scan is empty
         let initial_installed = manager.scan_installed();
@@ -138,7 +154,10 @@ mod server_enhancement_tests {
         assert!(catalog.iter().all(|p| !p.is_installed));
 
         // 3. Install "ai-vision-studio.json" manifest name
-        let installed = manager.install_plugin("ai-vision-studio.json").await.unwrap();
+        let installed = manager
+            .install_plugin("ai-vision-studio.json")
+            .await
+            .unwrap();
         assert_eq!(installed.id, "ai-vision-studio");
         assert!(installed.is_active);
 
@@ -150,9 +169,15 @@ mod server_enhancement_tests {
         assert!(plugin_folder.join("index.js").is_file());
 
         // Install "creative-color-studio" from catalog
-        let color_studio = manager.install_plugin("creative-color-studio.json").await.unwrap();
+        let color_studio = manager
+            .install_plugin("creative-color-studio.json")
+            .await
+            .unwrap();
         assert_eq!(color_studio.id, "creative-color-studio");
-        assert!(plugins_dir.join("creative-color-studio").join("plugin.json").is_file());
+        assert!(plugins_dir
+            .join("creative-color-studio")
+            .join("plugin.json")
+            .is_file());
 
         // 4. Scanning finds installed plugins
         let scanned = manager.scan_installed();
@@ -164,7 +189,10 @@ mod server_enhancement_tests {
         let toggled = manager.toggle_plugin("ai-vision-studio", false).unwrap();
         assert_eq!(toggled.is_active, false);
         let scanned_after_toggle = manager.scan_installed();
-        let bg_p = scanned_after_toggle.iter().find(|p| p.id == "ai-vision-studio").unwrap();
+        let bg_p = scanned_after_toggle
+            .iter()
+            .find(|p| p.id == "ai-vision-studio")
+            .unwrap();
         assert_eq!(bg_p.is_active, false);
 
         // 6. Update plugin settings
@@ -174,7 +202,10 @@ mod server_enhancement_tests {
                 serde_json::json!({ "default_matting_model": "isnet-general-use", "auto_feather": 4 }),
             )
             .unwrap();
-        assert_eq!(updated.config.settings["default_matting_model"], "isnet-general-use");
+        assert_eq!(
+            updated.config.settings["default_matting_model"],
+            "isnet-general-use"
+        );
 
         // 7. Uninstall plugins
         manager.uninstall_plugin("ai-vision-studio").unwrap();
@@ -195,12 +226,22 @@ mod server_enhancement_tests {
                 "category": "Custom",
                 "capabilities": ["test"]
             }"#,
-        ).unwrap();
+        )
+        .unwrap();
 
-        let custom_installed = manager.install_plugin(custom_manifest_path.to_str().unwrap()).await.unwrap();
+        let custom_installed = manager
+            .install_plugin(custom_manifest_path.to_str().unwrap())
+            .await
+            .unwrap();
         assert_eq!(custom_installed.id, "my-custom-plugin");
-        assert!(plugins_dir.join("my-custom-plugin").join("plugin.json").exists());
-        assert!(plugins_dir.join("my-custom-plugin").join("index.js").exists());
+        assert!(plugins_dir
+            .join("my-custom-plugin")
+            .join("plugin.json")
+            .exists());
+        assert!(plugins_dir
+            .join("my-custom-plugin")
+            .join("index.js")
+            .exists());
 
         // 9. Test installing from a custom local directory with plugin.json
         let custom_dir = temp.path().join("local-pack-dir");
@@ -216,10 +257,14 @@ mod server_enhancement_tests {
                 "category": "Custom",
                 "capabilities": ["dir"]
             }"#,
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(custom_dir.join("index.js"), "console.log('dir plugin');").unwrap();
 
-        let dir_installed = manager.install_plugin(custom_dir.to_str().unwrap()).await.unwrap();
+        let dir_installed = manager
+            .install_plugin(custom_dir.to_str().unwrap())
+            .await
+            .unwrap();
         assert_eq!(dir_installed.id, "dir-plugin");
         assert!(plugins_dir.join("dir-plugin").join("plugin.json").exists());
         assert!(plugins_dir.join("dir-plugin").join("index.js").exists());
@@ -253,20 +298,35 @@ mod server_enhancement_tests {
         use crate::routes::{constant_time_eq_bytes, constant_time_eq_str};
 
         // Matching secret strings
-        assert!(constant_time_eq_str("my-super-secret-api-key-12345", "my-super-secret-api-key-12345"));
+        assert!(constant_time_eq_str(
+            "my-super-secret-api-key-12345",
+            "my-super-secret-api-key-12345"
+        ));
         assert!(constant_time_eq_str("", ""));
 
         // Mismatched secret strings (same length)
-        assert!(!constant_time_eq_str("my-super-secret-api-key-12345", "my-super-secret-api-key-12346"));
+        assert!(!constant_time_eq_str(
+            "my-super-secret-api-key-12345",
+            "my-super-secret-api-key-12346"
+        ));
 
         // Mismatched secret strings (different length)
-        assert!(!constant_time_eq_str("my-super-secret", "my-super-secret-extended"));
+        assert!(!constant_time_eq_str(
+            "my-super-secret",
+            "my-super-secret-extended"
+        ));
         assert!(!constant_time_eq_str("short", "much-longer-secret-string"));
         assert!(!constant_time_eq_str("", "non-empty"));
 
         // Matching & mismatched bytes
-        assert!(constant_time_eq_bytes(b"symmetric_key_payload", b"symmetric_key_payload"));
-        assert!(!constant_time_eq_bytes(b"symmetric_key_payload_a", b"symmetric_key_payload_b"));
+        assert!(constant_time_eq_bytes(
+            b"symmetric_key_payload",
+            b"symmetric_key_payload"
+        ));
+        assert!(!constant_time_eq_bytes(
+            b"symmetric_key_payload_a",
+            b"symmetric_key_payload_b"
+        ));
         assert!(!constant_time_eq_bytes(b"key", b"longer_key"));
     }
 
@@ -298,15 +358,17 @@ mod server_enhancement_tests {
             ..Default::default()
         };
 
-
         let llm_server = LlmServer::new(config.models_dir.clone(), config.gpu_mode.clone());
         let ml_client = MlClient::new(LlmClient::new(llm_server));
         let telemetry = TelemetryService::new(pool.clone());
         let registry = Arc::new(AnalyzerRegistry::new());
         let worker = WorkerState::new(&registry.names());
-        let scheduler = JobScheduler::new(config.upload_dir.clone());
+        let scheduler = JobScheduler::new(config.upload_dir.clone(), config.thumbnails_dir.clone());
         let model_manager = Arc::new(ModelManager::new(config.models_dir.clone()));
-        let pack_manager = Arc::new(PackManager::new(config.packs_dir.clone(), config.models_dir.clone()));
+        let pack_manager = Arc::new(PackManager::new(
+            config.packs_dir.clone(),
+            config.models_dir.clone(),
+        ));
         let plugin_manager = Arc::new(PluginManager::new(
             config.plugins_dir.clone(),
             config.packs_dir.clone(),
@@ -319,8 +381,10 @@ mod server_enhancement_tests {
         ));
 
         Arc::new(crate::AppState {
+            state_id: crate::next_state_id(),
             config,
             db: pool,
+            background_counts_cache: parking_lot::Mutex::new(None),
             vault_key: parking_lot::RwLock::new([0u8; 32]),
 
             ml_client,
@@ -340,11 +404,11 @@ mod server_enhancement_tests {
     #[tokio::test]
     async fn test_argon2id_vault_passcode_lifecycle() {
         let _lock = VAULT_TEST_LOCK.lock().await;
-        use axum::extract::{Json, State};
         use crate::routes::settings::{
-            setup_locked_folder, verify_locked_folder, reset_vault_rate_limiter,
+            reset_vault_rate_limiter, setup_locked_folder, verify_locked_folder,
             LockedFolderSetupRequest, LockedFolderVerifyRequest,
         };
+        use axum::extract::{Json, State};
 
         reset_vault_rate_limiter();
         let pool = init_db("sqlite::memory:").await.unwrap();
@@ -353,40 +417,56 @@ mod server_enhancement_tests {
         // 1. Setup passcode
         let setup_res = setup_locked_folder(
             State(state.clone()),
-            Json(LockedFolderSetupRequest { passcode: "vaultSecret99".to_string() }),
-        ).await;
+            Json(LockedFolderSetupRequest {
+                passcode: "vaultSecret99".to_string(),
+            }),
+        )
+        .await;
         assert!(setup_res.is_ok());
 
         // 2. Verify DB stored hash is an Argon2id PHC string
-        let stored_hash: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'locked_folder_passcode_hash'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let stored_hash: String = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'locked_folder_passcode_hash'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(stored_hash.starts_with("$argon2id$"));
 
         // 3. Verify with correct passcode
         let v_ok = verify_locked_folder(
             State(state.clone()),
-            Json(LockedFolderVerifyRequest { passcode: "vaultSecret99".to_string() }),
-        ).await.unwrap();
+            Json(LockedFolderVerifyRequest {
+                passcode: "vaultSecret99".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
         assert_eq!(v_ok.0.get("verified").and_then(|v| v.as_bool()), Some(true));
 
         // 4. Verify with incorrect passcode
         let v_bad = verify_locked_folder(
             State(state.clone()),
-            Json(LockedFolderVerifyRequest { passcode: "wrongSecret".to_string() }),
-        ).await.unwrap();
-        assert_eq!(v_bad.0.get("verified").and_then(|v| v.as_bool()), Some(false));
+            Json(LockedFolderVerifyRequest {
+                passcode: "wrongSecret".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            v_bad.0.get("verified").and_then(|v| v.as_bool()),
+            Some(false)
+        );
     }
 
     #[tokio::test]
     async fn test_argon2id_transparent_migration_from_sha256() {
         let _lock = VAULT_TEST_LOCK.lock().await;
-        use axum::extract::{Json, State};
-        use sha2::{Sha256, Digest};
         use crate::routes::settings::{
-            verify_locked_folder, reset_vault_rate_limiter, LockedFolderVerifyRequest,
+            reset_vault_rate_limiter, verify_locked_folder, LockedFolderVerifyRequest,
         };
+        use axum::extract::{Json, State};
+        use sha2::{Digest, Sha256};
 
         reset_vault_rate_limiter();
         let pool = init_db("sqlite::memory:").await.unwrap();
@@ -407,61 +487,86 @@ mod server_enhancement_tests {
         // 1. Verify with legacy passcode
         let v_mig = verify_locked_folder(
             State(state.clone()),
-            Json(LockedFolderVerifyRequest { passcode: legacy_pass.to_string() }),
-        ).await.unwrap();
-        assert_eq!(v_mig.0.get("verified").and_then(|v| v.as_bool()), Some(true));
+            Json(LockedFolderVerifyRequest {
+                passcode: legacy_pass.to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            v_mig.0.get("verified").and_then(|v| v.as_bool()),
+            Some(true)
+        );
 
         // 2. Check that the stored hash was transparently upgraded to Argon2id in SQLite
-        let upgraded_hash: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'locked_folder_passcode_hash'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let upgraded_hash: String = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'locked_folder_passcode_hash'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(upgraded_hash.starts_with("$argon2id$"));
         assert_ne!(upgraded_hash, legacy_hash);
 
         // 3. Subsequent verification verifies smoothly against the upgraded Argon2id hash
         let v_second = verify_locked_folder(
             State(state.clone()),
-            Json(LockedFolderVerifyRequest { passcode: legacy_pass.to_string() }),
-        ).await.unwrap();
-        assert_eq!(v_second.0.get("verified").and_then(|v| v.as_bool()), Some(true));
+            Json(LockedFolderVerifyRequest {
+                passcode: legacy_pass.to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            v_second.0.get("verified").and_then(|v| v.as_bool()),
+            Some(true)
+        );
     }
 
     #[tokio::test]
     async fn test_vault_passcode_rate_limiting_lockout() {
         let _lock = VAULT_TEST_LOCK.lock().await;
-        use axum::extract::{Json, State};
-        use axum::http::StatusCode;
         use crate::routes::settings::{
-            setup_locked_folder, verify_locked_folder, reset_vault_rate_limiter,
+            reset_vault_rate_limiter, setup_locked_folder, verify_locked_folder,
             LockedFolderSetupRequest, LockedFolderVerifyRequest,
         };
+        use axum::extract::{Json, State};
+        use axum::http::StatusCode;
 
         reset_vault_rate_limiter();
         let pool = init_db("sqlite::memory:").await.unwrap();
         let state = create_test_state(pool.clone());
 
-
         let _ = setup_locked_folder(
             State(state.clone()),
-            Json(LockedFolderSetupRequest { passcode: "mySecureVault".to_string() }),
-        ).await.unwrap();
-
+            Json(LockedFolderSetupRequest {
+                passcode: "mySecureVault".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
 
         // 5 consecutive failed attempts
         for i in 1..=5 {
             let res = verify_locked_folder(
                 State(state.clone()),
-                Json(LockedFolderVerifyRequest { passcode: format!("invalid-{}", i) }),
-            ).await.unwrap();
+                Json(LockedFolderVerifyRequest {
+                    passcode: format!("invalid-{}", i),
+                }),
+            )
+            .await
+            .unwrap();
             assert_eq!(res.0.get("verified").and_then(|v| v.as_bool()), Some(false));
         }
 
         // 6th attempt: should trigger rate-limiting lockout (HTTP 429)
         let lockout_res = verify_locked_folder(
             State(state.clone()),
-            Json(LockedFolderVerifyRequest { passcode: "mySecureVault".to_string() }),
-        ).await;
+            Json(LockedFolderVerifyRequest {
+                passcode: "mySecureVault".to_string(),
+            }),
+        )
+        .await;
 
         assert!(lockout_res.is_err());
         let (status, err_msg) = lockout_res.unwrap_err();
@@ -472,15 +577,22 @@ mod server_enhancement_tests {
         reset_vault_rate_limiter();
         let ok_res = verify_locked_folder(
             State(state.clone()),
-            Json(LockedFolderVerifyRequest { passcode: "mySecureVault".to_string() }),
-        ).await.unwrap();
-        assert_eq!(ok_res.0.get("verified").and_then(|v| v.as_bool()), Some(true));
+            Json(LockedFolderVerifyRequest {
+                passcode: "mySecureVault".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ok_res.0.get("verified").and_then(|v| v.as_bool()),
+            Some(true)
+        );
     }
 
     #[test]
     fn test_binary_embedding_simd_and_encoding() {
         use crate::services::agent_search::{
-            encode_f32_slice_to_blob, decode_blob_to_f32_vec, dot_product_blob, dot_product_simd,
+            decode_blob_to_f32_vec, dot_product_blob, dot_product_simd, encode_f32_slice_to_blob,
         };
 
         let sample_vector = vec![0.35f32, -0.25, 0.85, 0.12, -0.99, 0.44];
@@ -514,7 +626,7 @@ mod server_enhancement_tests {
         let b1 = encode_f32_slice_to_blob(&v1);
         sqlx::query(
             "INSERT INTO photos (filename, path, width, height, aspect_ratio, embedding_blob)
-             VALUES ('photo1.jpg', 'uploads/photo1.jpg', 100, 100, 1.0, ?)"
+             VALUES ('photo1.jpg', 'uploads/photo1.jpg', 100, 100, 1.0, ?)",
         )
         .bind(&b1)
         .execute(&pool)
@@ -526,7 +638,7 @@ mod server_enhancement_tests {
         let j2 = serde_json::to_string(&v2).unwrap();
         sqlx::query(
             "INSERT INTO photos (filename, path, width, height, aspect_ratio, embedding)
-             VALUES ('photo2.jpg', 'uploads/photo2.jpg', 100, 100, 1.0, ?)"
+             VALUES ('photo2.jpg', 'uploads/photo2.jpg', 100, 100, 1.0, ?)",
         )
         .bind(&j2)
         .execute(&pool)
@@ -538,7 +650,7 @@ mod server_enhancement_tests {
         let b3 = encode_f32_slice_to_blob(&v3);
         sqlx::query(
             "INSERT INTO photos (filename, path, width, height, aspect_ratio, embedding_blob)
-             VALUES ('photo3.jpg', 'uploads/photo3.jpg', 100, 100, 1.0, ?)"
+             VALUES ('photo3.jpg', 'uploads/photo3.jpg', 100, 100, 1.0, ?)",
         )
         .bind(&b3)
         .execute(&pool)
@@ -587,15 +699,20 @@ mod server_enhancement_tests {
         // Initially empty
         assert!(nearby.is_empty());
 
-        let net_info = crate::routes::lan_sync::get_network_info(axum::extract::State(state.clone())).await.unwrap();
+        let net_info =
+            crate::routes::lan_sync::get_network_info(axum::extract::State(state.clone()))
+                .await
+                .unwrap();
         assert_eq!(net_info.0["port"], state.config.port);
         assert_eq!(net_info.0["local_ip"], local_ip);
     }
 
     #[tokio::test]
     async fn test_capabilities_registry_and_unload() {
-        use axum::extract::{Path, State, Json};
-        use crate::routes::capabilities::{get_capabilities, toggle_capability, unload_all_capabilities, TogglePayload};
+        use crate::routes::capabilities::{
+            get_capabilities, toggle_capability, unload_all_capabilities, TogglePayload,
+        };
+        use axum::extract::{Json, Path, State};
 
         let pool = init_db("sqlite::memory:").await.unwrap();
         let state = create_test_state(pool.clone());
@@ -618,12 +735,17 @@ mod server_enhancement_tests {
             State(state.clone()),
             Path("semantic_search".to_string()),
             Json(TogglePayload { enabled: false }),
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(toggle_res.0["enabled"], false);
 
         // Verify state is now "disabled"
         let res2 = get_capabilities(State(state.clone())).await.unwrap();
-        assert_eq!(res2.0["capabilities"]["semantic_search"]["state"], "disabled");
+        assert_eq!(
+            res2.0["capabilities"]["semantic_search"]["state"],
+            "disabled"
+        );
 
         // Unload all
         let unload_res = unload_all_capabilities().await.unwrap();
@@ -632,8 +754,8 @@ mod server_enhancement_tests {
 
     #[tokio::test]
     async fn test_durable_jobs_lifecycle() {
+        use crate::routes::jobs::{cancel_job, list_jobs, prune_jobs, retry_job, JobQueryParams};
         use axum::extract::{Path, Query, State};
-        use crate::routes::jobs::{list_jobs, cancel_job, retry_job, prune_jobs, JobQueryParams};
 
         let pool = init_db("sqlite::memory:").await.unwrap();
         let state = create_test_state(pool.clone());
@@ -651,7 +773,16 @@ mod server_enhancement_tests {
         .unwrap();
 
         // 1. List jobs
-        let list_res = list_jobs(State(state.clone()), Query(JobQueryParams { status: None, limit: None, offset: None })).await.unwrap();
+        let list_res = list_jobs(
+            State(state.clone()),
+            Query(JobQueryParams {
+                status: None,
+                limit: None,
+                offset: None,
+            }),
+        )
+        .await
+        .unwrap();
         let jobs = list_res.0["jobs"].as_array().unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0]["title"], "Download SigLIP2 Model");
@@ -660,10 +791,21 @@ mod server_enhancement_tests {
         assert_eq!(list_res.0["counts"]["processing"], 1);
 
         // 2. Cancel job
-        let cancel_res = cancel_job(State(state.clone()), Path(row_id)).await.unwrap();
+        let cancel_res = cancel_job(State(state.clone()), Path(row_id))
+            .await
+            .unwrap();
         assert_eq!(cancel_res.0["status"], "cancelled");
 
-        let list_res2 = list_jobs(State(state.clone()), Query(JobQueryParams { status: None, limit: None, offset: None })).await.unwrap();
+        let list_res2 = list_jobs(
+            State(state.clone()),
+            Query(JobQueryParams {
+                status: None,
+                limit: None,
+                offset: None,
+            }),
+        )
+        .await
+        .unwrap();
         assert_eq!(list_res2.0["counts"]["cancelled"], 1);
 
         // 3. Retry job
@@ -680,21 +822,33 @@ mod server_enhancement_tests {
         let prune_res = prune_jobs(State(state.clone())).await.unwrap();
         assert_eq!(prune_res.0["pruned_count"], 1);
 
-        let list_res3 = list_jobs(State(state.clone()), Query(JobQueryParams { status: None, limit: None, offset: None })).await.unwrap();
+        let list_res3 = list_jobs(
+            State(state.clone()),
+            Query(JobQueryParams {
+                status: None,
+                limit: None,
+                offset: None,
+            }),
+        )
+        .await
+        .unwrap();
         assert_eq!(list_res3.0["jobs"].as_array().unwrap().len(), 0);
     }
 
     // ─── Vault encryption-at-rest & reliability schema regression tests ─────
 
-    use tempfile::TempDir;
     use std::path::PathBuf;
+    use tempfile::TempDir;
 
     fn make_jpeg_bytes(width: u32, height: u32, color: [u8; 3]) -> Vec<u8> {
         let _ = color;
         let img = image::DynamicImage::new_rgb8(width, height);
         let mut buf = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Jpeg)
-            .unwrap();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut buf),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
         buf
     }
 
@@ -733,13 +887,12 @@ mod server_enhancement_tests {
         .unwrap();
         assert!(res.last_insert_rowid() > 0);
 
-        let row: (i64, String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
-            "SELECT id, filename, created_at FROM library_backups WHERE id = ?",
-        )
-        .bind(res.last_insert_rowid())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let row: (i64, String, Option<chrono::DateTime<chrono::Utc>>) =
+            sqlx::query_as("SELECT id, filename, created_at FROM library_backups WHERE id = ?")
+                .bind(res.last_insert_rowid())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(row.1, "prism_backup_test.db");
         let _ = row.0;
         let _ = row.2;
@@ -751,13 +904,12 @@ mod server_enhancement_tests {
             .execute(&pool)
             .await
             .unwrap();
-        let (status, rating, burst): (String, i64, String) = sqlx::query_as(
-            "SELECT cull_status, rating, burst_group_id FROM photos WHERE id = ?",
-        )
-        .bind(photo_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (status, rating, burst): (String, i64, String) =
+            sqlx::query_as("SELECT cull_status, rating, burst_group_id FROM photos WHERE id = ?")
+                .bind(photo_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(status, "picked");
         assert_eq!(rating, 4);
         assert_eq!(burst, "burst_1");
@@ -768,13 +920,12 @@ mod server_enhancement_tests {
             .execute(&pool)
             .await
             .unwrap();
-        let missing: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-            "SELECT missing_since FROM photos WHERE id = ?",
-        )
-        .bind(photo_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let missing: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT missing_since FROM photos WHERE id = ?")
+                .bind(photo_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert!(missing.is_some());
 
         // Culling indexes exist (used by burst clustering ORDER BY / WHERE paths)
@@ -794,9 +945,9 @@ mod server_enhancement_tests {
     #[tokio::test]
     async fn test_vault_lock_unlock_round_trip_and_decrypt_on_serve() {
         let _lock = VAULT_TEST_LOCK.lock().await;
-        use axum::extract::{Json, State};
-        use crate::routes::photos_ai::{toggle_lock, LockRequest};
         use crate::routes::photos_ai::unlock_photo;
+        use crate::routes::photos_ai::{toggle_lock, LockRequest};
+        use axum::extract::{Json, State};
 
         let pool = init_db("sqlite::memory:").await.unwrap();
         let state = create_test_state(pool.clone());
@@ -807,12 +958,11 @@ mod server_enhancement_tests {
         let path_str = photo_path.to_string_lossy().to_string();
 
         let photo_id = insert_test_photo(&pool, &path_str, false).await;
-        let photo_uuid: String =
-            sqlx::query_scalar("SELECT uuid FROM photos WHERE id = ?")
-                .bind(photo_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let photo_uuid: String = sqlx::query_scalar("SELECT uuid FROM photos WHERE id = ?")
+            .bind(photo_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
 
         // Initialize the vault (derives Argon2id key, sets master key) so
         // locking performs real encryption instead of legacy flag-only mode.
@@ -834,7 +984,10 @@ mod server_enhancement_tests {
         let lock_res = toggle_lock(
             State(state.clone()),
             axum::extract::Path(photo_uuid.clone()),
-            Json(LockRequest { lock: true, passcode: None }),
+            Json(LockRequest {
+                lock: true,
+                passcode: None,
+            }),
         )
         .await
         .unwrap();
@@ -843,7 +996,10 @@ mod server_enhancement_tests {
         // 2. Plaintext must be shredded; ciphertext must exist and differ.
         assert!(!photo_path.exists(), "plaintext original was not shredded");
         let enc_path = PathBuf::from(format!("{}.prism_enc", path_str));
-        assert!(enc_path.exists(), ".prism_enc ciphertext missing after lock");
+        assert!(
+            enc_path.exists(),
+            ".prism_enc ciphertext missing after lock"
+        );
         let ciphertext = std::fs::read(&enc_path).unwrap();
         assert_ne!(ciphertext, original_bytes);
         assert!(ciphertext.len() > 12, "ciphertext missing nonce prefix");
@@ -854,16 +1010,16 @@ mod server_enhancement_tests {
         assert!(resolved.encrypted.is_some());
 
         // 4. Unlock restores the exact original bytes and removes ciphertext.
-        let unlock_res = unlock_photo(
-            State(state.clone()),
-            axum::extract::Path(photo_uuid),
-        )
-        .await
-        .unwrap();
+        let unlock_res = unlock_photo(State(state.clone()), axum::extract::Path(photo_uuid))
+            .await
+            .unwrap();
         assert_eq!(unlock_res.0["is_locked"], false);
         assert!(photo_path.exists(), "plaintext not restored on unlock");
         let restored = std::fs::read(&photo_path).unwrap();
-        assert_eq!(restored, original_bytes, "restored bytes differ from original");
+        assert_eq!(
+            restored, original_bytes,
+            "restored bytes differ from original"
+        );
         assert!(!enc_path.exists(), "ciphertext not removed after unlock");
     }
 
@@ -880,17 +1036,16 @@ mod server_enhancement_tests {
         let key = [7u8; 32];
         let wrong_key = [8u8; 32];
         let enc_path = PathBuf::from(format!("{}.prism_enc", path_str));
-        crate::services::vault_crypto::VaultManager::encrypt_file(
-            &photo_path,
-            &enc_path,
-            &key,
-        )
-        .unwrap();
+        crate::services::vault_crypto::VaultManager::encrypt_file(&photo_path, &enc_path, &key)
+            .unwrap();
         std::fs::remove_file(&photo_path).unwrap(); // simulate shredded plaintext
 
         // Resolution must find the ciphertext without the plaintext present.
         let resolved = crate::routes::photos::resolve_photo_content_paths(&path_str);
-        assert!(resolved.encrypted.is_some(), "ciphertext not resolved without plaintext");
+        assert!(
+            resolved.encrypted.is_some(),
+            "ciphertext not resolved without plaintext"
+        );
 
         // Decrypt with the right key → exact original bytes.
         let decrypted = crate::services::vault_crypto::VaultManager::decrypt_file(
@@ -917,12 +1072,7 @@ mod server_enhancement_tests {
         let key = [42u8; 32];
 
         let enc_thumb = crate::services::thumbnail::generate_vault_thumbnail(
-            &decrypted,
-            &thumbs,
-            999,
-            400,
-            &key,
-            None,
+            &decrypted, &thumbs, 999, 400, &key, None,
         )
         .unwrap();
 
@@ -933,18 +1083,14 @@ mod server_enhancement_tests {
 
         // Second call is a cache hit (same path, no regeneration error).
         let again = crate::services::thumbnail::generate_vault_thumbnail(
-            &decrypted,
-            &thumbs,
-            999,
-            400,
-            &key,
-            None,
+            &decrypted, &thumbs, 999, 400, &key, None,
         )
         .unwrap();
         assert_eq!(enc_thumb, again);
 
         // Serving decrypts back to a valid JPEG at the thumbnail size.
-        let plain = crate::services::vault_crypto::VaultManager::decrypt_file(&enc_thumb, &key).unwrap();
+        let plain =
+            crate::services::vault_crypto::VaultManager::decrypt_file(&enc_thumb, &key).unwrap();
         let decoded = image::load_from_memory(&plain).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (400u32, 400u32));
     }
@@ -1039,15 +1185,17 @@ mod server_enhancement_tests {
             ..Default::default()
         };
 
-
         let llm_server = LlmServer::new(config.models_dir.clone(), config.gpu_mode.clone());
         let ml_client = MlClient::new(LlmClient::new(llm_server));
         let telemetry = TelemetryService::new(pool.clone());
         let registry = Arc::new(AnalyzerRegistry::new());
         let worker = WorkerState::new(&registry.names());
-        let scheduler = JobScheduler::new(config.upload_dir.clone());
+        let scheduler = JobScheduler::new(config.upload_dir.clone(), config.thumbnails_dir.clone());
         let model_manager = Arc::new(ModelManager::new(config.models_dir.clone()));
-        let pack_manager = Arc::new(PackManager::new(config.packs_dir.clone(), config.models_dir.clone()));
+        let pack_manager = Arc::new(PackManager::new(
+            config.packs_dir.clone(),
+            config.models_dir.clone(),
+        ));
         let plugin_manager = Arc::new(PluginManager::new(
             config.plugins_dir.clone(),
             config.packs_dir.clone(),
@@ -1059,8 +1207,10 @@ mod server_enhancement_tests {
         ));
 
         Arc::new(crate::AppState {
+            state_id: crate::next_state_id(),
             config,
             db: pool,
+            background_counts_cache: parking_lot::Mutex::new(None),
             vault_key: parking_lot::RwLock::new([0u8; 32]),
 
             ml_client,
@@ -1147,8 +1297,130 @@ mod server_enhancement_tests {
 
         // expand_tilde resolves $HOME paths.
         std::env::set_var("HOME", "/home/testuser");
-        assert_eq!(expand_tilde("~/Pictures"), PathBuf::from("/home/testuser/Pictures"));
+        assert_eq!(
+            expand_tilde("~/Pictures"),
+            PathBuf::from("/home/testuser/Pictures")
+        );
         assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
+    }
+
+    #[tokio::test]
+    async fn test_import_file_checked_and_upload_photo() {
+        use crate::routes::photos::upload::{
+            expand_directory, upload_photo, ExpandDirectoryRequest,
+        };
+        use crate::services::importer::{
+            ensure_importable_media_path, import_file_checked, is_sensitive_path,
+        };
+        use axum::http::HeaderMap;
+        use std::path::Path;
+
+        let temp = TempDir::new().unwrap();
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let thumbs = temp.path().join("thumbs");
+        let uploads = temp.path().join("uploads");
+        std::fs::create_dir_all(&thumbs).unwrap();
+        std::fs::create_dir_all(&uploads).unwrap();
+        let state = create_test_state_with_dirs(pool.clone(), uploads, thumbs);
+
+        // 1. is_sensitive_path checks
+        assert!(is_sensitive_path(Path::new("/home/user/.ssh/id_rsa.jpg")));
+        assert!(is_sensitive_path(Path::new(
+            "/home/user/.hidden_folder/pic.jpg"
+        )));
+        assert!(is_sensitive_path(Path::new("/home/user/vault.prism_enc")));
+        assert!(is_sensitive_path(Path::new("/home/user/prism.db")));
+        assert!(!is_sensitive_path(Path::new(
+            "/home/user/Pictures/photo.jpg"
+        )));
+
+        // 2. ensure_importable_media_path validates media files
+        let media_dir = temp.path().join("user_photos");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let good_pic = media_dir.join("sample.jpg");
+        std::fs::write(&good_pic, make_jpeg_bytes(40, 40, [1, 2, 3])).unwrap();
+
+        let validated = ensure_importable_media_path(&state, &good_pic)
+            .await
+            .unwrap();
+        assert_eq!(validated, good_pic.canonicalize().unwrap());
+
+        // Rejects non-media files (.txt)
+        let txt_file = media_dir.join("notes.txt");
+        std::fs::write(&txt_file, b"some text").unwrap();
+        assert!(ensure_importable_media_path(&state, &txt_file)
+            .await
+            .is_err());
+
+        // Rejects non-existent files
+        let missing = media_dir.join("missing.jpg");
+        assert!(ensure_importable_media_path(&state, &missing)
+            .await
+            .is_err());
+
+        // 3. import_file_checked indexes valid media in place
+        let (photo, newly) = import_file_checked(&state, &good_pic).await.unwrap();
+        assert!(newly);
+        assert_eq!(
+            photo.path,
+            good_pic.canonicalize().unwrap().to_string_lossy()
+        );
+
+        // 4. upload_photo via JSON payload
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            "application/json".parse().unwrap(),
+        );
+        let good_pic2 = media_dir.join("sample2.jpg");
+        std::fs::write(&good_pic2, make_jpeg_bytes(40, 40, [4, 5, 6])).unwrap();
+        let json_body = serde_json::json!({ "file_path": good_pic2.to_string_lossy().to_string() });
+        let res = upload_photo(
+            axum::extract::State(state.clone()),
+            headers,
+            bytes::Bytes::from(serde_json::to_vec(&json_body).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.0.filename, "sample2.jpg");
+
+        // 5. upload_photo via multipart FormData
+        let boundary = "----TestBoundary12345";
+        let mut multipart_headers = HeaderMap::new();
+        multipart_headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}")
+                .parse()
+                .unwrap(),
+        );
+        let jpeg_bytes = make_jpeg_bytes(30, 30, [7, 8, 9]);
+        let mut multipart_body = Vec::new();
+        multipart_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        multipart_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"file\"; filename=\"mobile_upload.jpg\"\r\n",
+        );
+        multipart_body.extend_from_slice(b"Content-Type: image/jpeg\r\n\r\n");
+        multipart_body.extend_from_slice(&jpeg_bytes);
+        multipart_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let multi_res = upload_photo(
+            axum::extract::State(state.clone()),
+            multipart_headers,
+            bytes::Bytes::from(multipart_body),
+        )
+        .await
+        .unwrap();
+        assert!(multi_res.0.filename.ends_with(".jpg"));
+
+        // 6. expand_directory lists media in directory
+        let expand_req = ExpandDirectoryRequest {
+            file_path: media_dir.to_string_lossy().to_string(),
+        };
+        let expand_res = expand_directory(axum::extract::Json(expand_req))
+            .await
+            .unwrap();
+        let files = expand_res.0["files"].as_array().unwrap();
+        assert!(files.len() >= 2);
     }
 
     #[tokio::test]
@@ -1193,10 +1465,22 @@ mod server_enhancement_tests {
         assert!(names.contains(&"a.jpg".to_string()), "got {:?}", names);
         assert!(names.contains(&"b.png".to_string()), "got {:?}", names);
         assert!(names.contains(&"c.jpg".to_string()), "got {:?}", names);
-        assert!(!names.contains(&"notes.txt".to_string()), "non-media must be skipped");
-        assert!(!names.contains(&"secret.jpg".to_string()), "excluded root leaked");
-        assert!(!names.contains(&".hidden.jpg".to_string()), "hidden file leaked");
-        assert!(!names.contains(&"x.prism_enc".to_string()), "vault artifact leaked");
+        assert!(
+            !names.contains(&"notes.txt".to_string()),
+            "non-media must be skipped"
+        );
+        assert!(
+            !names.contains(&"secret.jpg".to_string()),
+            "excluded root leaked"
+        );
+        assert!(
+            !names.contains(&".hidden.jpg".to_string()),
+            "hidden file leaked"
+        );
+        assert!(
+            !names.contains(&"x.prism_enc".to_string()),
+            "vault artifact leaked"
+        );
         assert!(is_path_excluded(&secret, &excluded));
         assert!(!is_path_excluded(&watched.join("a.jpg"), &excluded));
 
@@ -1220,17 +1504,26 @@ mod server_enhancement_tests {
         std::fs::write(&sib_photo, make_jpeg_bytes(40, 40, [1, 1, 1])).unwrap();
         let (sib, _) = import_file(&state, &sib_photo).await.unwrap();
 
-        use axum::extract::{Json, State};
         use crate::routes::settings::{purge_folder, PurgeFolderRequest};
+        use axum::extract::{Json, State};
         let res = purge_folder(
             State(state.clone()),
-            Json(PurgeFolderRequest { folder_path: watched.to_string_lossy().to_string() }),
+            Json(PurgeFolderRequest {
+                folder_path: watched.to_string_lossy().to_string(),
+            }),
         )
         .await
         .unwrap();
-        assert_eq!(res.0.get("status").and_then(|v| v.as_str()), Some("success"));
+        assert_eq!(
+            res.0.get("status").and_then(|v| v.as_str()),
+            Some("success")
+        );
         let deleted = res.0.get("deleted_count").and_then(|v| v.as_i64()).unwrap();
-        assert_eq!(deleted, 4, "a.jpg, b.png, c.jpg, private/secret.jpg — got {:?}", res.0);
+        assert_eq!(
+            deleted, 4,
+            "a.jpg, b.png, c.jpg, private/secret.jpg — got {:?}",
+            res.0
+        );
 
         // Sibling folder sharing a string prefix must survive.
         let sib_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE id = ?")
@@ -1241,11 +1534,12 @@ mod server_enhancement_tests {
         assert_eq!(sib_left, 1, "sibling prefix over-match");
 
         // Relational cleanup happened for the purged photos.
-        let orphan_jobs: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM background_jobs WHERE photo_id NOT IN (SELECT id FROM photos)")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let orphan_jobs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM background_jobs WHERE photo_id NOT IN (SELECT id FROM photos)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(orphan_jobs, 0, "background_jobs orphans after purge");
     }
 
@@ -1288,13 +1582,20 @@ mod server_enhancement_tests {
         crate::services::watcher::run_scan(&state, true).await;
         let again = crate::services::watcher::snapshot_status();
         assert_eq!(again.last_scan_imported, 0, "dedupe on rescan");
-        assert_eq!(again.total_imported, after.total_imported, "total unchanged on rescan");
+        assert_eq!(
+            again.total_imported, after.total_imported,
+            "total unchanged on rescan"
+        );
 
         // Endpoint handlers serialize the snapshot and accept a rescan request.
         use axum::response::IntoResponse;
-        let res = crate::routes::settings::get_watcher_status().await.into_response();
+        let res = crate::routes::settings::get_watcher_status()
+            .await
+            .into_response();
         assert!(res.status().is_success());
-        let res = crate::routes::settings::request_watcher_rescan().await.into_response();
+        let res = crate::routes::settings::request_watcher_rescan()
+            .await
+            .into_response();
         assert!(res.status().is_success());
     }
 
@@ -1305,16 +1606,43 @@ mod server_enhancement_tests {
     fn test_parse_byte_range_cases() {
         use crate::services::media_stream::{parse_byte_range, RangeRequest};
 
-        assert_eq!(parse_byte_range("bytes=0-499", 1000), RangeRequest::Partial { start: 0, end: 499 });
-        assert_eq!(parse_byte_range("bytes=500-", 1000), RangeRequest::Partial { start: 500, end: 999 });
-        assert_eq!(parse_byte_range("bytes=-10", 1000), RangeRequest::Partial { start: 990, end: 999 });
+        assert_eq!(
+            parse_byte_range("bytes=0-499", 1000),
+            RangeRequest::Partial { start: 0, end: 499 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=500-", 1000),
+            RangeRequest::Partial {
+                start: 500,
+                end: 999
+            }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-10", 1000),
+            RangeRequest::Partial {
+                start: 990,
+                end: 999
+            }
+        );
         // End clamped to file length
-        assert_eq!(parse_byte_range("bytes=900-5000", 1000), RangeRequest::Partial { start: 900, end: 999 });
+        assert_eq!(
+            parse_byte_range("bytes=900-5000", 1000),
+            RangeRequest::Partial {
+                start: 900,
+                end: 999
+            }
+        );
         // Start past EOF → 416
-        assert_eq!(parse_byte_range("bytes=2000-", 1000), RangeRequest::Unsatisfiable);
+        assert_eq!(
+            parse_byte_range("bytes=2000-", 1000),
+            RangeRequest::Unsatisfiable
+        );
         assert_eq!(parse_byte_range("bytes=0-", 0), RangeRequest::Unsatisfiable);
         // Ignorable headers → serve full body
-        assert_eq!(parse_byte_range("bytes=0-10,20-30", 1000), RangeRequest::Full);
+        assert_eq!(
+            parse_byte_range("bytes=0-10,20-30", 1000),
+            RangeRequest::Full
+        );
         assert_eq!(parse_byte_range("bytes=abc-xyz", 1000), RangeRequest::Full);
         assert_eq!(parse_byte_range("items=0-10", 1000), RangeRequest::Full);
         assert_eq!(parse_byte_range("bytes=500-100", 1000), RangeRequest::Full);
@@ -1340,13 +1668,20 @@ mod server_enhancement_tests {
         std::fs::write(&file, &data).unwrap();
 
         /// h - Performs h.
-        async fn h(State(p): State<PathBuf>, headers: HeaderMap) -> Result<axum::response::Response, (StatusCode, String)> {
+        async fn h(
+            State(p): State<PathBuf>,
+            headers: HeaderMap,
+        ) -> Result<axum::response::Response, (StatusCode, String)> {
             serve_seekable_file(&headers, p).await
         }
         let app = Router::new().route("/f", get(h)).with_state(file.clone());
 
         // 1. No Range → 200 full body, advertises Accept-Ranges.
-        let res = app.clone().oneshot(Request::builder().uri("/f").body(Body::empty()).unwrap()).await.unwrap();
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/f").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
         assert_eq!(res.headers().get(header::CONTENT_LENGTH).unwrap(), "1024");
@@ -1354,42 +1689,87 @@ mod server_enhancement_tests {
         assert_eq!(&body[..], &data[..]);
 
         // 2. Explicit range → 206 with exact slice and Content-Range.
-        let res = app.clone().oneshot(
-            Request::builder().uri("/f").header(header::RANGE, "bytes=100-199").body(Body::empty()).unwrap()
-        ).await.unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/f")
+                    .header(header::RANGE, "bytes=100-199")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(res.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 100-199/1024");
+        assert_eq!(
+            res.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 100-199/1024"
+        );
         assert_eq!(res.headers().get(header::CONTENT_LENGTH).unwrap(), "100");
         let body = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&body[..], &data[100..200]);
 
         // 3. Open-ended range → tail of file.
-        let res = app.clone().oneshot(
-            Request::builder().uri("/f").header(header::RANGE, "bytes=900-").body(Body::empty()).unwrap()
-        ).await.unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/f")
+                    .header(header::RANGE, "bytes=900-")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
         let body = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&body[..], &data[900..]);
 
         // 4. Suffix range → last 10 bytes.
-        let res = app.clone().oneshot(
-            Request::builder().uri("/f").header(header::RANGE, "bytes=-10").body(Body::empty()).unwrap()
-        ).await.unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/f")
+                    .header(header::RANGE, "bytes=-10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
         let body = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&body[..], &data[1014..]);
 
         // 5. Unsatisfiable range → 416 with Content-Range: bytes */len.
-        let res = app.clone().oneshot(
-            Request::builder().uri("/f").header(header::RANGE, "bytes=2000-3000").body(Body::empty()).unwrap()
-        ).await.unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/f")
+                    .header(header::RANGE, "bytes=2000-3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
-        assert_eq!(res.headers().get(header::CONTENT_RANGE).unwrap(), "bytes */1024");
+        assert_eq!(
+            res.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes */1024"
+        );
 
         // 6. Malformed range header → ignored, full body (never breaks playback).
-        let res = app.oneshot(
-            Request::builder().uri("/f").header(header::RANGE, "bytes=???").body(Body::empty()).unwrap()
-        ).await.unwrap();
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/f")
+                    .header(header::RANGE, "bytes=???")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
     }
 
@@ -1453,8 +1833,14 @@ mod server_enhancement_tests {
 
         // 6. under_allowed_roots: symlinked/`..`-laden paths resolve before
         // the check, so escapes are visible.
-        assert!(under_allowed_roots(&uploads.join("a.mov"), &[uploads.clone()]));
-        assert!(!under_allowed_roots(Path::new("/etc/passwd"), &[uploads.clone()]));
+        assert!(under_allowed_roots(
+            &uploads.join("a.mov"),
+            &[uploads.clone()]
+        ));
+        assert!(!under_allowed_roots(
+            Path::new("/etc/passwd"),
+            &[uploads.clone()]
+        ));
     }
 
     #[tokio::test]
@@ -1485,8 +1871,3020 @@ mod server_enhancement_tests {
         .unwrap();
 
         let res = serve_stream_route(&state, HeaderMap::new(), &video.to_string_lossy()).await;
-        assert!(res.is_ok(), "DB-registered unlocked photo paths must be streamable");
+        assert!(
+            res.is_ok(),
+            "DB-registered unlocked photo paths must be streamable"
+        );
+    }
+
+    #[tokio::test]
+    /// test_siglip_batch_embeddings - Verifies SigLIP embed_images_batch produces length 768 normalized embeddings.
+    async fn test_siglip_batch_embeddings() {
+        use crate::services::siglip::get_engine;
+
+        let engine = match get_engine() {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("Skipping SigLIP batch test: {}", e);
+                return;
+            }
+        };
+
+        // Edge case: empty input returns empty vector
+        let empty_res = engine
+            .embed_images_batch(&[])
+            .expect("Empty batch should succeed");
+        assert!(empty_res.is_empty(), "Empty input must return empty vector");
+
+        let pet_paths = [
+            "../frontend/public/sample_images/pet.png",
+            "../sample_images/pet.png",
+            "frontend/public/sample_images/pet.png",
+            "sample_images/pet.png",
+        ];
+        let nature_paths = [
+            "../frontend/public/sample_images/nature.png",
+            "../sample_images/nature.png",
+            "frontend/public/sample_images/nature.png",
+            "sample_images/nature.png",
+        ];
+
+        let pet_path = pet_paths.iter().find(|p| std::path::Path::new(p).exists());
+        let nature_path = nature_paths
+            .iter()
+            .find(|p| std::path::Path::new(p).exists());
+
+        if let (Some(p1), Some(p2)) = (pet_path, nature_path) {
+            // Test batch with valid images and a non-existent path that should be skipped gracefully
+            let batch_input = [*p1, *p2, "non_existent_image_test_path.jpg"];
+            let embeddings = engine
+                .embed_images_batch(&batch_input)
+                .expect("Batch embedding failed");
+
+            // Non-existent path is skipped, so 2 embeddings returned
+            assert_eq!(
+                embeddings.len(),
+                2,
+                "Expected 2 valid embeddings from 2 valid paths"
+            );
+
+            for (idx, emb) in embeddings.iter().enumerate() {
+                assert_eq!(emb.len(), 768, "Embedding {} length must be 768", idx);
+                let norm: f32 = emb.iter().map(|&x| x * x).sum::<f32>().sqrt();
+                assert!(
+                    (norm - 1.0).abs() < 1e-4,
+                    "Embedding {} must be L2-normalized, got {}",
+                    idx,
+                    norm
+                );
+            }
+
+            // Verify individual embed_image matches the batch result
+            let single_emb = engine.embed_image(p1).expect("Single embed_image failed");
+            assert_eq!(single_emb.len(), 768);
+            let diff: f32 = single_emb
+                .iter()
+                .zip(embeddings[0].iter())
+                .map(|(a, b)| (a - b).abs())
+                .sum();
+            assert!(
+                diff < 1e-4,
+                "Batch embedding should match single embedding, diff: {}",
+                diff
+            );
+        } else if let Some(p1) = pet_path {
+            let batch_input = [*p1, *p1];
+            let embeddings = engine
+                .embed_images_batch(&batch_input)
+                .expect("Batch embedding failed");
+            assert_eq!(embeddings.len(), 2);
+            for emb in &embeddings {
+                assert_eq!(emb.len(), 768);
+                let norm: f32 = emb.iter().map(|&x| x * x).sum::<f32>().sqrt();
+                assert!((norm - 1.0).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_quicklook_info_and_open_in_prism() {
+        use crate::routes::quicklook::{
+            open_in_prism, quicklook_info, OpenInPrismRequest, QuickLookQuery,
+        };
+        use axum::extract::{Json, Query, State};
+
+        let temp = tempfile::tempdir().unwrap();
+        let sample_img = temp.path().join("sample_photo.jpg");
+        let tiny_jpg = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01,
+            0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06,
+            0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0a, 0x0c, 0x14, 0x0d,
+            0x0c, 0x0b, 0x0b, 0x0c, 0x19, 0x12, 0x13, 0x0f, 0x14, 0x1d, 0x1a, 0x1f, 0x1e, 0x1d,
+            0x1a, 0x1c, 0x1c, 0x20, 0x24, 0x2e, 0x27, 0x20, 0x22, 0x2c, 0x23, 0x1c, 0x1c, 0x28,
+            0x37, 0x29, 0x2c, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1f, 0x27, 0x39, 0x3d, 0x38, 0x32,
+            0x3c, 0x2e, 0x33, 0x34, 0x32, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01,
+            0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02,
+            0xff, 0xd9,
+        ];
+        std::fs::write(&sample_img, &tiny_jpg).unwrap();
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state(pool.clone());
+
+        // Quick Look only streams media from registered roots; the temp dir used
+        // by this test is not the uploads dir, so register it as a location.
+        sqlx::query(
+            "INSERT INTO external_locations (name, provider, mount_path, enabled) \
+             VALUES ('quicklook-test', 'local_path', ?, 1)",
+        )
+        .bind(temp.path().to_string_lossy().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Test quicklook_info
+        let info_res = quicklook_info(
+            State(state.clone()),
+            Query(QuickLookQuery {
+                path: sample_img.to_string_lossy().to_string(),
+            }),
+        )
+        .await;
+
+        assert!(info_res.is_ok());
+        let info = info_res.unwrap().0;
+        assert_eq!(info.filename, "sample_photo.jpg");
+        assert!(!info.is_video);
+        assert_eq!(info.siblings.len(), 1);
+
+        // Test open_in_prism (imports file in-place and returns photo_id)
+        let open_res = open_in_prism(
+            State(state.clone()),
+            Json(OpenInPrismRequest {
+                path: sample_img.to_string_lossy().to_string(),
+            }),
+        )
+        .await;
+
+        assert!(open_res.is_ok());
+        let open_data = open_res.unwrap().0;
+        assert_eq!(open_data["status"], "success");
+        assert!(open_data["photo_id"].as_i64().is_some());
+    }
+
+    #[tokio::test]
+    async fn test_fts_index_tracks_searchable_columns() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO photos (filename, path, width, height, aspect_ratio, ai_summary) \
+             VALUES (?, ?, 1, 1, 1.0, ?)",
+        )
+        .bind("beach_sunset.jpg")
+        .bind("/tmp/beach_sunset.jpg")
+        .bind("A red bicycle by the sea")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let id: i64 = sqlx::query_scalar("SELECT id FROM photos WHERE path = ?")
+            .bind("/tmp/beach_sunset.jpg")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let hits: Vec<i64> = sqlx::query_scalar(
+            "SELECT rowid FROM photos_fts WHERE photos_fts.ai_summary LIKE '%bicycle%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hits, vec![id], "trigram index should match a substring");
+
+        sqlx::query("UPDATE photos SET ai_summary = 'mountain lake' WHERE id = ?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let stale: Vec<i64> = sqlx::query_scalar(
+            "SELECT rowid FROM photos_fts WHERE photos_fts.ai_summary LIKE '%bicycle%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(stale.is_empty(), "update trigger must remove the old text");
+
+        let fresh: Vec<i64> = sqlx::query_scalar(
+            "SELECT rowid FROM photos_fts WHERE photos_fts.ai_summary LIKE '%mountain%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(fresh, vec![id], "update trigger must index the new text");
+
+        // Unrelated column updates must not drop the row from the index.
+        sqlx::query("UPDATE photos SET is_favorite = 1 WHERE id = ?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let still_indexed: Vec<i64> = sqlx::query_scalar(
+            "SELECT rowid FROM photos_fts WHERE photos_fts.ai_summary LIKE '%mountain%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(still_indexed, vec![id]);
+
+        sqlx::query("DELETE FROM photos WHERE id = ?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let after_delete: Vec<i64> = sqlx::query_scalar(
+            "SELECT rowid FROM photos_fts WHERE photos_fts.ai_summary LIKE '%mountain%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            after_delete.is_empty(),
+            "delete trigger must clear the index"
+        );
+    }
+
+    /// A trigram index that drifted out of sync with `photos` rejects every
+    /// `DELETE FROM photos` with SQLITE_CORRUPT ("database disk image is
+    /// malformed") — the failure that aborted the library reset with a 500.
+    /// Boot repairs the index before requests are served.
+    #[tokio::test]
+    async fn test_drifted_fts_index_is_repaired_on_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_url = format!("sqlite://{}/prism.db", dir.path().display());
+        let pool = init_db(&db_url).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO photos (filename, path, width, height, aspect_ratio, ai_summary) \
+             VALUES (?, ?, 1, 1, 1.0, ?)",
+        )
+        .bind("beach.jpg")
+        .bind("/tmp/beach.jpg")
+        .bind("A red bicycle by the sea")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Simulate a writer that bypassed the FTS triggers (an older build, a
+        // restore path, manual SQLite surgery): the index keeps terms for text
+        // the content row no longer holds.
+        sqlx::query("DROP TRIGGER photos_fts_au")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE photos SET ai_summary = 'a completely different subject'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(
+            sqlx::query("DELETE FROM photos")
+                .execute(&pool)
+                .await
+                .is_err(),
+            "a drifted index should reject DELETE; without that this test proves nothing"
+        );
+
+        // Restart the way the server does: `init_db` recreates the triggers and
+        // heals the index.
+        pool.close().await;
+        let pool = init_db(&db_url).await.unwrap();
+
+        sqlx::query("DELETE FROM photos")
+            .execute(&pool)
+            .await
+            .expect("boot must repair a drifted index so deletes work again");
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    /// A library reset must stay reset: the watch folders are forgotten, so
+    /// nothing walks the files that are still on disk and re-imports them.
+    #[tokio::test]
+    async fn test_reset_library_forgets_watch_folders() {
+        use axum::extract::State;
+
+        let temp = TempDir::new().unwrap();
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let thumbs = temp.path().join("thumbs");
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let state = create_test_state_with_thumbs(pool.clone(), thumbs);
+
+        // A watched folder holding one indexed media file.
+        let watched = temp.path().join("watched");
+        std::fs::create_dir_all(&watched).unwrap();
+        let photo = watched.join("img.jpg");
+        std::fs::write(&photo, make_jpeg_bytes(60, 60, [9, 9, 9])).unwrap();
+        for (key, value) in [
+            (
+                "watched_folders",
+                serde_json::json!([watched.to_string_lossy()]).to_string(),
+            ),
+            ("excluded_folders", "[]".to_string()),
+            ("sync_enabled", "true".to_string()),
+        ] {
+            sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
+                .bind(key)
+                .bind(value)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let (_, newly_imported) = import_file(&state, &photo).await.unwrap();
+        assert!(newly_imported);
+
+        let res = crate::routes::settings::reset_library(State(state.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            res.0.get("status").and_then(|v| v.as_str()),
+            Some("success")
+        );
+
+        // The catalog is gone and the originals are untouched...
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
+        assert!(photo.exists(), "reset must never delete the original media");
+
+        // ...so the only thing keeping the library from coming back is the
+        // forgotten folder configuration.
+        let mut discoverable = Vec::new();
+        collect_media_files(&watched, &[], &mut discoverable);
+        assert_eq!(discoverable.len(), 1, "media is still on disk to re-import");
+
+        let config_left: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM settings \
+             WHERE key IN ('watched_folders', 'excluded_folders', 'sync_enabled')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(config_left, 0, "reset must forget the watch folders");
+    }
+
+    #[tokio::test]
+    async fn test_vector_index_persists_and_reloads() {
+        use crate::services::vector_index::VectorIndex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_url = format!("sqlite://{}/prism.db", dir.path().display());
+        let pool = init_db(&db_url).await.unwrap();
+
+        let mut query = Vec::new();
+        for i in 1..=3i64 {
+            let embedding: Vec<f32> = (0..768)
+                .map(|j| ((i as f32) * (j as f32 + 1.0)).sin())
+                .collect();
+            if i == 1 {
+                query = embedding.clone();
+            }
+            let blob: Vec<u8> = embedding.iter().flat_map(|v| v.to_le_bytes()).collect();
+            sqlx::query(
+                "INSERT INTO photos (filename, path, width, height, aspect_ratio, embedding_blob) \
+                 VALUES (?, ?, 1, 1, 1.0, ?)",
+            )
+            .bind(format!("photo_{i}.jpg"))
+            .bind(format!("/tmp/photo_{i}.jpg"))
+            .bind(blob)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let index = VectorIndex::new(pool.clone(), dir.path().to_path_buf());
+        index.rebuild_from_db().await;
+        assert_eq!(index.len(), 3, "rebuild should index every embedding");
+        assert!(
+            dir.path().join("prism_hnsw.json").exists(),
+            "rebuild should persist a manifest"
+        );
+        drop(index);
+
+        // Simulate a restart: a fresh instance must load the dump instead of
+        // re-inserting every vector.
+        let reloaded = VectorIndex::new(pool.clone(), dir.path().to_path_buf());
+        reloaded.init().await;
+        assert_eq!(
+            reloaded.len(),
+            3,
+            "reloaded index should contain the persisted vectors"
+        );
+        let hits = reloaded.search(&query, 2);
+        assert!(!hits.is_empty(), "reloaded index should answer searches");
+        assert!(hits.iter().any(|(id, _)| *id >= 1 && *id <= 3));
+    }
+
+    // ── Media Graph M1: fused extraction parity + agent retrieval router ──
+    // docs/spec/media-graph.md §3.1–3.2, §7.
+    mod media_graph_m1_tests {
+        use serde_json::{json, Value};
+        use std::collections::HashMap;
+
+        use super::create_test_state;
+        use crate::db::init_db;
+        use crate::AppState;
+
+        /// A staged photo row carrying every column the fused/agent paths read.
+        struct StagedPhoto {
+            uuid: &'static str,
+            filename: &'static str,
+            path: &'static str,
+            caption: &'static str,
+            ai_summary: &'static str,
+            auto_tags: &'static str,
+            ocr_text: &'static str,
+            city: &'static str,
+            state: &'static str,
+            country: &'static str,
+            date_taken: &'static str,
+        }
+
+        async fn stage_photo(pool: &crate::db::DbPool, p: &StagedPhoto) -> i64 {
+            sqlx::query(
+                "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, \
+                 caption, ai_summary, auto_tags, ocr_text, content_type, file_type, \
+                 is_favorite, is_locked, is_trash, city, state, country, date_taken) \
+                 VALUES (?, ?, ?, 100, 100, 1.0, ?, ?, ?, ?, 'photo', 'image', 0, 0, 0, ?, ?, ?, ?)",
+            )
+            .bind(p.uuid)
+            .bind(p.filename)
+            .bind(p.path)
+            .bind(p.caption)
+            .bind(p.ai_summary)
+            .bind(p.auto_tags)
+            .bind(p.ocr_text)
+            .bind(p.city)
+            .bind(p.state)
+            .bind(p.country)
+            .bind(p.date_taken)
+            .execute(pool)
+            .await
+            .unwrap()
+            .last_insert_rowid()
+        }
+
+        async fn call_fused(state: &std::sync::Arc<AppState>, q: Option<&str>) -> Value {
+            use axum::extract::{Query as AxumQuery, State as AxumState};
+            let mut params: HashMap<String, String> = HashMap::new();
+            params.insert("limit".to_string(), "20".to_string());
+            if let Some(q) = q {
+                params.insert("q".to_string(), q.to_string());
+            }
+            crate::routes::utilities::fused_search(AxumQuery(params), AxumState(state.clone()))
+                .await
+                .0
+        }
+
+        fn result_ids(v: &Value) -> Vec<i64> {
+            v["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_i64().unwrap())
+                .collect()
+        }
+
+        /// Characterization test (M1 step 1): captures the exact output JSON shape of
+        /// `fused_search` — result fields, `match_reasons` entries, `total` — before
+        /// the fusion core is extracted into `services/fusion.rs`. The extraction
+        /// must reproduce these outputs byte-for-byte in structure.
+        #[tokio::test]
+        async fn fused_search_characterization() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+
+            let a = stage_photo(
+                &pool,
+                &StagedPhoto {
+                    uuid: "11111111-1111-1111-1111-111111111111",
+                    filename: "alpha_island_flight.jpg",
+                    path: "/lib/alpha_island_flight.jpg",
+                    caption: "a beach day at the harbor",
+                    ai_summary: "a beach day at the harbor",
+                    auto_tags: "beach,summer,harbor",
+                    ocr_text: "ISLAND FLYER 7bd288",
+                    city: "Nice",
+                    state: "CA",
+                    country: "US",
+                    date_taken: "2026-01-02T10:00:00Z",
+                },
+            )
+            .await;
+            let b = stage_photo(
+                &pool,
+                &StagedPhoto {
+                    uuid: "22222222-2222-2222-2222-222222222222",
+                    filename: "beta_holiday_flight.jpg",
+                    path: "/lib/beta_holiday_flight.jpg",
+                    caption: "a twilight beach evening",
+                    ai_summary: "a twilight beach evening",
+                    auto_tags: "evening,twilight,beach",
+                    ocr_text: "SUNSET POSTER 77bd587",
+                    city: "Nice",
+                    state: "CA",
+                    country: "US",
+                    date_taken: "2025-07-02T10:00:00Z",
+                },
+            )
+            .await;
+            let c = stage_photo(
+                &pool,
+                &StagedPhoto {
+                    uuid: "33333333-3333-3333-3333-333333333333",
+                    filename: "gamma_desert_road.jpg",
+                    path: "/lib/gamma_desert_road.jpg",
+                    caption: "a desert canyon ridge view",
+                    ai_summary: "a desert canyon ridge view",
+                    auto_tags: "desert,canyon",
+                    ocr_text: "ISLAND ELEVATION 99847",
+                    city: "Nice",
+                    state: "CA",
+                    country: "US",
+                    date_taken: "2024-01-02T10:00:00Z",
+                },
+            )
+            .await;
+
+            // Both `beach` rows match positively; `-summer` drops `alpha`, whose
+            // tags carry it. `beta` survives with a keyword `match_reasons` entry.
+            let out = call_fused(&state, Some("beach -summer")).await;
+            assert_eq!(out["total"], json!(1));
+            assert_eq!(result_ids(&out), vec![b]);
+            let r = &out["results"][0];
+            for (k, v) in [
+                ("id", json!(b)),
+                ("uuid", json!("22222222-2222-2222-2222-222222222222")),
+                ("filename", json!("beta_holiday_flight.jpg")),
+                ("path", json!("/lib/beta_holiday_flight.jpg")),
+                ("caption", json!("a twilight beach evening")),
+                ("ai_summary", json!("a twilight beach evening")),
+                ("city", json!("Nice")),
+                ("state", json!("CA")),
+                ("country", json!("US")),
+                ("date_taken", json!("2025-07-02T10:00:00Z")),
+            ] {
+                assert_eq!(r[k], v, "result field `{k}` drifted");
+            }
+            assert_eq!(
+                r["match_reasons"],
+                json!([{ "type": "text", "label": "Matched visual summary", "snippet": "a twilight beach evening" }])
+            );
+
+            // 2) Negative term hits everything `twilight` matched: `beta`'s caption
+            //    carries "beach", so the query answers zero without asserting rows.
+            let out = call_fused(&state, Some("twilight -beach")).await;
+            assert_eq!(out["total"], json!(0));
+            assert_eq!(out["results"], json!([]));
+
+            // 3) Absent `q`: the recent-photos branch, `match_reasons` empty, ordered
+            //    by `date_taken` DESC (all three dates distinct).
+            let out = call_fused(&state, None).await;
+            assert_eq!(out["total"], json!(3));
+            assert_eq!(result_ids(&out), vec![a, b, c]);
+            for r in out["results"].as_array().unwrap() {
+                assert_eq!(r["match_reasons"], json!([]));
+            }
+            let _ = [a, b, c];
+        }
+
+        // ── Chat-path helpers (drive the real handler, keep NDJSON invariants) ──
+
+        async fn call_chat(
+            state: &std::sync::Arc<AppState>,
+            message: &str,
+            image_path: Option<&str>,
+        ) -> String {
+            use axum::response::IntoResponse;
+
+            let res = crate::routes::agent::chat(
+                axum::extract::State(state.clone()),
+                axum::extract::Json(crate::models::AgentChatRequest {
+                    message: message.to_string(),
+                    session_id: Some("m1-router-session".to_string()),
+                    image_path: image_path.map(|s| s.to_string()),
+                }),
+            )
+            .await
+            .expect("chat handler succeeds")
+            .into_response();
+
+            // Invariant (§8 M1 gate): NDJSON response contract unchanged.
+            assert_eq!(
+                res.headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/x-ndjson"),
+                "the chat response must stay application/x-ndjson"
+            );
+            let bytes = http_body_util::BodyExt::collect(res.into_body())
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec();
+            String::from_utf8(bytes).expect("chat body is utf8")
+        }
+
+        /// parse_ndjson - Splits a chat NDJSON response into its chunks.
+        fn parse_ndjson(body: &str) -> Vec<Value> {
+            body.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).expect("chunk parses as JSON"))
+                .collect()
+        }
+
+        fn chunk_field(chunks: &[Value], index: usize, ptr: &str) -> Value {
+            chunks[index]
+                .pointer(ptr)
+                .cloned()
+                .expect("chunk field exists")
+        }
+
+        fn assert_no_fake_tools(body: &str, chunks: &[Value]) {
+            // "executed" was the fabricated status of the pre-M1 chunk.
+            assert!(
+                !body.contains("\"executed\""),
+                "no fabricated executed status may remain"
+            );
+            for c in chunks.iter().filter(|c| c["type"] == "progress") {
+                if let Some(tools) = c["tools"].as_array() {
+                    assert!(
+                        !tools.is_empty(),
+                        "the honest chunk lists the tools that ran"
+                    );
+                    for tool in tools {
+                        let status = tool["status"].as_str().expect("tool status string");
+                        let honest = status.starts_with("returned ")
+                            || status == "skipped"
+                            || status == "degraded";
+                        assert!(honest, "tool status `{status}` is not a truthful one");
+                    }
+                }
+            }
+        }
+
+        /// Route order (spec §3.2): MODE 1 wins on an attached image even when
+        /// the text alone would hit the clarify probe.
+        #[tokio::test]
+        async fn router_ask_image_beats_imageless_paths() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+
+            let body = call_chat(
+                &state,
+                "what is in this picture exactly",
+                Some("/nonexistent/agent_upload.jpg"),
+            )
+            .await;
+            assert!(
+                body.contains("Single-Image Analysis"),
+                "has_image must dispatch MODE 1"
+            );
+            assert!(
+                !body.contains("Could you clarify"),
+                "MODE 1 never clarifies for attributed images"
+            );
+        }
+
+        /// Explain mode takes precedence over the clarify probe.
+        #[tokio::test]
+        async fn router_summary_beats_probe() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+
+            let body = call_chat(&state, "summarize my purple elephant portfolio", None).await;
+            let chunks = parse_ndjson(&body);
+            assert_eq!(chunks.len(), 2, "progress + result chunk");
+            assert_eq!(chunk_field(&chunks, 0, "/type"), json!("progress"));
+            assert_eq!(
+                chunk_field(&chunks, 0, "/plan/modality"),
+                json!("text_summary")
+            );
+            let result = &chunks[1];
+            assert_eq!(result["type"], json!("result"));
+            assert_eq!(result["photos"], json!([]));
+            assert!(result["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("### Prism AI Library Summary"));
+            assert!(result["text"]
+                .as_str()
+                .unwrap()
+                .contains("Found **0** media items"));
+        }
+
+        /// Empty probe → clarify contract (existing chunks, reused): progress
+        /// with `plan.intent = "ambiguity_check"` + result with `photos: []`,
+        /// plus the assistant persistence insert.
+        #[tokio::test]
+        async fn router_clarifies_on_empty_probe() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+
+            let body = call_chat(&state, "my purple flying elephant collection", None).await;
+            let chunks = parse_ndjson(&body);
+            assert_eq!(chunks.len(), 2);
+            assert_eq!(chunk_field(&chunks, 0, "/type"), json!("progress"));
+            assert_eq!(
+                chunk_field(&chunks, 0, "/plan/intent"),
+                json!("ambiguity_check")
+            );
+            let result = &chunks[1];
+            assert_eq!(result["type"], json!("result"));
+            assert_eq!(result["photos"], json!([]));
+            assert!(result["text"]
+                .as_str()
+                .unwrap()
+                .contains("Could you clarify"));
+
+            let persisted: (String,) = sqlx::query_as(
+                "SELECT content FROM agent_messages WHERE session_id = 'm1-router-session' AND role = 'assistant'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or((String::new(),));
+            assert!(
+                persisted.0.contains("Could you clarify"),
+                "clarification was persisted"
+            );
+        }
+
+        /// Real hit → focus mode through the orchestrated retrieval; honest
+        /// tools chunk and the result contract unchanged.
+        #[tokio::test]
+        async fn router_focuses_on_real_hit() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+
+            let staged = stage_photo(
+                &pool,
+                &StagedPhoto {
+                    uuid: "66666666-6666-6666-6666-666666666666",
+                    filename: "harbor_lighthouse.jpg",
+                    path: "/lib/harbor_lighthouse.jpg",
+                    caption: "a calm harbor lighthouse sidewalk",
+                    ai_summary: "a calm harbor lighthouse sidewalk",
+                    auto_tags: "harbor,lighthouse",
+                    ocr_text: "ISLAND MOORING 3381",
+                    city: "Nice",
+                    state: "CA",
+                    country: "US",
+                    date_taken: "2026-03-02T10:00:00Z",
+                },
+            )
+            .await;
+
+            // Single content word: no soft-clarify suggestion may appear.
+            let body = call_chat(&state, "show my harbor", None).await;
+            let chunks = parse_ndjson(&body);
+            assert_no_fake_tools(&body, &chunks);
+            assert_eq!(chunk_field(&chunks, 1, "/type"), json!("result"));
+            let photos = chunks[1]["photos"].as_array().unwrap();
+            assert_eq!(photos.len(), 1, "focus mode returns the staged hit");
+            assert_eq!(photos[0]["id"], json!(staged));
+            assert!(
+                chunks[1]["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Found 1 photos matching"),
+                "the result text reports the actual count exactly once"
+            );
+            // The semantic tool must report what actually happened: degraded
+            // when SigLIP is absent, "returned 0" when present but staged rows
+            // carry no embeddings, and retrieval still succeeded via SQL tools.
+            let tools = chunks[0]["tools"].as_array().unwrap();
+            let semantic = tools
+                .iter()
+                .find(|t| t["name"] == json!("semantic_search"))
+                .unwrap();
+            assert!(
+                semantic["degraded"] == json!(true) || semantic["status"] == json!("returned 0"),
+                "semantic tool reported degraded or an honest zero: {semantic}"
+            );
+            assert!(
+                tools
+                    .iter()
+                    .any(|t| t["name"] == json!("search_metadata")
+                        && t["status"] == json!("returned 1")),
+                "metadata tool reported what actually happened"
+            );
+        }
+
+        /// Probe found an attribute hit ("favorites"), but the full retrieval
+        /// turns out empty after the favorite pin: the clarify contract ships —
+        /// never the fabricated "Found 0 photos matching…".
+        #[tokio::test]
+        async fn router_empty_focus_falls_back_to_clarify() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+
+            stage_photo(
+                &pool,
+                &StagedPhoto {
+                    uuid: "77777777-7777-7777-7777-777777777777",
+                    filename: "farm_horse.jpg",
+                    path: "/lib/farm_horse.jpg",
+                    caption: "a calm horse field at dusk",
+                    ai_summary: "a calm horse field at dusk",
+                    auto_tags: "horse",
+                    ocr_text: "RANCH GATE 3381",
+                    city: "Nice",
+                    state: "CA",
+                    country: "US",
+                    date_taken: "2026-03-03T10:00:00Z",
+                },
+            )
+            .await;
+            let body = call_chat(&state, "my favorite horse", None).await;
+            let chunks = parse_ndjson(&body);
+            let result = &chunks[1];
+            assert_eq!(result["type"], json!("result"));
+            assert_eq!(result["photos"], json!([]));
+            assert!(result["text"]
+                .as_str()
+                .unwrap()
+                .contains("Could you clarify"));
+            assert!(
+                !body.contains("Found 0"),
+                "no fabricated zero-photo count may remain"
+            );
+        }
+
+        /// Direct orchestration unit: the fused negative pass over the union
+        /// drops keyword-negated photos and records provenance + applied terms.
+        #[tokio::test]
+        async fn execute_retrieval_negative_pass_and_provenance() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+
+            let kept = stage_photo(
+                &pool,
+                &StagedPhoto {
+                    uuid: "88888888-8888-8888-8888-888888888888",
+                    filename: "calm_harbor.jpg",
+                    path: "/lib/calm_harbor.jpg",
+                    caption: "a calm harbor morning",
+                    ai_summary: "a calm harbor morning",
+                    auto_tags: "harbor",
+                    ocr_text: "ISLAND QUAY 9391",
+                    city: "Nice",
+                    state: "CA",
+                    country: "US",
+                    date_taken: "2026-03-04T10:00:00Z",
+                },
+            )
+            .await;
+            let evicted = stage_photo(
+                &pool,
+                &StagedPhoto {
+                    uuid: "99999999-9999-9999-9999-999999999999",
+                    filename: "stormy_harbor.jpg",
+                    path: "/lib/stormy_harbor.jpg",
+                    caption: "a harbor evening squall",
+                    ai_summary: "a harbor evening squall",
+                    auto_tags: "harbor,evening",
+                    ocr_text: "ISLAND GALE 9312",
+                    city: "Nice",
+                    state: "CA",
+                    country: "US",
+                    date_taken: "2026-03-05T10:00:00Z",
+                },
+            )
+            .await;
+
+            let retrieval = crate::routes::agent_retrieval::execute_retrieval(
+                "harbor -evening",
+                "harbor -evening",
+                &state,
+                30,
+            )
+            .await;
+
+            // Provenance: photo id → tools that returned it.
+            let kept_tools = retrieval.matched_by.get(&kept).unwrap();
+            assert!(
+                kept_tools.contains(&"search_metadata"),
+                "kept photo attributed to metadata"
+            );
+            assert!(
+                !retrieval.matched_by.contains_key(&evicted),
+                "evicted photo's provenance was dropped"
+            );
+
+            // Photos are the survivors of the negative pass, minus the dropped id.
+            assert_eq!(retrieval.photos.len(), 1);
+            assert_eq!(retrieval.photos[0].id, kept);
+
+            // negative_applied (the spec'd field) lists the fused terms.
+            assert!(retrieval.negative_applied.contains(&"evening".to_string()));
+
+            // The `fused` outcome reports the ids it removed by negation.
+            let fused = retrieval
+                .outcomes
+                .iter()
+                .find(|o| o.tool == "fused")
+                .unwrap();
+            assert_eq!(fused.ids, vec![evicted]);
+            assert!(fused.skipped.is_none());
+        }
+    }
+
+    // ── Credentials: sessions, media tokens, the gate, sign-in throttling ──
+
+    mod auth_tests {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::extract::ConnectInfo;
+        use axum::http::{header, Method, Request, StatusCode};
+        use axum::response::Response;
+        use axum::Router;
+        use http_body_util::BodyExt;
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        use super::{create_test_state_with_dirs, init_db, TempDir};
+        use crate::db::DbPool;
+        use crate::models::Photo;
+        use crate::routes::create_router;
+        use crate::services::auth;
+        use crate::services::auth::{Rejection, SessionStatus};
+        use crate::AppState;
+
+        /// TEST-NET addresses: peers the gate has to demand a credential from.
+        const REMOTE: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+        const OTHER: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+        const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        /// Short on purpose: Argon2's default costs make every hash ~60 ms, and
+        /// these tests hash a great deal.
+        const PASSWORD: &str = "correct horse";
+
+        /// A real router with the real gate, backed by an in-memory database and
+        /// temp media dirs, driven through `tower::ServiceExt::oneshot`.
+        struct Server {
+            app: Router,
+            state: Arc<AppState>,
+            _temp: TempDir,
+        }
+
+        impl Server {
+            async fn new(pool: DbPool) -> Self {
+                let temp = TempDir::new().unwrap();
+                let state = create_test_state_with_dirs(
+                    pool,
+                    temp.path().join("uploads"),
+                    temp.path().join("thumbnails"),
+                );
+                let app = create_router(state.clone());
+                Self {
+                    app,
+                    state,
+                    _temp: temp,
+                }
+            }
+
+            async fn send(&self, req: Request<Body>) -> Response {
+                self.app.clone().oneshot(req).await.unwrap()
+            }
+
+            async fn anonymous(&self, method: Method, uri: &str, peer: IpAddr) -> Response {
+                self.send(build(method, uri, Some(peer), &[], Body::empty()))
+                    .await
+            }
+
+            async fn signed(
+                &self,
+                method: Method,
+                uri: &str,
+                token: &str,
+                peer: IpAddr,
+            ) -> Response {
+                let bearer = format!("Bearer {token}");
+                self.send(build(
+                    method,
+                    uri,
+                    Some(peer),
+                    &[("authorization", bearer.as_str())],
+                    Body::empty(),
+                ))
+                .await
+            }
+
+            async fn post_json(&self, uri: &str, peer: IpAddr, payload: Value) -> Response {
+                self.send(build(
+                    Method::POST,
+                    uri,
+                    Some(peer),
+                    &[("content-type", "application/json")],
+                    json_body(payload),
+                ))
+                .await
+            }
+
+            async fn signed_post(&self, uri: &str, token: &str, payload: Value) -> Response {
+                self.signed_post_from(uri, token, REMOTE, payload).await
+            }
+
+            async fn signed_post_from(
+                &self,
+                uri: &str,
+                token: &str,
+                peer: IpAddr,
+                payload: Value,
+            ) -> Response {
+                let bearer = format!("Bearer {token}");
+                self.send(build(
+                    Method::POST,
+                    uri,
+                    Some(peer),
+                    &[
+                        ("authorization", bearer.as_str()),
+                        ("content-type", "application/json"),
+                    ],
+                    json_body(payload),
+                ))
+                .await
+            }
+
+            /// Claim the library through `/auth/setup`, returning the pair of
+            /// credentials the response hands out.
+            async fn claim_admin(&self, username: &str, peer: IpAddr) -> (String, String) {
+                let res = self
+                    .post_json(
+                        "/api/v1/auth/setup",
+                        peer,
+                        json!({ "username": username, "password": PASSWORD }),
+                    )
+                    .await;
+                assert_eq!(
+                    res.status(),
+                    StatusCode::CREATED,
+                    "setup must claim the library"
+                );
+                credentials(res).await
+            }
+
+            async fn sign_in(&self, username: &str, password: &str, peer: IpAddr) -> Response {
+                self.post_json(
+                    "/api/v1/auth/login",
+                    peer,
+                    json!({ "username": username, "password": password }),
+                )
+                .await
+            }
+
+            async fn sign_in_creds(&self, username: &str, peer: IpAddr) -> (String, String) {
+                let res = self.sign_in(username, PASSWORD, peer).await;
+                assert_eq!(
+                    res.status(),
+                    StatusCode::OK,
+                    "expected a successful sign-in"
+                );
+                credentials(res).await
+            }
+        }
+
+        fn build(
+            method: Method,
+            uri: &str,
+            peer: Option<IpAddr>,
+            headers: &[(&str, &str)],
+            body: Body,
+        ) -> Request<Body> {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(addr) = peer {
+                // Production always supplies the peer address; a test that wants
+                // the missing case passes `None`.
+                builder = builder.extension(ConnectInfo(SocketAddr::new(addr, 51_234)));
+            }
+            for (name, value) in headers {
+                builder = builder.header(*name, *value);
+            }
+            builder.body(body).unwrap()
+        }
+
+        fn json_body(payload: Value) -> Body {
+            Body::from(payload.to_string())
+        }
+
+        async fn body_json(res: Response) -> Value {
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}))
+        }
+
+        /// `(token, media_token)` from a setup or sign-in response.
+        async fn credentials(res: Response) -> (String, String) {
+            let body = body_json(res).await;
+            (
+                body["token"].as_str().unwrap_or_default().to_string(),
+                body["media_token"].as_str().unwrap_or_default().to_string(),
+            )
+        }
+
+        /// One seeded photo, enough for a listing to be non-empty.
+        async fn seed_photo(state: &Arc<AppState>) -> i64 {
+            sqlx::query(
+                r#"INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio)
+                   VALUES ('auth-1', 'auth.jpg', '/tmp/auth.jpg', 8, 8, 1.0)"#,
+            )
+            .execute(&state.db)
+            .await
+            .unwrap()
+            .last_insert_rowid()
+        }
+
+        async fn make_admin(state: &Arc<AppState>, username: &str) -> i64 {
+            auth::create_user(
+                &state.db,
+                username,
+                &format!("{username}@prism.local"),
+                PASSWORD,
+                "admin",
+            )
+            .await
+            .unwrap()
+        }
+
+        /// The media-liveness cache is process-wide and keyed by session id, so
+        /// the tests that read it move their own ids out of each other's way
+        /// instead of every fresh database starting at 1.
+        async fn shift_session_ids(state: &Arc<AppState>, past: i64) {
+            let user_id = make_admin(state, "sequence-seed").await;
+            auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+            // `sqlite_sequence` has no unique constraint on `name`, so an insert
+            // appends a second row rather than replacing the counter.
+            sqlx::query("UPDATE sqlite_sequence SET seq = ? WHERE name = 'auth_sessions'")
+                .bind(past)
+                .execute(&state.db)
+                .await
+                .unwrap();
+        }
+
+        // ── session store ──────────────────────────────────────────────────
+
+        #[tokio::test]
+        async fn test_auth_sessions_schema_and_user_cascade() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let state = &server.state;
+
+            let user_id = make_admin(state, "cascade").await;
+            let (token, record) = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+
+            // The row is written so handlers can list sessions without a second
+            // query, and the raw token must never be recoverable from the DB.
+            let stored: String =
+                sqlx::query_scalar("SELECT token_hash FROM auth_sessions WHERE id = ?")
+                    .bind(record.id)
+                    .fetch_one(&state.db)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, auth::hash_token(&token));
+            assert_ne!(stored, token);
+            assert!(
+                !stored.contains(&token),
+                "the cleartext token is not stored"
+            );
+
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_sessions")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+            assert_eq!(rows, 1);
+
+            // The FK is ON DELETE CASCADE and sqlx enables FK enforcement, so
+            // removing the account signs out every one of its devices.
+            sqlx::query("DELETE FROM users WHERE id = ?")
+                .bind(user_id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_sessions")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+            assert_eq!(rows, 0, "deleting an account must delete its sessions");
+        }
+
+        #[tokio::test]
+        async fn test_session_verify_slides_only_past_threshold() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let state = &server.state;
+            let user_id = make_admin(state, "slider").await;
+            let (token, record) = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+
+            // A moment after sign-in nothing is rewritten.
+            let SessionStatus::Active(first) = auth::verify_session(&state.db, &token).await else {
+                panic!("a fresh session must verify");
+            };
+            assert_eq!(first.last_seen_at, record.last_seen_at);
+            assert_eq!(first.expires_at, record.expires_at);
+            assert_eq!(first.username, "slider");
+            assert_eq!(
+                first.role, "admin",
+                "role is read from the users row per request"
+            );
+
+            // Idle past the threshold: the expiry moves out. Pulled an hour ahead
+            // of "now" first, so the 30-day jump this call makes is visible.
+            let short_fuse = auth::now_secs() + 3_600;
+            sqlx::query("UPDATE auth_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?")
+                .bind(auth::now_secs() - auth::SESSION_SLIDE_THRESHOLD_SECS - 60)
+                .bind(short_fuse)
+                .bind(record.id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            let SessionStatus::Active(slid) = auth::verify_session(&state.db, &token).await else {
+                panic!("an idle-but-live session must slide");
+            };
+            assert!(slid.expires_at > short_fuse, "expiry slid forward");
+            let stored_last_seen: i64 =
+                sqlx::query_scalar("SELECT last_seen_at FROM auth_sessions WHERE id = ?")
+                    .bind(record.id)
+                    .fetch_one(&state.db)
+                    .await
+                    .unwrap();
+            assert!(stored_last_seen >= first.last_seen_at);
+
+            // Cap it just ahead: a slide may not push past `absolute_max`.
+            let cap = auth::now_secs() + 120;
+            sqlx::query("UPDATE auth_sessions SET last_seen_at = ?, absolute_max = ? WHERE id = ?")
+                .bind(auth::now_secs() - auth::SESSION_SLIDE_THRESHOLD_SECS - 60)
+                .bind(cap)
+                .bind(record.id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            let SessionStatus::Active(capped) = auth::verify_session(&state.db, &token).await
+            else {
+                panic!("a session inside its cap must still verify");
+            };
+            assert_eq!(
+                capped.expires_at, cap,
+                "30 days of sliding stops at 90 days"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_session_rejections_are_distinguished() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let state = &server.state;
+            let user_id = make_admin(state, "reasons").await;
+
+            assert!(matches!(
+                auth::verify_session(&state.db, "never-issued").await,
+                SessionStatus::Refused(Rejection::Missing)
+            ));
+
+            let (revoked_token, revoked) =
+                auth::create_session(&state.db, user_id, None, None, None)
+                    .await
+                    .unwrap();
+            auth::revoke_session(&state.db, revoked.id).await.unwrap();
+            assert!(matches!(
+                auth::verify_session(&state.db, &revoked_token).await,
+                SessionStatus::Refused(Rejection::Revoked)
+            ));
+            // Idempotent: signing out twice is not an error.
+            auth::revoke_session(&state.db, revoked.id).await.unwrap();
+
+            let (expired_token, expired) =
+                auth::create_session(&state.db, user_id, None, None, None)
+                    .await
+                    .unwrap();
+            sqlx::query("UPDATE auth_sessions SET expires_at = ? WHERE id = ?")
+                .bind(auth::now_secs() - 1)
+                .bind(expired.id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            assert!(matches!(
+                auth::verify_session(&state.db, &expired_token).await,
+                SessionStatus::Refused(Rejection::Expired)
+            ));
+        }
+
+        #[tokio::test]
+        async fn test_sweep_removes_only_sessions_that_cannot_be_used() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let state = &server.state;
+            let user_id = make_admin(state, "sweeper").await;
+            let live = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+            let expired = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+            let cold = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+            let cooling = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+
+            // The sweep keeps anything younger than a day, so "day old" here means
+            // comfortably past the boundary rather than sitting on it.
+            let day_ago = auth::now_secs() - 86_400 - 3_600;
+            sqlx::query("UPDATE auth_sessions SET expires_at = ? WHERE id = ?")
+                .bind(day_ago)
+                .bind(expired.1.id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE auth_sessions SET revoked_at = ? WHERE id = ?")
+                .bind(day_ago)
+                .bind(cold.1.id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            // Revoked a minute ago: still refused, and still worth keeping so the
+            // answer is `session_revoked` rather than `session_missing`.
+            sqlx::query("UPDATE auth_sessions SET revoked_at = ? WHERE id = ?")
+                .bind(auth::now_secs() - 60)
+                .bind(cooling.1.id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+
+            let purged = auth::purge_dead_sessions(&state.db).await.unwrap();
+            assert_eq!(
+                purged, 2,
+                "only day-old expired and day-old revoked rows go"
+            );
+
+            let remaining: Vec<i64> =
+                sqlx::query_scalar("SELECT id FROM auth_sessions ORDER BY id")
+                    .fetch_all(&state.db)
+                    .await
+                    .unwrap();
+            assert_eq!(remaining, vec![live.1.id, cooling.1.id]);
+            assert!(matches!(
+                auth::verify_session(&state.db, &cooling.0).await,
+                SessionStatus::Refused(Rejection::Revoked)
+            ));
+            let SessionStatus::Active(still_live) = auth::verify_session(&state.db, &live.0).await
+            else {
+                panic!("a live session must survive the sweep");
+            };
+            assert_eq!(still_live.id, live.1.id);
+        }
+
+        // ── account bootstrap ──────────────────────────────────────────────
+
+        #[tokio::test]
+        async fn test_no_admin_is_created_behind_the_users_back() {
+            // Earlier builds minted an `admin` with a CSPRNG password nobody was
+            // ever shown, leaving the account unusable.
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            assert!(
+                !auth::has_users(&pool).await,
+                "a fresh database must be unclaimed so /auth/setup can open"
+            );
+            assert!(auth::all_users(&pool).await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn test_bootstrap_admin_variants() {
+            // Values are passed in rather than read from the process environment
+            // so a test can never leak credentials into another test's `init_db`.
+            let unclaimed = init_db("sqlite::memory:").await.unwrap();
+            auth::bootstrap_admin(&unclaimed, None, None, None).await;
+            assert!(!auth::has_users(&unclaimed).await, "no env, no account");
+
+            let headless = init_db("sqlite::memory:").await.unwrap();
+            auth::bootstrap_admin(
+                &headless,
+                None,
+                Some("headless-admin".to_string()),
+                Some(PASSWORD.to_string()),
+            )
+            .await;
+            let found = auth::find_user_by_username(&headless, "headless-admin")
+                .await
+                .unwrap();
+            assert!(
+                found.is_some(),
+                "PRISM_ADMIN_PASSWORD bootstraps the account"
+            );
+            assert_eq!(found.unwrap().3, "admin");
+
+            let owned = init_db("sqlite::memory:").await.unwrap();
+            auth::create_user(&owned, "owner", "owner@prism.local", PASSWORD, "admin")
+                .await
+                .unwrap();
+            auth::bootstrap_admin(
+                &owned,
+                None,
+                Some("second-guest".to_string()),
+                Some(PASSWORD.to_string()),
+            )
+            .await;
+            assert!(
+                auth::find_user_by_username(&owned, "second-guest")
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "an owned library is never re-bootstrapped"
+            );
+
+            // The unattended escape hatch, with and without an account present.
+            let create_via_reset = init_db("sqlite::memory:").await.unwrap();
+            auth::bootstrap_admin(
+                &create_via_reset,
+                Some("first-password".to_string()),
+                None,
+                None,
+            )
+            .await;
+            let created = auth::find_user_by_username(&create_via_reset, "admin")
+                .await
+                .unwrap();
+            assert!(
+                created.is_some(),
+                "PRISM_RESET_ADMIN_PASSWORD works on a fresh DB"
+            );
+
+            let reset = init_db("sqlite::memory:").await.unwrap();
+            let user_id =
+                auth::create_user(&reset, "locked", "locked@prism.local", PASSWORD, "admin")
+                    .await
+                    .unwrap();
+            let (token, _) = auth::create_session(&reset, user_id, None, None, None)
+                .await
+                .unwrap();
+            auth::bootstrap_admin(&reset, Some("brand-new-password".to_string()), None, None).await;
+            assert!(matches!(
+                auth::verify_session(&reset, &token).await,
+                SessionStatus::Refused(Rejection::Revoked)
+            ));
+            let rotated = auth::find_user_by_username(&reset, "locked")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(auth::verify_password("brand-new-password", &rotated.2));
+        }
+
+        #[tokio::test]
+        async fn test_password_hash_round_trip() {
+            let hash = auth::hash_password(PASSWORD).unwrap();
+            assert!(hash.starts_with("$argon2"));
+            assert!(auth::verify_password(PASSWORD, &hash));
+            assert!(!auth::verify_password("wrong horse", &hash));
+            assert!(!auth::verify_password("", &hash));
+            // A corrupt hash must reject rather than panic.
+            assert!(!auth::verify_password(PASSWORD, "not-an-argon2-hash"));
+            assert!(auth::verify_password_blocking(PASSWORD.to_string(), hash).await);
+        }
+
+        // ── media credentials ──────────────────────────────────────────────
+
+        #[test]
+        fn test_media_token_sign_verify_and_tamper_detection() {
+            let key = [7u8; 32];
+            let other = [8u8; 32];
+            let token = auth::sign_media_token(&key, 41, 77, 600);
+
+            let principal = auth::verify_media_token(&key, &token).expect("a fresh token verifies");
+            assert_eq!(principal.user_id, 41);
+            assert_eq!(principal.session_id, 77);
+            assert!(principal.expires_at > auth::now_secs());
+
+            assert!(
+                auth::verify_media_token(&other, &token).is_none(),
+                "a different master key must not verify"
+            );
+            assert!(auth::verify_media_token(&key, "").is_none());
+            assert!(auth::verify_media_token(&key, "no-dot-here").is_none());
+            assert!(auth::verify_media_token(&key, "a.b").is_none());
+
+            // One character of the payload changed: the MAC has to reject it.
+            let (payload, mac) = token.split_once('.').unwrap();
+            let mut flipped = payload.chars();
+            let first = flipped.next().unwrap();
+            let edited: String = if first == 'A' {
+                std::iter::once('B').chain(flipped).collect()
+            } else {
+                std::iter::once('A').chain(flipped).collect()
+            };
+            assert!(auth::verify_media_token(&key, &format!("{edited}.{mac}")).is_none());
+
+            // A token whose session it points at is forged by editing the payload.
+            let tampered = auth::sign_media_token(&key, 41, 78, 600);
+            let principal = auth::verify_media_token(&key, &tampered).unwrap();
+            assert_eq!(principal.session_id, 78, "the MAC covers the session id");
+
+            // Expired on purpose.
+            let stale = auth::sign_media_token(&key, 41, 77, -1);
+            assert!(auth::verify_media_token(&key, &stale).is_none());
+        }
+
+        #[tokio::test]
+        async fn test_media_session_liveness_follows_revocation() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let state = &server.state;
+            shift_session_ids(state, 900_000).await;
+
+            let user_id = make_admin(state, "liveness").await;
+            let (token, record) = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+            let master_key = *state.vault_key.read();
+            let media = auth::sign_media_token(&master_key, user_id, record.id, 600);
+            let principal = auth::verify_media_token(&master_key, &media).unwrap();
+            assert_eq!(principal.session_id, record.id);
+
+            assert!(auth::media_session_alive(&state.db, principal.session_id).await);
+            // Second read comes from the cache, which is what makes the
+            // invalidation below the interesting part.
+            assert!(auth::media_session_alive(&state.db, principal.session_id).await);
+
+            auth::revoke_session(&state.db, record.id).await.unwrap();
+            assert!(
+                !auth::media_session_alive(&state.db, principal.session_id).await,
+                "a revoked session must stop serving media immediately"
+            );
+
+            // A token whose session row is gone is dead too.
+            let (token_two, record_two) =
+                auth::create_session(&state.db, user_id, None, None, None)
+                    .await
+                    .unwrap();
+            assert!(auth::media_session_alive(&state.db, record_two.id).await);
+            sqlx::query("DELETE FROM auth_sessions WHERE id = ?")
+                .bind(record_two.id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            auth::invalidate_media_session_cache(record_two.id);
+            assert!(!auth::media_session_alive(&state.db, record_two.id).await);
+            // The bearer path sees the same death, through the JOIN with users.
+            assert!(matches!(
+                auth::verify_session(&state.db, &token).await,
+                SessionStatus::Refused(Rejection::Revoked)
+            ));
+            assert!(!token_two.is_empty());
+        }
+
+        #[test]
+        fn test_session_label_from_user_agent() {
+            assert_eq!(
+                auth::session_label_from_user_agent(Some(
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+                ))
+                .as_deref(),
+                Some("Chrome on Android")
+            );
+            assert_eq!(
+                auth::session_label_from_user_agent(Some(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+                ))
+                .as_deref(),
+                Some("Chrome on macOS")
+            );
+            assert_eq!(
+                auth::session_label_from_user_agent(Some("curl/8.5.0")).as_deref(),
+                Some("curl"),
+                "no platform in the UA means no `on Unknown device` suffix"
+            );
+            assert_eq!(
+                auth::session_label_from_user_agent(Some("prism-cli/0.1")).as_deref(),
+                Some("prism-cli"),
+                "the CLI is recognisable in the sessions list"
+            );
+            assert_eq!(auth::session_label_from_user_agent(None), None);
+            assert_eq!(auth::session_label_from_user_agent(Some("   ")), None);
+        }
+
+        // ── sign-in surface ────────────────────────────────────────────────
+
+        #[tokio::test]
+        async fn test_status_answers_without_a_credential() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/status", LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = body_json(res).await;
+            assert_eq!(body["has_users"], json!(false));
+            assert_eq!(body["needs_setup"], json!(true));
+            assert_eq!(body["is_loopback"], json!(true));
+            assert_eq!(body["trust_loopback"], json!(true));
+            assert_eq!(body["trusted"], json!(true), "loopback needs no credential");
+            assert_eq!(body["auth_required"], json!(false));
+            // The gate hands a trusted local caller a principal even on a public
+            // path, so `/auth/status` can answer "who am I" without a token.
+            assert_eq!(body["session"]["kind"], json!("loopback"));
+            assert_eq!(body["session"]["role"], json!("admin"));
+
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/status", REMOTE)
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::OK,
+                "the sign-in page must be reachable"
+            );
+            let body = body_json(res).await;
+            assert_eq!(body["is_loopback"], json!(false));
+            assert_eq!(body["auth_required"], json!(true));
+            assert_eq!(body["trusted"], json!(false));
+            assert!(
+                body["session"].is_null(),
+                "an anonymous remote caller has no session"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_setup_claims_admin_once() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+
+            let (token, media) = server.claim_admin("warden", LOOPBACK).await;
+            assert!(!token.is_empty() && !media.is_empty());
+
+            let (user_id, _, hash, role) = auth::find_user_by_username(&pool, "warden")
+                .await
+                .unwrap()
+                .expect("the claimer is recorded");
+            assert_eq!(role, "admin");
+            assert!(auth::verify_password(PASSWORD, &hash));
+            assert_eq!(
+                auth::username_of(&pool, user_id).await,
+                "warden",
+                "the gate reads the display name from the users row"
+            );
+
+            // The window closes on the first success: a later claim is told to
+            // sign in rather than queued behind the winner.
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    REMOTE,
+                    json!({ "username": "second", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::CONFLICT);
+            assert_eq!(body_json(res).await["reason"], json!("setup_taken"));
+            assert!(auth::find_user_by_username(&pool, "second")
+                .await
+                .unwrap()
+                .is_none());
+
+            // The token from the claim is a normal session.
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/session", &token, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(body_json(res).await["username"], json!("warden"));
+        }
+
+        #[tokio::test]
+        async fn test_setup_race_has_a_single_winner() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+
+            let left = server.post_json(
+                "/api/v1/auth/setup",
+                REMOTE,
+                json!({ "username": "first", "password": PASSWORD }),
+            );
+            let right = server.post_json(
+                "/api/v1/auth/setup",
+                LOOPBACK,
+                json!({ "username": "second", "password": PASSWORD }),
+            );
+            let (left, right) = tokio::join!(left, right);
+            let statuses = [left.status(), right.status()];
+            let created = statuses
+                .iter()
+                .filter(|status| **status == StatusCode::CREATED)
+                .count();
+            assert_eq!(
+                created, 1,
+                "the transaction must admit exactly one claimer: {statuses:?}"
+            );
+            let owners: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(owners, 1);
+        }
+
+        #[tokio::test]
+        async fn test_setup_and_login_reject_weak_input() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    LOOPBACK,
+                    json!({ "username": "shorty", "password": "short" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(body_json(res).await["reason"], json!("password_too_short"));
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    LOOPBACK,
+                    json!({ "username": "ada@prism.local", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(body_json(res).await["reason"], json!("username_invalid"));
+
+            // An unknown account and a wrong password answer identically.
+            let unknown = server.sign_in("nobody", "whatever-ever", REMOTE).await;
+            assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                body_json(unknown).await["reason"],
+                json!("invalid_credentials")
+            );
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    LOOPBACK,
+                    json!({ "username": "real", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::CREATED);
+            let wrong = server.sign_in("real", "not the password", REMOTE).await;
+            assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                body_json(wrong).await["reason"],
+                json!("invalid_credentials"),
+                "no oracle for which half was wrong"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_login_is_throttled_per_ip_and_username() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "throttle").await;
+
+            for _ in 0..5 {
+                let res = server.sign_in("throttle", "nope", REMOTE).await;
+                assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            }
+
+            // The right password arrives at a closed door for the cooldown.
+            let res = server.sign_in("throttle", PASSWORD, REMOTE).await;
+            assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+            let body = body_json(res).await;
+            assert_eq!(body["reason"], json!("too_many_attempts"));
+            assert!(body["retry_after_secs"].as_u64().unwrap() > 0);
+
+            // Another address is unaffected: the bucket is a pair, not an IP.
+            let res = server.sign_in("throttle", "nope", OTHER).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        async fn test_login_per_ip_ceiling_blunts_username_spraying() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "spray-target").await;
+
+            // 20 guesses, each against a name that does not exist, so no single
+            // username bucket fills up.
+            for attempt in 0..20 {
+                let res = server
+                    .sign_in(&format!("probe-{attempt}"), "nope", REMOTE)
+                    .await;
+                assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "attempt {attempt}");
+            }
+            let res = server.sign_in("spray-target", PASSWORD, REMOTE).await;
+            assert_eq!(
+                res.status(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "the per-address ceiling must trip even with fresh usernames"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_successful_login_clears_the_failure_bucket() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "recovering").await;
+
+            for _ in 0..4 {
+                server.sign_in("recovering", "nope", REMOTE).await;
+            }
+            let (token, _) = server.sign_in_creds("recovering", REMOTE).await;
+            assert!(!token.is_empty());
+
+            // The slate is wiped, so a lone typo afterwards is not attempt five.
+            let res = server.sign_in("recovering", "nope", REMOTE).await;
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "a success must reset the pair's counter"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_loopback_sign_in_is_never_throttled() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "typos").await;
+
+            for _ in 0..8 {
+                let res = server.sign_in("typos", "nope", LOOPBACK).await;
+                assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            }
+            let (token, _) = server.sign_in_creds("typos", LOOPBACK).await;
+            assert!(!token.is_empty(), "the machine owner is never locked out");
+        }
+
+        // ── session management ─────────────────────────────────────────────
+
+        #[tokio::test]
+        async fn test_logout_ends_the_session_and_is_idempotent() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "signout").await;
+            let (token, _) = server.sign_in_creds("signout", REMOTE).await;
+
+            assert_eq!(
+                server
+                    .signed(Method::GET, "/api/v1/auth/session", &token, REMOTE)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+
+            let res = server
+                .signed(Method::POST, "/api/v1/auth/logout", &token, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/session", &token, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(res.headers()["x-prism-auth-reason"], "session_revoked");
+
+            // Signing out with a token that is already dead is not an error.
+            let res = server
+                .signed(Method::POST, "/api/v1/auth/logout", &token, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        }
+
+        #[tokio::test]
+        async fn test_sessions_are_listed_and_revoked_one_by_one() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "many-devices").await;
+            let (phone, _) = server.sign_in_creds("many-devices", REMOTE).await;
+            let (laptop, _) = server.sign_in_creds("many-devices", OTHER).await;
+
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/sessions", &laptop, OTHER)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let rows = body_json(res).await;
+            let rows = rows.as_array().expect("a session list");
+            assert_eq!(rows.len(), 2);
+            let currents: Vec<&Value> = rows
+                .iter()
+                .filter(|row| row["current"].as_bool() == Some(true))
+                .collect();
+            assert_eq!(currents.len(), 1, "exactly one row is this device");
+            assert_eq!(currents[0]["client_ip"], json!(OTHER.to_string()));
+
+            let other_id = rows
+                .iter()
+                .find(|row| row["current"].as_bool() != Some(true))
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap();
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    &format!("/api/v1/auth/sessions/{other_id}"),
+                    &laptop,
+                    OTHER,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/session", &phone, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "the phone is out");
+
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    "/api/v1/auth/sessions/999999",
+                    &laptop,
+                    OTHER,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn test_revoke_everywhere_keeps_the_caller_signed_in() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "elsewhere").await;
+            let (phone, _) = server.sign_in_creds("elsewhere", REMOTE).await;
+            let (laptop, _) = server.sign_in_creds("elsewhere", OTHER).await;
+
+            let res = server
+                .signed(
+                    Method::POST,
+                    "/api/v1/auth/sessions/revoke-all",
+                    &laptop,
+                    OTHER,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(body_json(res).await["sessions_revoked"], json!(1));
+
+            assert_eq!(
+                server
+                    .signed(Method::GET, "/api/v1/auth/session", &laptop, OTHER)
+                    .await
+                    .status(),
+                StatusCode::OK,
+                "clicking 'sign out everywhere' must not sign you out here"
+            );
+            assert_eq!(
+                server
+                    .signed(Method::GET, "/api/v1/auth/session", &phone, REMOTE)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+
+        #[tokio::test]
+        async fn test_change_password_revokes_other_devices_only() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "rotator").await;
+            let (phone, _) = server.sign_in_creds("rotator", REMOTE).await;
+            let (laptop, _) = server.sign_in_creds("rotator", OTHER).await;
+
+            let res = server
+                .signed_post(
+                    "/api/v1/auth/password",
+                    &laptop,
+                    json!({ "current_password": PASSWORD, "new_password": "a better passphrase" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(body_json(res).await["sessions_revoked"], json!(1));
+
+            assert_eq!(
+                server
+                    .signed(Method::GET, "/api/v1/auth/session", &laptop, OTHER)
+                    .await
+                    .status(),
+                StatusCode::OK,
+                "the device that changed the password keeps its session"
+            );
+            assert_eq!(
+                server
+                    .signed(Method::GET, "/api/v1/auth/session", &phone, REMOTE)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+                "every other device is signed out"
+            );
+
+            let res = server.sign_in("rotator", PASSWORD, OTHER).await;
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "the old password is spent"
+            );
+
+            // A wrong current password changes nothing.
+            let res = server
+                .sign_in("rotator", "a better passphrase", OTHER)
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::OK,
+                "the new password is the password"
+            );
+            let (fresh, _) = credentials(res).await;
+            let res = server
+                .signed_post(
+                    "/api/v1/auth/password",
+                    &fresh,
+                    json!({ "current_password": "not it", "new_password": "ignored password" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                server
+                    .signed(Method::GET, "/api/v1/auth/session", &fresh, OTHER)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+
+            // Too-short new passwords are refused before anything is written.
+            let res = server
+                .signed_post(
+                    "/api/v1/auth/password",
+                    &fresh,
+                    json!({ "current_password": "a better passphrase", "new_password": "tiny" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        }
+
+        #[tokio::test]
+        async fn test_recover_admin_is_loopback_only_and_revokes_sessions() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            // The account from an older build: present, with a password nobody
+            // was ever shown.
+            let legacy_user_id = auth::create_user(
+                &server.state.db,
+                "admin",
+                "admin@prism.local",
+                "lost forever",
+                "admin",
+            )
+            .await
+            .unwrap();
+            let (stolen_token, _) =
+                auth::create_session(&server.state.db, legacy_user_id, None, None, None)
+                    .await
+                    .unwrap();
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/recover-admin",
+                    REMOTE,
+                    json!({ "new_password": "set from the console" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert_eq!(body_json(res).await["reason"], json!("loopback_only"));
+
+            // From the server host no credential is needed: the socket address
+            // is the authorisation.
+            let res = server
+                .post_json(
+                    "/api/v1/auth/recover-admin",
+                    LOOPBACK,
+                    json!({ "username": "admin", "new_password": "set from the console" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(body_json(res).await["sessions_revoked"], json!(1));
+
+            assert!(matches!(
+                auth::verify_session(&server.state.db, &stolen_token).await,
+                SessionStatus::Refused(Rejection::Revoked)
+            ));
+            let res = server
+                .sign_in("admin", "set from the console", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "the account is usable again");
+            let (token, _) = credentials(res).await;
+            assert!(!token.is_empty());
+
+            // With no accounts at all there is nothing to recover, and the
+            // caller is pointed at `/auth/setup`.
+            let unclaimed = Server::new(init_db("sqlite::memory:").await.unwrap()).await;
+            let res = unclaimed
+                .post_json(
+                    "/api/v1/auth/recover-admin",
+                    LOOPBACK,
+                    json!({ "new_password": "no accounts here" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::CONFLICT);
+            assert_eq!(body_json(res).await["reason"], json!("no_users_use_setup"));
+        }
+
+        #[tokio::test]
+        async fn test_user_administration_is_admin_only() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let admin_id = make_admin(&server.state, "chief").await;
+            auth::create_user(
+                &server.state.db,
+                "viewer",
+                "viewer@prism.local",
+                PASSWORD,
+                "user",
+            )
+            .await
+            .unwrap();
+
+            let (viewer, _) = server.sign_in_creds("viewer", REMOTE).await;
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/users", &viewer, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert_eq!(body_json(res).await["reason"], json!("admin_required"));
+
+            let res = server
+                .signed_post(
+                    "/api/v1/auth/users",
+                    &viewer,
+                    json!({ "username": "sneaky", "password": PASSWORD, "role": "admin" }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert!(auth::find_user_by_username(&pool, "sneaky")
+                .await
+                .unwrap()
+                .is_none());
+
+            let (chief, _) = server.sign_in_creds("chief", REMOTE).await;
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/users", &chief, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let names: Vec<String> = body_json(res)
+                .await
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["username"].as_str().unwrap_or_default().to_string())
+                .collect();
+            assert!(names.contains(&"chief".to_string()) && names.contains(&"viewer".to_string()));
+
+            let res = server
+                .signed_post(
+                    "/api/v1/auth/users",
+                    &chief,
+                    json!({ "username": "assistant", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let created = body_json(res).await;
+            assert_eq!(created["role"], json!("user"), "a role must be asked for");
+            let new_id = created["id"].as_i64().unwrap();
+
+            let res = server
+                .signed_post(
+                    "/api/v1/auth/users",
+                    &chief,
+                    json!({ "username": "assistant", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::CONFLICT);
+
+            // Signing in as the new account proves the password took.
+            let (assistant, _) = server.sign_in_creds("assistant", REMOTE).await;
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/users", &assistant, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "still not an admin");
+
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    &format!("/api/v1/auth/users/{admin_id}"),
+                    &chief,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "no self-deletion");
+
+            let res = server
+                .signed(Method::DELETE, "/api/v1/auth/users/999999", &chief, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    &format!("/api/v1/auth/users/{new_id}"),
+                    &chief,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+            assert!(auth::find_user_by_username(&pool, "assistant")
+                .await
+                .unwrap()
+                .is_none());
+        }
+
+        #[tokio::test]
+        async fn test_deleting_a_user_signs_their_devices_out() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let user_id = auth::create_user(
+                &server.state.db,
+                "departing",
+                "departing@prism.local",
+                PASSWORD,
+                "user",
+            )
+            .await
+            .unwrap();
+            make_admin(&server.state, "boss").await;
+            let (theirs, _) = server.sign_in_creds("departing", REMOTE).await;
+            let (boss, _) = server.sign_in_creds("boss", REMOTE).await;
+
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    &format!("/api/v1/auth/users/{user_id}"),
+                    &boss,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/session", &theirs, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(rows, 1, "only the boss's session is left");
+        }
+
+        #[tokio::test]
+        async fn test_media_token_endpoint_is_for_session_callers() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "minter").await;
+            let (token, media) = server.sign_in_creds("minter", REMOTE).await;
+
+            let res = server
+                .signed(Method::POST, "/api/v1/auth/media-token", &token, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = body_json(res).await;
+            let refreshed = body["media_token"].as_str().unwrap_or_default();
+            assert!(!refreshed.is_empty());
+            assert!(
+                body["media_expires_at"].as_i64().unwrap_or_default() > auth::now_secs(),
+                "the client is handed an absolute expiry, not a TTL to guess with"
+            );
+            let master_key = *server.state.vault_key.read();
+            let principal = auth::verify_media_token(&master_key, refreshed).unwrap();
+            let SessionStatus::Active(record) =
+                auth::verify_session(&server.state.db, &token).await
+            else {
+                panic!("the caller's session is live");
+            };
+            assert_eq!(principal.session_id, record.id, "bound to this session");
+            assert!(!media.is_empty());
+
+            // A loopback caller is already fully trusted and has no session row
+            // to bind a media credential to.
+            let res = server
+                .anonymous(Method::POST, "/api/v1/auth/media-token", LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert_eq!(body_json(res).await["reason"], json!("session_required"));
+        }
+
+        // ── the gate ───────────────────────────────────────────────────────
+
+        #[tokio::test]
+        async fn test_remote_caller_is_challenged_on_library_data() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+
+            let res = server
+                .anonymous(Method::GET, "/api/v1/photos", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert!(res.headers()[header::WWW_AUTHENTICATE]
+                .to_str()
+                .unwrap()
+                .starts_with("Bearer error=\"invalid_token\""));
+            assert_eq!(body_json(res).await["reason"], json!("session_missing"));
+
+            // A garbage bearer is refused, and says which one it was.
+            let res = server
+                .signed(Method::GET, "/api/v1/photos", "not-a-real-token", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(res.headers()["x-prism-auth-reason"], "session_missing");
+
+            // `/local` reads the filesystem directly, so it is challenged too.
+            let res = server
+                .anonymous(Method::GET, "/local?path=/etc/passwd", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+            let res = server
+                .anonymous(Method::GET, "/thumbnails/anything.jpg", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+            // Once signed in, the same caller gets the data.
+            let (token, _) = server.claim_admin("resident", REMOTE).await;
+            let ids = {
+                let res = server
+                    .signed(Method::GET, "/api/v1/photos", &token, REMOTE)
+                    .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                let photos: Vec<Photo> = serde_json::from_value(body_json(res).await).unwrap();
+                photos.iter().map(|p| p.id).collect::<Vec<_>>()
+            };
+            assert_eq!(ids.len(), 1, "the listing is complete once signed in");
+        }
+
+        #[tokio::test]
+        async fn test_a_signed_in_client_can_write() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let photo_id = seed_photo(&server.state).await;
+            let (token, _) = server.claim_admin("writer", REMOTE).await;
+
+            let res = server
+                .signed_post(
+                    &format!("/api/v1/photos/{photo_id}/favorite"),
+                    &token,
+                    json!({}),
+                )
+                .await;
+            assert!(
+                res.status().is_success(),
+                "favorite toggle: {:?}",
+                res.status()
+            );
+            assert_eq!(body_json(res).await["is_favorite"], json!(true));
+
+            let favorite: i64 = sqlx::query_scalar("SELECT is_favorite FROM photos WHERE id = ?")
+                .bind(photo_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(favorite, 1, "the write reached the database");
+        }
+
+        #[tokio::test]
+        async fn test_public_endpoints_stay_open_to_remote_callers() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+
+            // Liveness and device discovery have to answer before anyone exists.
+            for uri in [
+                "/health",
+                "/api/v1/lan/nearby",
+                "/api/v1/lan/network-info",
+                "/api-docs/openapi.json",
+                "/swagger-ui/",
+            ] {
+                let res = server.anonymous(Method::GET, uri, REMOTE).await;
+                assert_ne!(
+                    res.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{uri} must stay reachable"
+                );
+            }
+
+            // Pairing is how a phone starts, before it has anything to show.
+            let res = server
+                .anonymous(Method::POST, "/api/v1/lan/pair/request", REMOTE)
+                .await;
+            assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+
+            // The share portal is anonymous by design; revoking a share is not.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/shares/deadbeef", REMOTE)
+                .await;
+            assert_ne!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "a share link must open"
+            );
+            let res = server
+                .anonymous(Method::GET, "/api/v1/shares/deadbeef/download", REMOTE)
+                .await;
+            assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+            let res = server
+                .anonymous(Method::DELETE, "/api/v1/shares/deadbeef", REMOTE)
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "revoking needs a credential"
+            );
+
+            // Sample images feed the onboarding tour, which runs pre-sign-in.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/sample-images/x.jpg", REMOTE)
+                .await;
+            assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+
+            // `/auth/status` is exempt but `/auth/sessions` is not: the list is
+            // exact, not a prefix match.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/status", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/sessions", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            let res = server
+                .anonymous(Method::POST, "/api/v1/auth/media-token", REMOTE)
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "minting is not exempt"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_api_key_protection_never_blocks_the_sign_in_page() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+            // The setting that used to break the SPA: with a key required, every
+            // raw `fetch` got a 401 — the sign-in page included.
+            auth::set_bool_setting(&server.state.db, "api_key_enabled", true)
+                .await
+                .unwrap();
+            let master_key = *server.state.vault_key.read();
+            crate::services::secrets::set_secret(
+                &server.state.db,
+                &master_key,
+                "api_key",
+                "library-key",
+            )
+            .await
+            .unwrap();
+
+            let res = server
+                .anonymous(Method::GET, "/api/v1/photos", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+            // The credential entry points answer regardless.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/status", REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let res = server.sign_in("nobody", PASSWORD, REMOTE).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                body_json(res).await["reason"],
+                json!("invalid_credentials"),
+                "the handler answered, not the gate"
+            );
+
+            // A key is a complete credential for a headless client.
+            let key = [("x-api-key", "library-key")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(REMOTE),
+                    &key,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "X-API-Key opens the library");
+
+            let wrong = [("x-api-key", "wrong-key")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(REMOTE),
+                    &wrong,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(res.headers()["x-prism-auth-reason"], "invalid_api_key");
+        }
+
+        #[tokio::test]
+        async fn test_a_session_still_works_with_the_key_dead() {
+            // A dead session must not stop a configured key from being
+            // considered, so a phone whose token expired can still be rescued
+            // from the server terminal.
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+            make_admin(&server.state, "keepalive").await;
+            let (token, _) = server.sign_in_creds("keepalive", REMOTE).await;
+
+            let master_key = *server.state.vault_key.read();
+            crate::services::secrets::set_secret(
+                &server.state.db,
+                &master_key,
+                "api_key",
+                "rescue-key",
+            )
+            .await
+            .unwrap();
+            auth::set_bool_setting(&server.state.db, "api_key_enabled", true)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?")
+                .bind(auth::now_secs() - 1)
+                .bind(auth::hash_token(&token))
+                .execute(&server.state.db)
+                .await
+                .unwrap();
+
+            let res = server
+                .signed(Method::GET, "/api/v1/photos", &token, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(res.headers()["x-prism-auth-reason"], "session_expired");
+
+            let key = [("x-api-key", "rescue-key")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(REMOTE),
+                    &key,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "the key still answers");
+        }
+
+        #[tokio::test]
+        async fn test_loopback_trust_can_be_switched_off() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+            make_admin(&server.state, "owner").await;
+
+            assert_eq!(
+                server
+                    .anonymous(Method::GET, "/api/v1/photos", LOOPBACK)
+                    .await
+                    .status(),
+                StatusCode::OK,
+                "trusted by default"
+            );
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/settings",
+                    LOOPBACK,
+                    json!({ "trust_loopback": false }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+
+            // Off means off: the machine the server runs on signs in too.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/photos", LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+            // Sign-in is still reachable, and a token now opens the library.
+            let (token, _) = server.sign_in_creds("owner", LOOPBACK).await;
+            assert_eq!(
+                server
+                    .signed(Method::GET, "/api/v1/photos", &token, LOOPBACK)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+
+            // Turning trust back on needs both a session and the machine's own
+            // socket: with trust off, loopback is just another address.
+            let res = server
+                .signed_post_from(
+                    "/api/v1/auth/settings",
+                    &token,
+                    LOOPBACK,
+                    json!({ "trust_loopback": true }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(
+                server
+                    .anonymous(Method::GET, "/api/v1/photos", LOOPBACK)
+                    .await
+                    .status(),
+                StatusCode::OK,
+                "the desktop app is seamless again"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_loopback_trust_toggle_is_not_reachable_remotely() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            make_admin(&server.state, "remote-toggle").await;
+            let (token, _) = server.sign_in_creds("remote-toggle", REMOTE).await;
+
+            let res = server
+                .signed_post(
+                    "/api/v1/auth/settings",
+                    &token,
+                    json!({ "trust_loopback": false }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert_eq!(body_json(res).await["reason"], json!("loopback_only"));
+
+            // ...and the current configuration is visible either way.
+            let res = server
+                .signed(Method::GET, "/api/v1/auth/settings", &token, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = body_json(res).await;
+            assert_eq!(body["trust_loopback"], json!(true));
+            assert_eq!(body["caller_is_loopback"], json!(false));
+            assert_eq!(body["caller_kind"], json!("session"));
+        }
+
+        #[tokio::test]
+        async fn test_a_forwarded_header_can_only_lose_trust() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+
+            // A reverse proxy in front of Prism must not hand every LAN client
+            // machine-owner rights: a loopback peer that names another client is
+            // demoted to the address it names.
+            let xff = [("x-forwarded-for", "203.0.113.9")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(LOOPBACK),
+                    &xff,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "XFF removed trust");
+
+            // From an untrusted address the header is noise, never a credential:
+            // a client cannot launder itself into the loopback class.
+            let xff = [("x-forwarded-for", "127.0.0.1")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(REMOTE),
+                    &xff,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "XFF granted no trust"
+            );
+
+            // `Forward: for=` is the same question asked differently, and an
+            // IPv6 literal in brackets still parses.
+            let fwd = [("forward", "for=\"[2001:db8::1]\";by=127.0.0.1")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(LOOPBACK),
+                    &fwd,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+            // An unparseable claim is ignored rather than trusted: the peer
+            // address stands.
+            let junk = [("x-forwarded-for", "not-an-address")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(LOOPBACK),
+                    &junk,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "still loopback");
+
+            // The list is `client, proxy, proxy`: only the first hop is used.
+            let chain = [("x-forwarded-for", "127.0.0.1, 203.0.113.9")];
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    Some(LOOPBACK),
+                    &chain,
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "first entry wins");
+        }
+
+        #[tokio::test]
+        async fn test_media_credential_is_read_only_and_bound_to_its_session() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let photo_id = seed_photo(&server.state).await;
+            shift_session_ids(&server.state, 800_000).await;
+            make_admin(&server.state, "cameraphone").await;
+            let (token, media) = server.sign_in_creds("cameraphone", REMOTE).await;
+
+            // `<img>`-style: no headers available, so the credential rides in the
+            // query string and the response must stay out of shared caches.
+            let res = server
+                .anonymous(
+                    Method::GET,
+                    &format!("/api/v1/photos/{photo_id}?auth_token={media}"),
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::OK,
+                "the media credential should open the photo: {:?}",
+                res.headers().get("x-prism-auth-reason")
+            );
+            assert!(
+                res.headers()["cache-control"]
+                    .to_str()
+                    .unwrap_or_default()
+                    .contains("private"),
+                "a token-bearing URL must not be storable by a shared cache"
+            );
+
+            // The same token cannot be replayed against a method that changes
+            // state, even though it is right there in the URL.
+            let res = server
+                .anonymous(
+                    Method::POST,
+                    &format!("/api/v1/albums?auth_token={media}"),
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "GET/HEAD only");
+            assert_eq!(res.headers()["x-prism-auth-reason"], "session_missing");
+
+            // Nor a DELETE on a gated prefix.
+            let res = server
+                .anonymous(
+                    Method::DELETE,
+                    &format!("/api/v1/photos/{photo_id}?auth_token={media}"),
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+            // A token from a session that has since been revoked stops working.
+            let user_id = auth::find_user_by_username(&pool, "cameraphone")
+                .await
+                .unwrap()
+                .unwrap()
+                .0;
+            auth::revoke_all_for_user(&server.state.db, user_id, None)
+                .await
+                .unwrap();
+            let res = server
+                .anonymous(
+                    Method::GET,
+                    &format!("/api/v1/photos/{photo_id}?auth_token={media}"),
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "revocation propagates"
+            );
+            assert!(!token.is_empty());
+        }
+
+        #[tokio::test]
+        async fn test_a_forged_media_token_is_refused() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let photo_id = seed_photo(&server.state).await;
+
+            // Signed with some other key: the shape is right, the MAC is not.
+            let forged = auth::sign_media_token(&[3u8; 32], 1, 1, 600);
+            let res = server
+                .anonymous(
+                    Method::GET,
+                    &format!("/api/v1/photos/{photo_id}?auth_token={forged}"),
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(res.headers()["x-prism-auth-reason"], "unauthorized");
+
+            // Genuinely malformed values must not panic the gate.
+            for junk in ["", "abc", "abc.", ".abc", "%20abc%20", "a.b.c"] {
+                let res = server
+                    .anonymous(
+                        Method::GET,
+                        &format!("/api/v1/photos/{photo_id}?auth_token={junk}"),
+                        REMOTE,
+                    )
+                    .await;
+                assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{junk:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn test_missing_connect_info_is_treated_as_loopback() {
+            // `oneshot` supplies no peer address. The gate reads that as a local
+            // caller — which is what the rest of this suite relies on, and what
+            // production avoids via `into_make_service_with_connect_info`.
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+
+            let res = server
+                .send(build(
+                    Method::GET,
+                    "/api/v1/photos",
+                    None,
+                    &[],
+                    Body::empty(),
+                ))
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+
+        #[tokio::test]
+        async fn test_gate_reasons_drive_the_sign_in_screen() {
+            // The SPA keys its "show login" transition on these four strings.
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+            make_admin(&server.state, "contract").await;
+            let (token, _) = server.sign_in_creds("contract", REMOTE).await;
+            let SessionStatus::Active(record) =
+                auth::verify_session(&server.state.db, &token).await
+            else {
+                panic!("the session just created must be live");
+            };
+            let session_id = record.id;
+
+            let photos = || server.signed(Method::GET, "/api/v1/photos", &token, REMOTE);
+            assert_eq!(photos().await.status(), StatusCode::OK);
+
+            sqlx::query("UPDATE auth_sessions SET expires_at = ? WHERE id = ?")
+                .bind(auth::now_secs() - 10)
+                .bind(session_id)
+                .execute(&server.state.db)
+                .await
+                .unwrap();
+            let res = photos().await;
+            assert_eq!(res.headers()["x-prism-auth-reason"], "session_expired");
+
+            sqlx::query("UPDATE auth_sessions SET revoked_at = ?, expires_at = ? WHERE id = ?")
+                .bind(auth::now_secs())
+                .bind(auth::now_secs() + 3600)
+                .bind(session_id)
+                .execute(&server.state.db)
+                .await
+                .unwrap();
+            let res = photos().await;
+            assert_eq!(res.headers()["x-prism-auth-reason"], "session_revoked");
+
+            // A row that is gone entirely is `session_missing`, the same answer
+            // as never having signed in.
+            sqlx::query("DELETE FROM auth_sessions WHERE id = ?")
+                .bind(session_id)
+                .execute(&server.state.db)
+                .await
+                .unwrap();
+            let res = photos().await;
+            assert_eq!(res.headers()["x-prism-auth-reason"], "session_missing");
+
+            // Nothing presented at all: also `session_missing`.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/photos", REMOTE)
+                .await;
+            assert_eq!(body_json(res).await["reason"], json!("session_missing"));
+        }
+
+        #[tokio::test]
+        async fn test_every_data_route_is_covered_by_the_gate() {
+            // Deny-by-prefix means a new root is open until it is listed in
+            // `GATED_PREFIXES`, so this pins the list against routes that
+            // actually exist. Each path must answer a remote, credential-less
+            // caller with 401 — anything else (200, 404, 500) is a leak.
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+
+            const GATED: &[(&str, &str)] = &[
+                ("GET", "/api/v1/photos"),
+                ("GET", "/api/v1/photos/1"),
+                ("GET", "/api/v1/photos/1/file"),
+                ("GET", "/api/v1/photos/stats"),
+                ("POST", "/api/v1/photos/upload"),
+                ("GET", "/api/v1/albums"),
+                ("GET", "/api/v1/albums/memories/highlights"),
+                ("GET", "/api/v1/people"),
+                ("GET", "/api/v1/cull/bursts"),
+                ("GET", "/api/v1/explore/timeline"),
+                ("GET", "/api/v1/jobs"),
+                ("GET", "/api/v1/settings"),
+                ("GET", "/api/v1/settings/security"),
+                ("GET", "/api/v1/settings/security/reveal"),
+                ("GET", "/api/v1/agent/sessions"),
+                ("POST", "/api/v1/agent/chat"),
+                ("GET", "/api/v1/nle/projects"),
+                ("GET", "/api/v1/utilities/search/fused"),
+                ("GET", "/api/v1/utilities/logs"),
+                ("GET", "/api/v1/maps/cache/stats"),
+                ("GET", "/api/v1/library/health/status"),
+                ("GET", "/api/v1/vault/status"),
+                ("GET", "/api/v1/telemetry/summary"),
+                ("GET", "/api/v1/lan/manifest"),
+                ("POST", "/api/v1/lan/push-to-peer"),
+                ("GET", "/api/v1/models"),
+                ("GET", "/api/v1/packs"),
+                ("GET", "/api/v1/plugins"),
+                ("GET", "/api/v1/capabilities"),
+                ("GET", "/local?path=/etc/passwd"),
+                ("GET", "/transcode?video_id=1"),
+                ("GET", "/hls/playlist?video_id=1"),
+                ("GET", "/thumbnails/x.jpg"),
+                ("GET", "/admin/"),
+                ("POST", "/api/v1/shares"),
+            ];
+
+            for (method, uri) in GATED {
+                let res = server
+                    .anonymous(method.parse::<Method>().unwrap(), uri, REMOTE)
+                    .await;
+                assert_eq!(
+                    res.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {uri} answered a remote caller without a credential"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn test_the_gate_does_not_swallow_the_response_body() {
+            // The pass-through path must keep the handler's status and body
+            // intact, not re-encode them.
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            seed_photo(&server.state).await;
+
+            let res = server
+                .anonymous(Method::GET, "/api/v1/photos", LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let photos: Vec<Photo> = serde_json::from_value(body_json(res).await).unwrap();
+            assert_eq!(photos.len(), 1);
+            assert_eq!(photos[0].filename, "auth.jpg");
+
+            // A 404 from the handler stays a 404, not a 401 in disguise.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/photos/987654", LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        }
     }
 }
-
-
