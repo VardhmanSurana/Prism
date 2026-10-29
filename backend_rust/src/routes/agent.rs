@@ -96,7 +96,7 @@ pub async fn get_session(
     }
 
     let rows = sqlx::query_as::<_, AgentMessageRow>(
-        "SELECT id, session_id, role, content, photos_json, plan_json, tools_json, attached_image_json, created_at FROM agent_messages WHERE session_id = ? ORDER BY id ASC"
+        "SELECT id, session_id, role, content, photos_json, plan_json, tools_json, attached_image_json, graph_context_json, created_at FROM agent_messages WHERE session_id = ? ORDER BY id ASC"
     )
     .bind(&session_id)
     .fetch_all(&state.db)
@@ -111,6 +111,11 @@ pub async fn get_session(
         let attached_image: Option<Value> = r
             .attached_image_json
             .and_then(|s| serde_json::from_str(&s).ok());
+        // Media-graph context (M2 §3.6): lenient decode mirroring photos_json —
+        // NULL/absent/malformed → None rather than a failed request.
+        let graph_context: Option<Value> = r
+            .graph_context_json
+            .and_then(|s| serde_json::from_str(&s).ok());
 
         messages.push(AgentMessage {
             id: Some(r.id),
@@ -122,6 +127,7 @@ pub async fn get_session(
             tools,
             total_candidates: None,
             attached_image,
+            graph_context,
         });
     }
 
@@ -494,25 +500,76 @@ pub async fn chat(
         text
     };
 
+    let universe_size = retrieval.total_candidates();
     let photos = retrieval.photos;
 
-    let result_chunk = json!({
-        "type": "result",
-        "text": response_text,
-        "photos": photos
-    })
-    .to_string()
-        + "\n";
+    // Media-graph M2 (§3.6): focus mode derives clusters in-process
+    // (spec budget < 30 ms) and adds `clusters` + `graph_mode: true` to the
+    // result chunk — summary/clarify stay graph-free by contract.
+    let is_focus = !is_summary_request;
+    let photo_ids: Vec<i64> = photos.iter().map(|p| p.id).collect();
+    let clusters = if is_focus {
+        crate::services::cluster::derive_clusters(&state, &photo_ids).await
+    } else {
+        vec![]
+    };
+
+    let result_chunk = if is_focus {
+        json!({
+            "type": "result",
+            "text": response_text,
+            "photos": photos,
+            "clusters": clusters,
+            "graph_mode": true
+        })
+    } else {
+        json!({
+            "type": "result",
+            "text": response_text,
+            "photos": photos
+        })
+    };
+    let result_chunk = result_chunk.to_string() + "\n";
     body_chunks.push(result_chunk);
 
-    // Save Assistant Response to Session
-    let photos_json = serde_json::to_string(&photos).ok();
+    // Save Assistant Response to Session. Focus turns persist the versioned
+    // graph context (§3.6, D6): {v:1, graph_mode, active_cluster_id,
+    // clusters[top-3 hubs], universe_size}; clarify/summary rows leave the
+    // column NULL.
+    let photos_json: Option<String> = serde_json::to_string(&photos).ok();
+    let graph_context_json: Option<String> = if is_focus {
+        let mut persisted: Vec<Value> = Vec::with_capacity(clusters.len());
+        for c in &clusters {
+            let hubs = crate::services::cluster::top_hubs(&state, &c.seed_ids).await;
+            persisted.push(json!({
+                "id": c.id,
+                "label": c.label,
+                "seed_ids": c.seed_ids,
+                "hubs": hubs
+                    .iter()
+                    .take(3)
+                    .map(|h| json!({"hub": h.hub, "label": h.label, "members": h.members}))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let graph_context = json!({
+            "v": 1,
+            "graph_mode": true,
+            "active_cluster_id": null,
+            "clusters": persisted,
+            "universe_size": universe_size
+        });
+        Some(graph_context.to_string())
+    } else {
+        None
+    };
     sqlx::query(
-        "INSERT INTO agent_messages (session_id, role, content, photos_json) VALUES (?, 'assistant', ?, ?)"
+        "INSERT INTO agent_messages (session_id, role, content, photos_json, graph_context_json) VALUES (?, 'assistant', ?, ?, ?)"
     )
     .bind(&session_id)
     .bind(&response_text)
     .bind(photos_json)
+    .bind(graph_context_json)
     .execute(&state.db)
     .await
     .ok();

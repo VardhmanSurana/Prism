@@ -321,6 +321,12 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
     sqlx::query("ALTER TABLE photos ADD COLUMN ocr_bboxes TEXT").execute(pool).await.ok();
     sqlx::query("ALTER TABLE photos ADD COLUMN ocr_attempted_at TEXT").execute(pool).await.ok();
     sqlx::query("ALTER TABLE photos ADD COLUMN embedding_blob BLOB").execute(pool).await.ok();
+    // Media graph (M2, docs/spec/media-graph.md §3.6 / D6): versioned graph
+    // context per assistant message. Focus-mode inserts store the payload,
+    // clarify/ask-image inserts leave it NULL; the read path decodes leniently.
+    // Additive like embedding_blob above — the swallow-on-error `.ok()` is the
+    // established idempotence pattern (re-running fails silently).
+    sqlx::query("ALTER TABLE agent_messages ADD COLUMN graph_context_json TEXT").execute(pool).await.ok();
     // Reliability & culling schema (Library Health, Culling Workspace, search scoring)
     sqlx::query("ALTER TABLE photos ADD COLUMN cull_status TEXT DEFAULT 'unflagged'").execute(pool).await.ok();
     sqlx::query("ALTER TABLE photos ADD COLUMN rating INTEGER DEFAULT 0").execute(pool).await.ok();

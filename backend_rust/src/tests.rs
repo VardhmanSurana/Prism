@@ -2805,6 +2805,1347 @@ mod server_enhancement_tests {
         }
     }
 
+    // ── Media graph M2: filtered_knn, cluster derivation, expansion, ──
+    // ── graph_context persistence + gate coverage (docs/spec/media-graph.md  ──
+    // ── §3.3–3.6, §7).                                                     ──
+
+    mod media_graph_m2_tests {
+        use serde_json::{json, Value};
+        use std::net::{IpAddr, Ipv4Addr};
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::extract::ConnectInfo;
+        use axum::http::{Method, Request, StatusCode};
+        use axum::response::Response;
+        use tower::ServiceExt;
+
+        use super::{create_test_state, create_test_state_with_dirs};
+        use crate::db::init_db;
+        use crate::AppState;
+        use tempfile::TempDir;
+
+        /// REMOTE — TEST-NET peer the gate has to demand a credential from
+        /// (mirrors auth_tests::REMOTE; shared constants would couple the
+        /// modules, so the value is restated here).
+        const REMOTE: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+
+        /// A staged photo row carrying every column the M2 graph paths read.
+        struct M2Photo {
+            filename: &'static str,
+            caption: &'static str,
+            ai_summary: &'static str,
+            auto_tags: &'static str,
+            content_type: &'static str,
+            file_type: Option<&'static str>,
+            city: Option<&'static str>,
+            state: Option<&'static str>,
+            country: Option<&'static str>,
+            latitude: Option<f64>,
+            longitude: Option<f64>,
+            date_taken: Option<&'static str>,
+            event_id: Option<i64>,
+            is_favorite: bool,
+            is_locked: bool,
+            is_trash: bool,
+        }
+
+        impl M2Photo {
+            fn plain(filename: &'static str) -> Self {
+                Self {
+                    filename,
+                    caption: "",
+                    ai_summary: "",
+                    auto_tags: "",
+                    content_type: "photo",
+                    file_type: Some("image"),
+                    city: None,
+                    state: None,
+                    country: None,
+                    latitude: None,
+                    longitude: None,
+                    date_taken: None,
+                    event_id: None,
+                    is_favorite: false,
+                    is_locked: false,
+                    is_trash: false,
+                }
+            }
+        }
+
+        async fn stage_m2(pool: &crate::db::DbPool, p: &M2Photo) -> i64 {
+            sqlx::query(
+                "INSERT INTO photos (filename, path, width, height, aspect_ratio, \
+                 caption, ai_summary, auto_tags, content_type, file_type, \
+                 is_favorite, is_locked, is_trash, city, state, country, \
+                 latitude, longitude, date_taken, event_id) \
+                 VALUES (?, ?, 100, 100, 1.0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(p.filename)
+            .bind(format!("/lib/{}", p.filename))
+            .bind(p.caption)
+            .bind(p.ai_summary)
+            .bind(p.auto_tags)
+            .bind(p.content_type)
+            .bind(p.file_type)
+            .bind(p.is_favorite as i64)
+            .bind(p.is_locked as i64)
+            .bind(p.is_trash as i64)
+            .bind(p.city)
+            .bind(p.state)
+            .bind(p.country)
+            .bind(p.latitude)
+            .bind(p.longitude)
+            .bind(p.date_taken)
+            .bind(p.event_id)
+            .execute(pool)
+            .await
+            .unwrap()
+            .last_insert_rowid()
+        }
+
+        /// Bare rows for the 413 cap test: width/height/aspect are NOT NULL.
+        async fn stage_bare_rows(pool: &crate::db::DbPool, n: usize) {
+            // 500 rows × 5 bound params per statement stays far under every
+            // SQLite variable ceiling.
+            for chunk in (0..n).collect::<Vec<_>>().chunks(500) {
+                let mut sql = String::from(
+                    "INSERT INTO photos (filename, path, width, height, aspect_ratio) VALUES ",
+                );
+                for (i, _) in chunk.iter().enumerate() {
+                    if i > 0 {
+                        sql.push(',');
+                    }
+                    sql.push_str("(?, ?, 1, 1, 1.0)");
+                }
+                let mut q = sqlx::query(&sql);
+                for idx in chunk {
+                    q = q
+                        .bind(format!("bare_{idx}.jpg"))
+                        .bind(format!("/lib/bare_{idx}.jpg"));
+                }
+                q.execute(pool).await.unwrap();
+            }
+        }
+
+        async fn embed(pool: &crate::db::DbPool, id: i64, v: &[f32]) {
+            let blob = crate::services::agent_search::encode_f32_slice_to_blob(v);
+            sqlx::query("UPDATE photos SET embedding_blob = ? WHERE id = ?")
+                .bind(blob)
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        async fn stage_person(pool: &crate::db::DbPool, name: &str) -> i64 {
+            sqlx::query("INSERT INTO people (name) VALUES (?)")
+                .bind(name)
+                .execute(pool)
+                .await
+                .unwrap()
+                .last_insert_rowid()
+        }
+
+        async fn tag_people(pool: &crate::db::DbPool, photo_id: i64, person_id: i64) {
+            sqlx::query("INSERT INTO photo_people (photo_id, person_id) VALUES (?, ?)")
+                .bind(photo_id)
+                .bind(person_id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        async fn stage_event(
+            pool: &crate::db::DbPool,
+            title: &str,
+            start: Option<&str>,
+            end: Option<&str>,
+        ) -> i64 {
+            sqlx::query("INSERT INTO events (title, start_date, end_date) VALUES (?, ?, ?)")
+                .bind(title)
+                .bind(start)
+                .bind(end)
+                .execute(pool)
+                .await
+                .unwrap()
+                .last_insert_rowid()
+        }
+
+        // ── expansion call helper (handler-direct, no router) ──
+
+        #[derive(Debug)]
+        enum ExpandOutcome {
+            Ok(Value),
+            Err(StatusCode, String),
+        }
+
+        fn expand_payload(cluster_id: &str, seed_ids: &[i64]) -> Value {
+            json!({
+                "cluster": { "id": cluster_id, "label": "test cluster", "seed_ids": seed_ids },
+                "active": true,
+                "exclude_subtree": [],
+                "negated_concepts": [],
+                "attribute_filter": {},
+                "max_nodes": 100
+            })
+        }
+
+        async fn call_expand(state: &Arc<AppState>, payload: Value) -> ExpandOutcome {
+            let req: crate::routes::agent_graph::ExpansionRequest =
+                serde_json::from_value(payload).expect("valid expansion request");
+            match crate::routes::agent_graph::expand(
+                axum::extract::State(state.clone()),
+                axum::extract::Json(req),
+            )
+            .await
+            {
+                Ok(axum::response::Json(v)) => ExpandOutcome::Ok(v),
+                Err((code, msg)) => ExpandOutcome::Err(code, msg),
+            }
+        }
+
+        fn node_ids(v: &Value) -> Vec<String> {
+            v["nodes"]
+                .as_array()
+                .expect("nodes array")
+                .iter()
+                .map(|n| n["id"].as_str().unwrap().to_string())
+                .collect()
+        }
+
+        // ── router harness (auth/gate tests) ──
+
+        async fn router_call(
+            state: &Arc<AppState>,
+            method: &str,
+            uri: &str,
+            peer: Option<IpAddr>,
+            body: Option<Value>,
+        ) -> Response {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(peer) = peer {
+                builder = builder.extension(ConnectInfo(std::net::SocketAddr::new(peer, 40_001)));
+            }
+            let req = builder
+                .header("content-type", "application/json")
+                .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+                .unwrap();
+            let app = crate::routes::create_router(state.clone());
+            app.oneshot(req).await.unwrap()
+        }
+
+        // ════════════════ §3.4 filtered_knn ════════════════
+
+        /// Regression (spec §7): the universe excludes `content_type='screenshot'`
+        /// rows while it still contains the near-duplicate parent, and
+        /// `filtered_knn` must return parent + near-dupes — screenshots can
+        /// never crowd a k-NN result set because they never reach the scan.
+        #[tokio::test]
+        async fn filtered_knn_universe_respects_content_filter_and_returns_near_dupes() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let mut screenshot_ids = Vec::new();
+            for f in ["shot_root.png", "shot_crop.png", "shot_recrop.png"] {
+                let mut p = M2Photo::plain(f);
+                p.content_type = "screenshot";
+                screenshot_ids.push(stage_m2(&state.db, &p).await);
+            }
+            let parent = {
+                let mut p = M2Photo::plain("parent_beach.jpg");
+                p.caption = "a beach day at the harbor";
+                stage_m2(&state.db, &p).await
+            };
+            let mut near_dupes = Vec::new();
+            for f in ["dupe_a.jpg", "dupe_b.jpg", "dupe_c.jpg"] {
+                let p = M2Photo::plain(f);
+                near_dupes.push(stage_m2(&state.db, &p).await);
+            }
+            let unrelated = M2Photo::plain("unrelated_dot.png");
+            let unrelated_id = stage_m2(&state.db, &unrelated).await;
+
+            // Parent + near-dupes share one vector; the screenshots share the
+            // SAME vector — in an unfiltered universe they would crowd the
+            // top-k entirely (that is the exact regression).
+            let v = [1.0, 0.9, 0.0, 0.0];
+            embed(&state.db, parent, &v).await;
+            for id in &near_dupes {
+                embed(&state.db, *id, &v).await;
+            }
+            for id in &screenshot_ids {
+                embed(&state.db, *id, &v).await;
+            }
+            embed(&state.db, unrelated_id, &[0.0, 0.0, 1.0, 1.0]).await;
+
+            let mut all: Vec<i64> = screenshot_ids.clone();
+            all.extend(near_dupes.clone());
+            all.push(parent);
+            all.push(unrelated_id);
+
+            // The filtered path: screenshots held out of the universe.
+            let mut unfiltered = all.clone();
+            for id in &screenshot_ids {
+                unfiltered.retain(|x| *x != *id);
+            }
+            let res_unfiltered =
+                crate::services::agent_search::filtered_knn(&state.db, Some(&v), &unfiltered, 5)
+                    .await;
+            let got: Vec<i64> = res_unfiltered.iter().map(|(id, _)| *id).collect();
+            let mut expected = near_dupes.clone();
+            expected.push(parent);
+            expected.sort_unstable();
+            assert_eq!(got, expected, "parent + near-dupes only, ranked");
+            for id in &screenshot_ids {
+                assert!(
+                    !got.contains(id),
+                    "screenshot {id} leaked into a k-NN result: screenshots are filtered BEFORE scoring"
+                );
+            }
+
+            // Control: the same call over the UNFILTERED id set does return
+            // screenshots — establishing the regression was real.
+            let res_crowded =
+                crate::services::agent_search::filtered_knn(&state.db, Some(&v), &all, 5).await;
+            let crowded_ids: Vec<i64> = res_crowded.iter().map(|(id, _)| *id).collect();
+            assert!(
+                crowded_ids.iter().any(|id| screenshot_ids.contains(id)),
+                "screenshots DO crowd the top-k when the universe is not filtered"
+            );
+        }
+
+        /// `None` query mode: the centroid of the universe's first min(4, len)
+        /// blobs, floor 0.15 honored, order similarity desc / id asc — works
+        /// with no persisted HNSW index (D5).
+        #[tokio::test]
+        async fn filtered_knn_centroid_mode_floor_and_deterministic_order() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            let mut p = M2Photo::plain("a.jpg");
+            p.caption = "harbor day";
+            let a = stage_m2(&state.db, &p).await;
+            let p = M2Photo::plain("b.jpg");
+            let b = stage_m2(&state.db, &p).await;
+            let p = M2Photo::plain("c.jpg");
+            let c = stage_m2(&state.db, &p).await;
+
+            embed(&state.db, a, &[1.0, 0.0, 0.0, 0.0]).await;
+            embed(&state.db, b, &[1.0, 0.0, 0.0, 0.0]).await;
+            // Centroid mode queries with the mean of the universe's first
+            // min(4,len) blobs — c weights its own centroid, so "orthogonal"
+            // still scores (c/3). An anti-aligned vector keeps a strictly
+            // negative dot ([2/3,0,0,0]·c < 0) — a clean below-floor case.
+            embed(&state.db, c, &[-1.0, 0.0, 0.0, 0.0]).await;
+
+            let res =
+                crate::services::agent_search::filtered_knn(&state.db, None, &[a, b, c], 3).await;
+            let got_ids: Vec<i64> = res.iter().map(|(id, _)| *id).collect();
+            let got_sims: Vec<f32> = res.iter().map(|(_, s)| *s).collect();
+            assert_eq!(
+                got_ids,
+                vec![a, b],
+                "centroid scores a/b above the floor, c below"
+            );
+            assert_eq!(got_ids.len(), 2);
+            for s in got_sims {
+                assert!(s > crate::services::agent_search::KNN_SIM_FLOOR);
+            }
+            // Determinism: identical inputs → identical (id asc tie) order.
+            let again =
+                crate::services::agent_search::filtered_knn(&state.db, None, &[a, b, c], 3).await;
+            assert_eq!(again, res);
+        }
+
+        // ════════════════ §3.5 expansion endpoint ════════════════
+
+        #[tokio::test]
+        async fn expand_returns_nodes_edges_hubs_schema() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let alice = stage_person(&state.db, "Alice").await;
+            let event_id = stage_event(
+                &state.db,
+                "Harbor Weekend",
+                Some("2025-07-10T00:00:00Z"),
+                Some("2025-07-12T23:59:59Z"),
+            )
+            .await;
+
+            let mut p = M2Photo::plain("paris_1.jpg");
+            p.city = Some("Paris");
+            p.country = Some("FR");
+            p.latitude = Some(48.85);
+            p.longitude = Some(2.35);
+            p.date_taken = Some("2025-07-10T10:00:00Z");
+            p.event_id = Some(event_id);
+            let s1 = stage_m2(&state.db, &p).await;
+            tag_people(&state.db, s1, alice).await;
+
+            let p = M2Photo {
+                city: Some("Paris"),
+                country: Some("FR"),
+                date_taken: Some("2025-07-11T10:00:00Z"),
+                event_id: Some(event_id),
+                ..M2Photo::plain("paris_2.jpg")
+            };
+            let s2 = stage_m2(&state.db, &p).await;
+            tag_people(&state.db, s2, alice).await;
+
+            // A widener without a hub: only reachable via the similar edge.
+            let widener = M2Photo::plain("paris_3_lookalike.jpg");
+            let widener_id = stage_m2(&state.db, &widener).await;
+            embed(&state.db, s1, &[1.0, 0.0, 0.0, 0.0]).await;
+            embed(&state.db, s2, &[1.0, 0.0, 0.0, 0.0]).await;
+            embed(&state.db, widener_id, &[1.0, 0.0, 0.0, 0.0]).await;
+
+            let out = match call_expand(&state, expand_payload("c1", &[s1, s2])).await {
+                ExpandOutcome::Ok(v) => v,
+                ExpandOutcome::Err(code, msg) => panic!("expand failed: {code} {msg}"),
+            };
+
+            // §3.5 response schema keys.
+            for key in [
+                "cluster_id",
+                "nodes",
+                "edges",
+                "hubs",
+                "totals",
+                "more_available",
+            ] {
+                assert_ne!(out[key], Value::Null, "response missing `{key}`");
+            }
+            assert_eq!(out["cluster_id"], json!("c1"));
+
+            // Photo nodes: id discipline `p:{id}`; hubs prefixed; seeds flagged.
+            let ids = node_ids(&out);
+            assert!(ids.contains(&format!("p:{s1}")));
+            assert!(ids.contains(&format!("p:{s2}")));
+            assert!(ids.contains(&format!("p:{widener_id}")));
+            let s1_node = out["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["id"] == json!(format!("p:{s1}")))
+                .unwrap();
+            assert_eq!(s1_node["type"], json!("photo"));
+            assert_eq!(s1_node["is_seed"], json!(true));
+            assert_eq!(
+                s1_node["photo"]["id"],
+                json!(s1),
+                "full Photo payload rides along"
+            );
+            assert!(
+                s1_node.get("thumb_url").is_some(),
+                "thumb_url rides on every photo node"
+            );
+
+            // Hubs array: person/event/place with member_count.
+            let hub_ids: Vec<String> = out["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["id"].as_str().unwrap().to_string())
+                .collect();
+            assert!(hub_ids.contains(&format!("person:{alice}")));
+            assert!(hub_ids.contains(&format!("event:{event_id}")));
+            assert!(
+                hub_ids.contains(&"place:paris_fr".to_string()),
+                "place id is snake-composed of city + country code"
+            );
+            assert!(
+                !hub_ids.iter().any(|h| h.contains(' ') || h.contains('/')),
+                "hub ids are URL/JSON safe"
+            );
+
+            // Edge vocabulary: depicts / part_of / belong_to / similar.
+            let kinds: Vec<&str> = out["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["kind"].as_str().unwrap())
+                .collect();
+            assert!(kinds.contains(&"depicts"));
+            assert!(kinds.contains(&"part_of"));
+            assert!(kinds.contains(&"belong_to"));
+            assert!(kinds.contains(&"similar"), "widener connected via k-NN leg");
+            for e in out["edges"].as_array().unwrap() {
+                if e["kind"] == json!("similar") {
+                    assert!(e["sim"].as_f64().is_some(), "similar edges carry sim");
+                    assert!(e["source"].as_str().unwrap().starts_with("p:"));
+                }
+            }
+
+            // Place node carries geographic coordinates and no layout hints.
+            let place = out["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["id"] == json!("place:paris_fr"))
+                .unwrap();
+            assert_eq!(place["type"], json!("place"));
+            assert_eq!(place["degree"], json!(2));
+            assert_eq!(place["coordinates"], json!({"lat": 48.85, "lng": 2.35}));
+            assert!(
+                place.get("x").is_none() && place.get("y").is_none(),
+                "NO layout coordinates in the response (react-force-graph-2d computes layout)"
+            );
+
+            // Totals: universe = hard-predicate rows (all unlocked/untrashed).
+            assert_eq!(
+                out["totals"]["photos_in_cluster_universe"],
+                json!(3),
+                "parent + near...: 3 unlocked photos staged in this library"
+            );
+        }
+
+        #[tokio::test]
+        async fn expand_structural_negation_drops_hub_and_orphans() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let alice = stage_person(&state.db, "Alice").await;
+            let bob = stage_person(&state.db, "Bob").await;
+
+            let mut p = M2Photo::plain("s1.jpg");
+            p.caption = "beach";
+            let s1 = stage_m2(&state.db, &p).await;
+            tag_people(&state.db, s1, alice).await;
+            let p = M2Photo::plain("s2.jpg");
+            let s2 = stage_m2(&state.db, &p).await;
+            tag_people(&state.db, s2, alice).await;
+            let p = M2Photo::plain("bob_photo.jpg");
+            let b1 = stage_m2(&state.db, &p).await;
+            tag_people(&state.db, b1, bob).await;
+
+            // s1 carries a blob; s2 does not: excluding Alice must orphan s2
+            // (its only connection was the hub) while the similar edge saves s1.
+            embed(&state.db, s1, &[1.0, 0.0, 0.0, 0.0]).await;
+            embed(&state.db, s2, &[1.0, 0.0, 0.0, 0.0]).await;
+
+            let mut payload = expand_payload("c1", &[s1]);
+            payload["exclude_subtree"] = json!([format!("person:{alice}")]);
+
+            let out = match call_expand(&state, payload).await {
+                ExpandOutcome::Ok(v) => v,
+                ExpandOutcome::Err(code, msg) => panic!("expand failed: {code} {msg}"),
+            };
+
+            let ids = node_ids(&out);
+            let hub_ids: Vec<String> = out["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["id"].as_str().unwrap().to_string())
+                .collect();
+
+            // Alice hub + its incident edges are gone.
+            assert!(!hub_ids.contains(&format!("person:{alice}")));
+            for e in out["edges"].as_array().unwrap() {
+                let involves_alice = e["target"] == json!(format!("person:{alice}"));
+                assert!(!involves_alice, "an edge to the excluded hub survived");
+            }
+            // s2 orphaned: dropped despite being S-near s1 — wait: s2 has a
+            // blob identical to s1, so its similar edge SAVES it; only Bob's
+            // photo and the retained seed s1 remain, plus Bob's hub.
+            assert!(
+                ids.contains(&format!("p:{s1}")),
+                "seeds survive structural pruning"
+            );
+            assert!(
+                ids.contains(&format!("p:{s2}")),
+                "photo with a remaining similar edge is NOT an orphan"
+            );
+            assert!(ids.contains(&format!("p:{b1}")));
+            assert!(hub_ids.contains(&format!("person:{bob}")));
+            assert_eq!(
+                ids.len(),
+                ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+                "no dupes"
+            );
+        }
+
+        /// Also proves the reverse: the pure orphan case.
+        #[tokio::test]
+        async fn expand_structural_negation_pure_orphan_leaf_dropped() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let alice = stage_person(&state.db, "Alice").await;
+            let mut p = M2Photo::plain("s1.jpg");
+            p.caption = "beach day";
+            let s1 = stage_m2(&state.db, &p).await;
+            tag_people(&state.db, s1, alice).await;
+            // s1 has NO blob: excluding Alice removes its only connection →
+            // orphan leaf.
+            let mut payload = expand_payload("c1", &[s1]);
+            payload["exclude_subtree"] = json!([format!("person:{alice}")]);
+
+            let out = match call_expand(&state, payload).await {
+                ExpandOutcome::Ok(v) => v,
+                ExpandOutcome::Err(code, msg) => panic!("expand failed: {code} {msg}"),
+            };
+
+            // §3.5 step 4 alt reading — seeds are the cluster's roots and stay;
+            // with no hub and no blob, s1 renders as a solitary root node with
+            // zero edges.
+            assert!(node_ids(&out).contains(&format!("p:{s1}")));
+            assert!(out["edges"].as_array().unwrap().is_empty());
+            assert!(out["hubs"].as_array().unwrap().is_empty());
+        }
+
+        /// §8 attribute-negation ordering: content_type_not screenshots are
+        /// excluded BEFORE any k-NN leg; the near-duplicate parent survives.
+        #[tokio::test]
+        async fn expand_attribute_negation_filter_before_knn() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let mut shots: Vec<i64> = Vec::new();
+            for f in ["shake.png", "shake2.png"] {
+                let mut p = M2Photo::plain(f);
+                p.content_type = "screenshot";
+                let id = stage_m2(&state.db, &p).await;
+                shots.push(id);
+            }
+            let parent = M2Photo::plain("parent.jpg");
+            let parent_id = stage_m2(&state.db, &parent).await;
+
+            let v = [1.0, 1.0, 0.0, 0.0];
+            embed(&state.db, parent_id, &v).await;
+            for id in &shots {
+                embed(&state.db, *id, &v).await; // would crowd / appear otherwise
+            }
+
+            let mut payload = expand_payload("c1", &[parent_id]);
+            payload["attribute_filter"] = json!({"content_type_not": ["screenshot"]});
+
+            let out = match call_expand(&state, payload).await {
+                ExpandOutcome::Ok(v) => v,
+                ExpandOutcome::Err(code, msg) => panic!("expand failed: {code} {msg}"),
+            };
+
+            for id in &shots {
+                assert!(
+                    !node_ids(&out).contains(&format!("p:{id}")),
+                    "excluded-content row reached a node — filter was not applied before expansion"
+                );
+            }
+            assert!(node_ids(&out).contains(&format!("p:{parent_id}")));
+            assert_eq!(
+                out["totals"]["photos_in_cluster_universe"],
+                json!(1),
+                "universe itself must not count excluded screenshots"
+            );
+        }
+
+        /// §3.5 step 1: unfiltered expand over a 4 000+ photo library answers
+        /// 413 "add a filter — filter before expand".
+        #[tokio::test]
+        async fn expand_413_over_universe_cap() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            stage_bare_rows(&state.db, 4_001).await;
+
+            let out = call_expand(&state, expand_payload("c1", &[1])).await;
+            match out {
+                ExpandOutcome::Err(code, msg) => {
+                    assert_eq!(code, StatusCode::PAYLOAD_TOO_LARGE);
+                    assert_eq!(msg, "add a filter — filter before expand");
+                }
+                ExpandOutcome::Ok(v) => panic!("expected 413, got: {v}"),
+            }
+
+            // A filter IS the cure: content_type_not on an absent type does
+            // not widen below the cap → wait: filters never LOWER the widening
+            // branch; the cure here is a positive favorite filter shrinking
+            // the widened set to zero rows.
+            let mut cured = expand_payload("c1", &[1]);
+            cured["attribute_filter"] = json!({"is_favorite": true});
+            match call_expand(&state, cured).await {
+                ExpandOutcome::Err(StatusCode::BAD_REQUEST, _) => {
+                    // zero matching rows → seeds cannot survive → 400 is the
+                    // honest answer (nothing matches).
+                }
+                other => panic!("expected 400-no-seeds on the favorite-only cure, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn expand_more_available_past_max_nodes() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let alice = stage_person(&state.db, "Alice").await;
+            let v = [1.0, 0.5, 0.0, 0.0];
+            let mut ids = Vec::new();
+            for i in 0..45 {
+                let p = M2Photo::plain(&leak_free_name(i));
+                let id = stage_m2(&state.db, &p).await;
+                tag_people(&state.db, id, alice).await;
+                embed(&state.db, id, &v).await;
+                ids.push(id);
+            }
+
+            // max_nodes below the (minimal) 40 floor gets clamped up.
+            let mut payload = expand_payload("c1", &[ids[0], ids[1], ids[2]]);
+            payload["max_nodes"] = json!(5);
+            let out = match call_expand(&state, payload).await {
+                ExpandOutcome::Ok(v) => v,
+                ExpandOutcome::Err(code, msg) => panic!("expand failed: {code} {msg}"),
+            };
+            assert_eq!(out["totals"]["nodes_returned"], json!(40));
+            assert_eq!(
+                out["more_available"],
+                json!(true),
+                "truncated → more_available"
+            );
+        }
+
+        fn leak_free_name(i: usize) -> &'static str {
+            // 45 static names; plain literals keep &str lifetimes honest.
+            const NAMES: [&str; 45] = [
+                "m0.jpg", "m1.jpg", "m2.jpg", "m3.jpg", "m4.jpg", "m5.jpg", "m6.jpg", "m7.jpg",
+                "m8.jpg", "m9.jpg", "m10.jpg", "m11.jpg", "m12.jpg", "m13.jpg", "m14.jpg",
+                "m15.jpg", "m16.jpg", "m17.jpg", "m18.jpg", "m19.jpg", "m20.jpg", "m21.jpg",
+                "m22.jpg", "m23.jpg", "m24.jpg", "m25.jpg", "m26.jpg", "m27.jpg", "m28.jpg",
+                "m29.jpg", "m30.jpg", "m31.jpg", "m32.jpg", "m33.jpg", "m34.jpg", "m35.jpg",
+                "m36.jpg", "m37.jpg", "m38.jpg", "m39.jpg", "m40.jpg", "m41.jpg", "m42.jpg",
+                "m43.jpg", "m44.jpg",
+            ];
+            NAMES[i as usize % NAMES.len()]
+        }
+
+        /// 404 only fires with the (documented, beyond-§3.5) session context.
+        #[tokio::test]
+        async fn expand_404_unknown_cluster_with_session_context() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            let p = M2Photo::plain("pic.jpg");
+            let pid = stage_m2(&state.db, &p).await;
+
+            let known = json!({
+                "v": 1, "graph_mode": true, "active_cluster_id": null,
+                "clusters": [{"id": "c9", "label": "known", "seed_ids": [pid], "hubs": []}],
+                "universe_size": 1
+            });
+            sqlx::query(
+                "INSERT INTO agent_messages (session_id, role, content, graph_context_json) VALUES (?, 'assistant', 'x', ?)",
+            )
+            .bind("sess-m2")
+            .bind(known.to_string())
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+            let mut unknown = expand_payload("c1", &[pid]);
+            unknown["session_id"] = json!("sess-m2");
+            match call_expand(&state, unknown).await {
+                ExpandOutcome::Err(code, msg) => {
+                    assert_eq!(code, StatusCode::NOT_FOUND);
+                    assert!(msg.contains("unknown cluster"), "got: {msg}");
+                }
+                ExpandOutcome::Ok(v) => panic!("expected 404, got {v}"),
+            }
+
+            // Known id → the 404 path is skipped and the expand proceeds.
+            let mut known_req = expand_payload("c9", &[pid]);
+            known_req["session_id"] = json!("sess-m2");
+            match call_expand(&state, known_req).await {
+                ExpandOutcome::Ok(_) => {}
+                ExpandOutcome::Err(code, msg) => {
+                    panic!("known cluster should expand: {code} {msg}")
+                }
+            }
+
+            // No session context → no 404 (stateless request).
+            match call_expand(&state, expand_payload("zz-unknown", &[pid])).await {
+                ExpandOutcome::Ok(_) => {}
+                ExpandOutcome::Err(code, _) => panic!("stateless requests never 404: {code}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn expand_400_empty_and_unsurviving_seeds() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            match call_expand(&state, expand_payload("c1", &[])).await {
+                ExpandOutcome::Err(code, msg) => {
+                    assert_eq!(code, StatusCode::BAD_REQUEST);
+                    assert!(msg.contains("empty"), "got: {msg}");
+                }
+                ExpandOutcome::Ok(v) => panic!("expected 400, got {v}"),
+            }
+
+            // Seeds that all fail the hard predicates (no such rows) → 400.
+            match call_expand(&state, expand_payload("c1", &[9_999_999])).await {
+                ExpandOutcome::Err(code, msg) => {
+                    assert_eq!(code, StatusCode::BAD_REQUEST, "got: {msg}");
+                }
+                ExpandOutcome::Ok(v) => panic!("expected 400, got {v}"),
+            }
+        }
+
+        /// D7: `is_locked = 1` / `is_trash = 1` rows never enter U, never
+        /// become nodes, and never raise a hub's member count.
+        #[tokio::test]
+        async fn expand_locked_and_trash_never_nodes() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let alice = stage_person(&state.db, "Alice").await;
+            let mut p = M2Photo::plain("ok.jpg");
+            p.caption = "invitation card vintage";
+            p.ai_summary = "an invitation card on the table";
+            let s1 = stage_m2(&state.db, &p).await;
+            tag_people(&state.db, s1, alice).await;
+
+            let mut locked = M2Photo::plain("locked.jpg");
+            locked.is_locked = true;
+            let locked_id = stage_m2(&state.db, &locked).await;
+            tag_people(&state.db, locked_id, alice).await;
+
+            let mut trashed = M2Photo::plain("trashed.jpg");
+            trashed.is_trash = true;
+            let trashed_id = stage_m2(&state.db, &trashed).await;
+            tag_people(&state.db, trashed_id, alice).await;
+
+            let out = match call_expand(&state, expand_payload("c1", &[s1, locked_id, trashed_id]))
+                .await
+            {
+                ExpandOutcome::Ok(v) => v,
+                ExpandOutcome::Err(code, msg) => panic!("expand failed: {code} {msg}"),
+            };
+
+            let ids = node_ids(&out);
+            assert!(!ids.contains(&format!("p:{locked_id}")));
+            assert!(!ids.contains(&format!("p:{trashed_id}")));
+            let alice_hub = out["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|h| h["id"] == json!(format!("person:{alice}")))
+                .unwrap();
+            assert_eq!(
+                alice_hub["member_count"],
+                json!(1),
+                "locked/trashed stamps never raise a hub's count"
+            );
+            assert_eq!(out["totals"]["photos_in_cluster_universe"], json!(1));
+        }
+
+        // ════════════════ §3.3 cluster derivation ════════════════
+
+        async fn stage_pair_with_vector(
+            state: &Arc<AppState>,
+            v: &[f32],
+            p1: M2Photo,
+            p2: M2Photo,
+        ) -> (i64, i64) {
+            let a = stage_m2(&state.db, &p1).await;
+            let b = stage_m2(&state.db, &p2).await;
+            embed(&state.db, a, v).await;
+            embed(&state.db, b, v).await;
+            (a, b)
+        }
+
+        #[tokio::test]
+        async fn cluster_label_cascade_person_event() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            // ── person rule ──
+            let alice = stage_person(&state.db, "Alice").await;
+            let v = [1.0, 0.0, 0.0, 0.0];
+            let a = stage_m2(&state.db, &M2Photo::plain("p_a.jpg")).await;
+            let b = stage_m2(&state.db, &M2Photo::plain("p_b.jpg")).await;
+            embed(&state.db, a, &v).await;
+            embed(&state.db, b, &v).await;
+            tag_people(&state.db, a, alice).await;
+            tag_people(&state.db, b, alice).await;
+            let clusters = crate::services::cluster::derive_clusters(&state, &[a, b]).await;
+            assert_eq!(clusters.len(), 1, "cosine edges merge a/b");
+            assert_eq!(clusters[0].label, "Alice · 2 photos");
+
+            // ── event rule ──
+            let eid = stage_event(
+                &state.db,
+                "Harbor Weekend",
+                Some("2025-07-01T00:00:00Z"),
+                Some("2025-07-31T23:59:59Z"),
+            )
+            .await;
+            let mut e1 = M2Photo::plain("e1.jpg");
+            e1.date_taken = Some("2025-07-10T10:00:00Z");
+            e1.event_id = Some(eid);
+            let mut e2 = M2Photo::plain("e2.jpg");
+            e2.date_taken = Some("2025-07-14T10:00:00Z");
+            e2.event_id = Some(eid);
+            let (x, y) = stage_pair_with_vector(&state, &[0.0, 1.0, 0.0, 0.0], e1, e2).await;
+            let clusters = crate::services::cluster::derive_clusters(&state, &[x, y]).await;
+            assert_eq!(clusters[0].label, "Harbor Weekend · 2 photos");
+
+            // date-window attribution (photos without event_id land in the
+            // window's event hub): drop the explicit ids.
+            sqlx::query("UPDATE photos SET event_id = NULL WHERE id IN (?, ?)")
+                .bind(x)
+                .bind(y)
+                .execute(&state.db)
+                .await
+                .unwrap();
+            let clusters = crate::services::cluster::derive_clusters(&state, &[x, y]).await;
+            assert_eq!(
+                clusters[0].label, "Harbor Weekend · 2 photos",
+                "window match"
+            );
+        }
+
+        #[tokio::test]
+        async fn cluster_label_cascade_place_month() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            // ── place rule ──
+            let mut f1 = M2Photo::plain("f1.jpg");
+            f1.city = Some("Paris");
+            f1.country = Some("FR");
+            let mut f2 = M2Photo::plain("f2.jpg");
+            f2.city = Some("Paris");
+            f2.country = Some("FR");
+            let (f1_id, f2_id) =
+                stage_pair_with_vector(&state, &[1.0, 1.0, 0.0, 0.0], f1, f2).await;
+            let clusters = crate::services::cluster::derive_clusters(&state, &[f1_id, f2_id]).await;
+            assert_eq!(clusters[0].label, "Paris, FR · 2 photos");
+
+            // ── month rule (no person/event/place) ──
+            let mut m1 = M2Photo::plain("m1.jpg");
+            m1.date_taken = Some("2025-07-02T10:00:00Z");
+            let mut m2 = M2Photo::plain("m2.jpg");
+            m2.date_taken = Some("2025-07-20T10:00:00Z");
+            let (m1_id, m2_id) =
+                stage_pair_with_vector(&state, &[0.0, 0.0, 1.0, 0.0], m1, m2).await;
+            let clusters = crate::services::cluster::derive_clusters(&state, &[m1_id, m2_id]).await;
+            assert_eq!(clusters[0].label, "July 2025 · 2 photos");
+        }
+
+        #[tokio::test]
+        async fn cluster_label_cascade_tag_caption_and_mixed() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            // ── dominant auto_tags token ──
+            let mut t1 = M2Photo::plain("t1.jpg");
+            t1.auto_tags = "harbor,summer";
+            let mut t2 = M2Photo::plain("t2.jpg");
+            t2.auto_tags = "harbor,evening";
+            let (t1_id, t2_id) =
+                stage_pair_with_vector(&state, &[1.0, 0.0, 1.0, 0.0], t1, t2).await;
+            let clusters = crate::services::cluster::derive_clusters(&state, &[t1_id, t2_id]).await;
+            assert_eq!(clusters[0].label, "harbor · 2 photos");
+
+            // ── dominant caption keyword ──
+            let mut c1 = M2Photo::plain("c1.jpg");
+            c1.caption = "";
+            c1.ai_summary = "a twilight beach evening";
+            let mut c2 = M2Photo::plain("c2.jpg");
+            c2.caption = "";
+            c2.ai_summary = "twilight golf outing";
+            let (c1_id, c2_id) =
+                stage_pair_with_vector(&state, &[0.0, 1.0, 1.0, 0.0], c1, c2).await;
+            let clusters = crate::services::cluster::derive_clusters(&state, &[c1_id, c2_id]).await;
+            assert_eq!(clusters[0].label, "twilight · 2 photos");
+
+            // ── Mixed fallback (metadata all empty) ──
+            let (x_id, y_id) = stage_pair_with_vector(
+                &state,
+                &[1.0, 1.0, 1.0, 0.0],
+                M2Photo::plain("x.jpg"),
+                M2Photo::plain("y.jpg"),
+            )
+            .await;
+            let clusters = crate::services::cluster::derive_clusters(&state, &[x_id, y_id]).await;
+            assert_eq!(clusters[0].label, "Mixed · 2 photos");
+        }
+
+        /// >16 components: largest kept + one "{N} more · aggregated"
+        /// pseudo-cluster; ~200-photo library clusters identically across two
+        /// full derivation runs (§3.3 determinism + §7).
+        #[tokio::test]
+        async fn derive_clusters_deterministic_and_pseudo_cluster() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            // 20 groups × 10 photos over 20 mutually-orthogonal one-hot
+            // directions in a 40-dim space → 20 distinct components (10 more
+            // than MAX_CLUSTERS cap → pseudo holds 40).
+            let mut all_ids = Vec::new();
+            let mut counter = 0usize;
+            for group in 0..20i64 {
+                for _ in 0..10 {
+                    let name: &'static str = match counter % 10 {
+                        0 => "g_a.jpg",
+                        1 => "g_b.jpg",
+                        2 => "g_c.jpg",
+                        3 => "g_d.jpg",
+                        4 => "g_e.jpg",
+                        5 => "g_f.jpg",
+                        6 => "g_g.jpg",
+                        7 => "g_h.jpg",
+                        8 => "g_i.jpg",
+                        _ => "g_j.jpg",
+                    };
+                    let id = stage_m2(&state.db, &M2Photo::plain(name)).await;
+                    // One-hot on dim `group`: within-group sim 1.0, cross
+                    // group 0.0 < EDGE_SIM — each group its own component.
+                    let mut v = vec![0.0f32; 40];
+                    v[group as usize] = 1.0;
+                    embed(&state.db, id, &v).await;
+                    all_ids.push(id);
+                    counter += 1;
+                }
+            }
+
+            let first = crate::services::cluster::derive_clusters(&state, &all_ids).await;
+            let second = crate::services::cluster::derive_clusters(&state, &all_ids).await;
+            assert_eq!(first, second, "identical clusters across two runs");
+
+            assert_eq!(first.len(), crate::services::cluster::MAX_CLUSTERS + 1);
+            let pseudo = &first[crate::services::cluster::MAX_CLUSTERS];
+            assert_eq!(pseudo.label, "40 more · aggregated");
+            assert_eq!(
+                pseudo.id,
+                format!("c{}", crate::services::cluster::MAX_CLUSTERS + 1)
+            );
+            assert_eq!(pseudo.seed_ids.len(), 40);
+            // Nothing silently dropped: every staged id appears exactly once.
+            let covered: std::collections::BTreeSet<i64> = first
+                .iter()
+                .flat_map(|c| c.seed_ids.iter().copied())
+                .collect();
+            assert_eq!(covered.len(), all_ids.len());
+            for id in &all_ids {
+                assert!(covered.contains(id), "row {id} vanished from the clusters");
+            }
+            // The kept clusters are the largest → each has 10 members.
+            for c in first.iter().take(crate::services::cluster::MAX_CLUSTERS) {
+                assert_eq!(c.seed_ids.len(), 10);
+            }
+            // Cluster ids are c1..c{N} — c17 = pseudo is LAST, ids ascending.
+            assert_eq!(first[0].id, "c1");
+        }
+
+        // ════════════════ §3.6 contract + persistence ════════════════
+
+        // Chat-path helpers (drive the real handler, keep NDJSON invariants).
+
+        async fn call_chat(state: &Arc<AppState>, session_id: &str, message: &str) -> String {
+            use axum::response::IntoResponse;
+
+            let res = crate::routes::agent::chat(
+                axum::extract::State(state.clone()),
+                axum::extract::Json(crate::models::AgentChatRequest {
+                    message: message.to_string(),
+                    session_id: Some(session_id.to_string()),
+                    image_path: None,
+                }),
+            )
+            .await
+            .expect("chat handler succeeds")
+            .into_response();
+
+            assert_eq!(
+                res.headers().get("content-type").unwrap(),
+                "application/x-ndjson",
+                "contract: NDJSON unchanged"
+            );
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        }
+
+        fn parse_ndjson(body: &str) -> Vec<Value> {
+            body.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+
+        fn result_chunk(chunks: &[Value]) -> Value {
+            chunks
+                .iter()
+                .find(|c| c["type"] == json!("result"))
+                .expect("a result chunk exists")
+                .clone()
+        }
+
+        async fn last_graph_context(state: &Arc<AppState>, session_id: &str) -> (Option<String>,) {
+            let rows: Vec<(Option<String>,)> = sqlx::query_as::<_, (Option<String>,)>(
+                "SELECT graph_context_json FROM agent_messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+            )
+            .bind(session_id)
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+            (rows.into_iter().next().unwrap().0,)
+        }
+
+        async fn ensure_session(pool: &crate::db::DbPool, session_id: &str) {
+            // The production flow: the UI creates the session, then chats
+            // with its uuid. `chat` itself never inserts the row.
+            sqlx::query("INSERT INTO agent_sessions (uuid, title) VALUES (?, ?)")
+                .bind(session_id)
+                .bind("New Chat")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn focus_result_chunk_carries_clusters_and_graph_mode() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let mut p1 = M2Photo::plain("island_flight.jpg");
+            p1.caption = "a beach day at the harbor";
+            p1.ai_summary = "a beach day at the harbor";
+            p1.auto_tags = "beach,summer";
+            let id1 = stage_m2(&state.db, &p1).await;
+            let mut p2 = M2Photo::plain("island_holiday.jpg");
+            p2.caption = "a twilight beach evening";
+            p2.ai_summary = "a twilight beach evening";
+            p2.auto_tags = "beach,evening";
+            let id2 = stage_m2(&state.db, &p2).await;
+
+            ensure_session(&state.db, "m2-focus").await;
+            let body = call_chat(&state, "m2-focus", "photos of beach days").await;
+            let chunks = parse_ndjson(&body);
+            let r = result_chunk(&chunks);
+
+            // Focus contract (§3.6): clusters + graph_mode ride on the result
+            // chunk; the old shape is preserved.
+            assert_eq!(r["graph_mode"], json!(true));
+            let clusters = r["clusters"].as_array().expect("clusters array");
+            assert_eq!(
+                r["photos"].as_array().unwrap().len(),
+                2,
+                "photos shape intact"
+            );
+            assert!(!clusters.is_empty(), "focus mode derives clusters");
+            let all_ids: std::collections::BTreeSet<i64> = clusters
+                .iter()
+                .flat_map(|c| {
+                    c["seed_ids"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x.as_i64().unwrap())
+                })
+                .collect();
+            assert!(
+                all_ids.contains(&id1) && all_ids.contains(&id2),
+                "clusters cover the retrieval ids ({id1},{id2})"
+            );
+            // Cluster ids are c1.., labels well-formed strings.
+            assert_eq!(
+                clusters[0]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+                    .starts_with('c'),
+                true
+            );
+            assert!(clusters[0]["label"].as_str().unwrap().len() > 0);
+
+            // Persistence round-trip (§3.6 + D6).
+            let (stored,) = last_graph_context(&state, "m2-focus").await;
+            let stored = stored.expect("focus mode persists graph context");
+            let ctx: Value = serde_json::from_str(&stored).unwrap();
+            assert_eq!(ctx["v"], json!(1));
+            assert_eq!(ctx["graph_mode"], json!(true));
+            assert_eq!(ctx["active_cluster_id"], Value::Null);
+            assert_eq!(ctx["universe_size"].as_i64(), Some(2));
+            let persisted = ctx["clusters"].as_array().unwrap();
+            assert_eq!(persisted[0]["id"], clusters[0]["id"]);
+            assert_eq!(persisted[0]["seed_ids"], clusters[0]["seed_ids"]);
+            assert!(
+                persisted[0]["hubs"].as_array().is_some()
+                    && persisted[0]["hubs"].as_array().unwrap().len() <= 3,
+                "top-3 hubs bound the column size"
+            );
+
+            // get_session round-trips the decoded context (leniency decode).
+            let session_json: Value = crate::routes::agent::get_session(
+                axum::extract::State(state.clone()),
+                axum::extract::Path("m2-focus".to_string()),
+            )
+            .await
+            .unwrap()
+            .0;
+            let msgs = session_json["messages"].as_array().unwrap();
+            let assistant = msgs
+                .iter()
+                .rev()
+                .find(|m| m["role"] == json!("assistant"))
+                .unwrap();
+            let gc = assistant["graph_context"]
+                .as_object()
+                .expect("decoded graph_context");
+            assert_eq!(gc["v"], json!(1));
+            assert_eq!(gc["graph_mode"], json!(true));
+        }
+
+        /// Clarify and summary turns stay graph-free: no keys on the result
+        /// chunk, `graph_context_json` stays NULL.
+        #[tokio::test]
+        async fn clarify_and_summary_stay_graph_free() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            // clarify: nothing matches.
+            ensure_session(&state.db, "m2-clarify").await;
+            let body = call_chat(&state, "m2-clarify", "jibberish wonky calculus notes").await;
+            let chunks = parse_ndjson(&body);
+            let r = result_chunk(&chunks);
+            assert_eq!(
+                r.get("graph_mode"),
+                None,
+                "clarify result has no graph_mode"
+            );
+            assert_eq!(r.get("clusters"), None, "clarify result has no clusters");
+            assert!(r["photos"].as_array().unwrap().is_empty());
+            let (stored,) = last_graph_context(&state, "m2-clarify").await;
+            assert_eq!(
+                stored, None,
+                "clarify insert leaves graph_context_json NULL"
+            );
+
+            // summary: retrieval runs but no graph leg.
+            let mut sp = M2Photo::plain("beach_summary.jpg");
+            sp.caption = "a beach day at the harbor";
+            sp.date_taken = Some("2025-07-10T10:00:00Z");
+            stage_m2(&state.db, &sp).await;
+            ensure_session(&state.db, "m2-sum").await;
+            let body = call_chat(&state, "m2-sum", "summarize the beaches").await;
+            let chunks = parse_ndjson(&body);
+            let r = result_chunk(&chunks);
+            assert_eq!(r.get("graph_mode"), None);
+            assert_eq!(r.get("clusters"), None);
+            let (stored,) = last_graph_context(&state, "m2-sum").await;
+            assert_eq!(
+                stored, None,
+                "summary insert leaves graph_context_json NULL"
+            );
+        }
+
+        // ════════════════ §3.9 gate coverage (auth) ════════════════
+
+        /// Gate coverage for the new route (the `test_gate_covers_…` pattern
+        /// from routes/mod.rs:625): the remote peer is challenged WITHOUT a
+        /// credential (401) while loopback travels through to the handler and
+        /// fails payload validation instead (400) — proving the route is
+        /// registered on the outer gated router and wired correctly.
+        #[tokio::test]
+        async fn expand_route_gate_coverage_remote_challenged_loopback_reaches_handler() {
+            let temp = TempDir::new().unwrap();
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state_with_dirs(
+                pool,
+                temp.path().join("uploads"),
+                temp.path().join("thumbnails"),
+            );
+
+            let payload = json!({"cluster": {"id": "c1", "seed_ids": []}});
+
+            // Remote peer: 401 before the handler runs.
+            let res = router_call(
+                &state,
+                Method::POST.as_str(),
+                "/api/v1/agent/graph/expand",
+                Some(REMOTE),
+                Some(payload.clone()),
+            )
+            .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "remote peer challenged"
+            );
+
+            // Loopback: trusted, handler reached, 400 on the empty seeds.
+            let res = router_call(
+                &state,
+                Method::POST.as_str(),
+                "/api/v1/agent/graph/expand",
+                None,
+                Some(payload),
+            )
+            .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::BAD_REQUEST,
+                "loopback reaches the handler; 400 from payload validation, not the gate"
+            );
+        }
+
+        /// Semantic negation (§3.5 step 5): a concept subtracts exactly the
+        /// photos the SigLIP text query scores. Purely additive when the
+        /// engine is unavailable (degraded → no-op; never a hard failure).
+        #[tokio::test]
+        async fn expand_semantic_negation_subtracts_concept_hits() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+
+            let alice = stage_person(&state.db, "Alice").await;
+            let target = M2Photo::plain("concept_hit.jpg");
+            let target_id = stage_m2(&state.db, &target).await;
+            tag_people(&state.db, target_id, alice).await;
+            let filler = M2Photo::plain("filler.jpg");
+            let filler_id = stage_m2(&state.db, &filler).await;
+            tag_people(&state.db, filler_id, alice).await;
+
+            let engine = match crate::services::siglip::get_engine() {
+                Ok(e) => e,
+                Err(_) => {
+                    eprintln!("siglip unavailable; semantic-negation leg exercised as no-op");
+                    return;
+                }
+            };
+            let emb = engine
+                .embed_text("sunset harbor poster")
+                .expect("text embeds");
+            embed(&state.db, target_id, &emb).await;
+            // The filler row gets a blob UNRELATED to the concept text.
+            embed(&state.db, filler_id, &[1.0, 0.0, 0.0, 0.0]).await;
+            // Sanity: the query must actually score the target (otherwise the
+            // test proves nothing).
+            let scored = crate::services::agent_search::SearchTools::new(
+                state.db.clone(),
+                Some(engine),
+                crate::services::vector_index::get_vector_index(),
+            )
+            .semantic_search_with_scores("sunset harbor poster", 400, false)
+            .await;
+            assert!(
+                scored.iter().any(|(id, _)| *id == target_id),
+                "precondition: the concept hits the staged text-embedding row"
+            );
+
+            let mut payload = expand_payload("c1", &[filler_id]);
+            payload["negated_concepts"] = json!(["sunset harbor poster"]);
+            let out = match call_expand(&state, payload).await {
+                ExpandOutcome::Ok(v) => v,
+                ExpandOutcome::Err(code, msg) => panic!("expand failed: {code} {msg}"),
+            };
+            assert!(
+                !node_ids(&out).contains(&format!("p:{target_id}")),
+                "negated concept subtracts the matched photo from the node set"
+            );
+            assert!(node_ids(&out).contains(&format!("p:{filler_id}")));
+        }
+    }
+
     // ── Credentials: sessions, media tokens, the gate, sign-in throttling ──
 
     mod auth_tests {

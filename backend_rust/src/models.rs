@@ -35,6 +35,9 @@ pub struct AgentMessageRow {
     pub plan_json: Option<String>,
     pub tools_json: Option<String>,
     pub attached_image_json: Option<String>,
+    /// Versioned media-graph context (spec §3.6, column added additively,
+    /// M2): NULL for clarify / ask-image turns.
+    pub graph_context_json: Option<String>,
     pub created_at: Option<DateTime<Utc>>,
 }
 
@@ -49,6 +52,10 @@ pub struct AgentMessage {
     pub tools: Option<Vec<serde_json::Value>>,
     pub total_candidates: Option<i64>,
     pub attached_image: Option<serde_json::Value>,
+    /// Decoded `graph_context_json` (`serde_json::from_str(..).ok()` leniency,
+    /// mirroring photos_json); absent/NULL/malformed → None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph_context: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]

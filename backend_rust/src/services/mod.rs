@@ -10,6 +10,7 @@ pub mod image_decode;
 pub mod worker;
 pub mod siglip;
 pub mod auto_enhance;
+pub mod cluster;
 pub mod segmentation;
 pub mod inpaint;
 pub mod depth;

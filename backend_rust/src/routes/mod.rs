@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_retrieval;
+pub mod agent_graph;
 pub mod albums;
 pub mod explore;
 pub mod google_import;
@@ -691,6 +692,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/agent/preload", post(agent::preload_model))
         .route("/agent/chat", post(agent::chat))
         .route("/agent/uploads/:filename", get(agent::serve_agent_upload))
+        // Media-graph expansion (M2, spec §3.5): gated by GATED_PREFIXES via
+        // /api/v1 — registered on the outer router, never layer-nested.
+        .route("/agent/graph/expand", post(agent_graph::expand))
         .route("/shares", post(shares::create_share))
         .route("/shares/", post(shares::create_share))
         .route("/shares/:token", get(shares::get_shared_resource).delete(shares::revoke_share))
