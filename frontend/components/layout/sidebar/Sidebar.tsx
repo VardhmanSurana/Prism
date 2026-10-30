@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Lock,
   Bot,
+  Network,
 } from 'lucide-react';
 import { ViewMode } from '@/types';
 import { useSettingsStore } from '@/store';
@@ -83,6 +84,8 @@ export const Sidebar: React.FC<{
   const collectionItems = [
     ...COLLECTION_ITEMS,
     ...(isAgentEnabled ? [{ view: 'agent' as ViewMode, icon: Bot, label: 'Prism AI' }] : []),
+    // Media graph needs agent search backing — show both or neither (§4.1).
+    ...(isAgentEnabled ? [{ view: 'mediaGraph' as ViewMode, icon: Network, label: 'Graph' }] : []),
   ];
 
   return (

@@ -16,8 +16,10 @@ import {
   Trash2,
   Settings,
   X,
+  Network,
 } from 'lucide-react';
 import type { ViewMode } from '@/types';
+import { useSettingsStore } from '@/store';
 
 type ExtendedViewMode = ViewMode | 'videos' | 'duplicates' | 'analytics';
 
@@ -61,6 +63,13 @@ const PRIMARY_TAB_IDS = new Set<string>(PRIMARY_TABS.map((t) => t.id));
  */
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ currentView, onChangeView }) => {
   const [isMoreOpen, setIsMoreOpen] = useState(false);
+  const isAgentEnabled = useSettingsStore((s) => s.isAgentEnabled);
+
+  // Media graph rides the agent availability flag — show both or neither
+  // (spec §4.1); the sheet reads a derived list, the module const stays pure.
+  const destinations = isAgentEnabled
+    ? [...MORE_DESTINATIONS, { id: 'mediaGraph' as const, label: 'Media Graph', subtitle: 'Cluster canvas & graph view', icon: Network }]
+    : MORE_DESTINATIONS;
 
   const isSecondaryViewActive = !PRIMARY_TAB_IDS.has(currentView);
   const isMoreHighlighted = isMoreOpen || isSecondaryViewActive;
@@ -124,7 +133,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ currentView, o
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {MORE_DESTINATIONS.map((item) => {
+                {destinations.map((item) => {
                   const Icon = item.icon;
                   const isActive = currentView === item.id;
                   return (

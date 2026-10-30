@@ -37,6 +37,10 @@ const LockedFolderView = React.lazy(() => import('../LockedViewAuth/LockedFolder
  */
 const AgentView = React.lazy(() => import('../AgentView/AgentView').then(m => ({ default: m.AgentView })));
 /**
+ * MediaGraphView - Renders media graph view (media-graph M3, spec §4.1).
+ */
+const MediaGraphView = React.lazy(() => import('../MediaGraph/index').then(m => ({ default: m.MediaGraphView })));
+/**
  * ProjectsDashboard - Renders projects dashboard.
  */
 const ProjectsDashboard = React.lazy(() => import('../projects/ProjectsDashboard').then(m => ({ default: m.ProjectsDashboard })));
@@ -134,6 +138,8 @@ export const MainContent = React.memo(function MainContent({
         return <ExploreView onNavigate={onNavigate} />;
       case 'agent':
         return <AgentView onPhotoClick={onPhotoClick} />;
+      case 'mediaGraph':
+        return <MediaGraphView />;
       case 'albums':
         return (
           <AlbumsView 
@@ -241,7 +247,7 @@ export const MainContent = React.memo(function MainContent({
       ref={scrollRef as React.LegacyRef<HTMLDivElement>}
       onScroll={onScroll}
       className={`flex-1 scroll-smooth custom-scrollbar relative bg-[#151312] ${
-        (currentView === 'agent' || currentView === 'map') ? 'overflow-hidden h-full' : 'overflow-y-auto'
+        (currentView === 'agent' || currentView === 'mediaGraph' || currentView === 'map') ? 'overflow-hidden h-full' : 'overflow-y-auto'
       }`}
     >
       <React.Suspense fallback={null}>
