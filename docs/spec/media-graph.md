@@ -6,7 +6,7 @@
 **Verification basis:** all file/line references were checked against the working tree on 2026-10-28; §9.1 tracks
 line-number drift as milestones land.
 
-**Progress:** M1 ✅ (`fb3c8b5`) · M2 ✅ (`6ea8207`, expansion backend) · M3–M5 not started. See §11 Implementation status.
+**Progress:** M1 ✅ (`fb3c8b5`) · M2 ✅ (`6ea8207`, expansion backend) · M3 ✅ (`22e361e`, frontend view) · M4–M5 not started. See §11 Implementation status.
 
 ---
 
