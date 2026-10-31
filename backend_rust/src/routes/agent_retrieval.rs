@@ -20,6 +20,13 @@ pub const CLARIFY_SCORE_FLOOR: f32 = 0.22;
 /// Semantic top-k for the full retrieval pass (spec §3.1 table).
 const SEMANTIC_TOP_K: usize = 24;
 
+/// M5 (§3.8) subtract-pass caps, named so the chat path cannot drift from the
+/// expansion endpoint's §3.5 step-5 shape: B = concept semantic hits
+/// `min(TOPK_CAP, LIMIT_SCALE × limit)` — 400 hard ceiling, scaled by the
+/// retrieval limit below it.
+const SEMANTIC_NEGATION_TOPK_CAP: usize = 400;
+const SEMANTIC_NEGATION_LIMIT_SCALE: usize = 50;
+
 /// STOPWORDS - The filler-word list the old MODE-2 LIKE query dropped from
 /// matched terms (agent.rs:421). Attribute/tool queries treat them as noise.
 const STOPWORDS: &[&str] = &[
@@ -28,7 +35,7 @@ const STOPWORDS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Noun {
+pub(crate) enum Noun {
     Document,
     Screenshot,
     Video,
@@ -71,6 +78,9 @@ pub struct ToolOutcome {
     pub degraded: bool,
     /// Did not run at all, plus a human-readable reason.
     pub skipped: Option<String>,
+    /// M5 (§3.8): for `semantic_negation` rows, the subtracted concept.
+    /// ToolOutcome::None for every other tool (§3.1 provenance rows).
+    pub concept: Option<String>,
 }
 
 #[derive(Debug)]
@@ -180,6 +190,7 @@ async fn run_semantic(
     let tool = "semantic_search";
     if raw_query.trim().is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -189,6 +200,7 @@ async fn run_semantic(
     if !engine_present {
         // Semantic ran against no engine: nothing can be returned.
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: true,
@@ -202,6 +214,7 @@ async fn run_semantic(
         .map(|(id, _)| id)
         .collect();
     ToolOutcome {
+        concept: None,
         tool,
         ids,
         degraded: false,
@@ -227,6 +240,7 @@ async fn run_semantic_scoped(
     let tool = "semantic_search";
     if raw_query.trim().is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -240,6 +254,7 @@ async fn run_semantic_scoped(
             .map(|(id, _)| id)
             .collect();
         return ToolOutcome {
+            concept: None,
             tool,
             ids,
             degraded: true,
@@ -262,6 +277,7 @@ async fn run_semantic_scoped(
             .collect(),
     };
     ToolOutcome {
+        concept: None,
         tool,
         ids,
         degraded: false,
@@ -280,6 +296,7 @@ async fn run_metadata(
     let tool = "search_metadata";
     if terms.is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -287,6 +304,7 @@ async fn run_metadata(
         };
     }
     ToolOutcome {
+        concept: None,
         tool,
         ids: like_ids(
             state,
@@ -311,6 +329,7 @@ async fn run_places(
     let tool = "search_places";
     if terms.is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -318,6 +337,7 @@ async fn run_places(
         };
     }
     ToolOutcome {
+        concept: None,
         tool,
         ids: like_ids(
             state,
@@ -343,6 +363,7 @@ async fn run_people(
     let tool = "search_people";
     if terms.is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -365,6 +386,7 @@ async fn run_people(
         .collect();
     if matched.is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -397,6 +419,7 @@ async fn run_people(
         .await
         .unwrap_or_default();
     ToolOutcome {
+        concept: None,
         tool,
         ids,
         degraded: false,
@@ -415,6 +438,7 @@ async fn run_events(
     let tool = "search_events";
     if terms.is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -452,6 +476,7 @@ async fn run_events(
 
     if event_ids.is_empty() && years.is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -490,6 +515,7 @@ async fn run_events(
         .await
         .unwrap_or_default();
     ToolOutcome {
+        concept: None,
         tool,
         ids,
         degraded: false,
@@ -508,6 +534,7 @@ async fn run_ocr(
     let tool = "search_ocr";
     if terms.is_empty() {
         return ToolOutcome {
+            concept: None,
             tool,
             ids: vec![],
             degraded: false,
@@ -541,6 +568,7 @@ async fn run_ocr(
         like_ids(state, &["ocr_text"], terms, cap, scope).await
     };
     ToolOutcome {
+        concept: None,
         tool,
         ids,
         degraded: false,
@@ -548,71 +576,166 @@ async fn run_ocr(
     }
 }
 
-/// run_content - attribute predicates: content_type/file_type nouns and the
-/// favorite facet. `not X` / `-X` tokens become negation terms — exact
-/// attribute exclusions here (`content_type != ...`), keyword negatives
-/// delegated to the fused negative pass over the union. When the favorite
-/// facet is pinned harder elsewhere (the old `is_favorite = 1` check), the
-/// tool declines to add a bare favorites list — that would flood the union
-/// with unrelated favorites and crowd out the actual matches.
+/// NEG_BRIDGES - Function/bridge tokens the §3.8 grammar skips (bounded) after
+/// a negation trigger, so "not on a beach" lands on the concept `beach`, not
+/// the preposition.
+const NEG_BRIDGES: &[&str] = &[
+    "a", "an", "the", "on", "at", "in", "to", "with", "like", "of", "for", "about", "nor", "s",
+];
+
+/// NEG_TRIGGERS - English negation triggers (spec §3.8), beyond the M1
+/// `-term` grammar handled by `fusion::parse_terms`.
+const NEG_TRIGGERS: &[&str] = &["not", "no", "without", "except", "non"];
+
+/// NEG_QUANTIFIER_GUARDS - Pronoun/quantifier tokens that ABORT a trigger:
+/// "not one of my favorites" must not flip the semantics of the turn. After a
+/// guard hits, the following bounded window is swallowed without
+/// interpretation (it is possessive/function filler, not content).
+const NEG_QUANTIFIER_GUARDS: &[&str] = &[
+    "one", "it", "its", "this", "that", "all", "some", "any", "them", "they", "us",
+];
+
+/// ContentScan - The deterministic §3.8 query scan: attribute facets (both
+/// polarities), the favorite facet, and the keyword negatives the fused pass
+/// applies. Attribute nouns and favorites are OWNED by this scan — they are
+/// never pushed as bare keyword concepts for the semantic subtract pass.
+#[derive(Debug, Default)]
+pub(crate) struct ContentScan {
+    pub pos_nouns: Vec<Noun>,
+    pub neg_nouns: Vec<Noun>,
+    pub pos_fav: bool,
+    pub neg_fav: bool,
+    /// Keyword negatives: bare words after natural-language triggers
+    /// ("not purple" → "purple") and favorites ("not favorites"), plus the
+    /// `-term` grammar is merged by the caller (`agent_terms`).
+    pub negatives: Vec<String>,
+}
+
+/// negation_scan - Parses the query's negation grammar (spec §3.8).
+/// Deterministic, bounded: per trigger, bridges are skipped (≤ 3 hops) before
+/// the concept word is picked; a quantifier guard aborts the trigger (and
+/// swallows a 3-token window) so "not one of my favorites" stays honest;
+/// `or`/`and`/`nor` after the concept adds a second concept. `-word` tokens
+/// from the M1 grammar are re-read here for the attribute/favorite columns,
+/// and every other word is ignored (the LIKE tools own positives).
+/// apply_neg_word - One negated word through the scan's categories:
+/// favorites flip `neg_fav` (and keep their M1 keyword push), attribute
+/// nouns become hard exclusion clauses (never keyword negatives), everything
+/// else is a keyword negative for the fused pass.
+fn apply_neg_word(w: &str, scan: &mut ContentScan) {
+    if w.is_empty() {
+        return;
+    }
+    if is_favorite_word(w) {
+        scan.neg_fav = true;
+        // Keep the M1 keyword push, singularized so captions carrying the
+        // singular form match too ("favorites" → "favorite").
+        scan.negatives.push(w.trim_end_matches('s').to_string());
+    } else if let Some(noun) = attribute_noun(w) {
+        if !scan.neg_nouns.contains(&noun) {
+            scan.neg_nouns.push(noun);
+        }
+    } else {
+        scan.negatives.push(w.to_string());
+    }
+}
+
+pub(crate) fn negation_scan(query_lower: &str) -> ContentScan {
+    // Raw whitespace tokens — the leading `-` of the M1 grammar must survive
+    // tokenization ("harbor -evening" negates `evening`). Every read site
+    // trims surrounding punctuation via `clean` AFTER the dash decision.
+    let raw_toks: Vec<&str> = query_lower.split_whitespace().collect();
+    fn clean(w: &str) -> &str {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+    }
+    let toks: Vec<String> = raw_toks
+        .iter()
+        .filter(|w| !clean(w).is_empty())
+        .map(|w| w.to_string())
+        .collect();
+    let mut scan = ContentScan::default();
+
+    let mut i = 0;
+    while i < toks.len() {
+        let raw = toks[i].as_str();
+        // ── `-word` (the M1 grammar) — single negated word.
+        if let Some(w0) = raw.strip_prefix('-') {
+            i += 1;
+            apply_neg_word(clean(w0), &mut scan);
+            continue;
+        }
+        // ── Trigger word? Otherwise it is a positive token: only the
+        // attribute/favorite facets are owned here; other words are left to
+        // the LIKE tools.
+        let word = clean(raw).to_string();
+        if !NEG_TRIGGERS.contains(&word.as_str()) {
+            if is_favorite_word(&word) {
+                scan.pos_fav = true;
+            } else if let Some(noun) = attribute_noun(&word) {
+                if !scan.pos_nouns.contains(&noun) {
+                    scan.pos_nouns.push(noun);
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // ── Trigger: skip bridge tokens, bounded at 3 hops.
+        let mut j = i + 1;
+        let mut hops = 0;
+        while j < toks.len() && NEG_BRIDGES.contains(&clean(&toks[j])) && hops < 3 {
+            j += 1;
+            hops += 1;
+        }
+        if j >= toks.len() {
+            break; // dangling trigger ("and then no…") — nothing to negate
+        }
+        // ── Quantifier guard: "not one of my favorites". Abort the trigger,
+        // swallow the bounded 3-token window without interpretation (it holds
+        // possessive/function filler, not content), so nothing after the
+        // guard is misread as a positive facet either.
+        if NEG_QUANTIFIER_GUARDS.contains(&clean(&toks[j])) {
+            i = (j + 4).min(toks.len());
+            continue;
+        }
+
+        // ── Landing concept (plus an optional second over `or`/`and`/`nor`).
+        let mut k = j;
+        loop {
+            let w = clean(&toks[k]).to_string();
+            apply_neg_word(&w, &mut scan);
+            let is_conjunction = toks
+                .get(k + 1)
+                .map(|t| ["or", "and", "nor"].contains(&clean(t)))
+                .unwrap_or(false);
+            match toks.get(k + 2) {
+                Some(next_word) if is_conjunction => {
+                    let next = clean(next_word).to_string();
+                    if NEG_BRIDGES.contains(&next.as_str())
+                        || NEG_TRIGGERS.contains(&next.as_str())
+                        || next.is_empty()
+                    {
+                        break;
+                    }
+                    k += 2;
+                }
+                _ => break,
+            }
+        }
+        i = k + 1;
+    }
+    scan
+}
+
 async fn run_content(
     state: &AppState,
     query_lower: &str,
     keyword_terms: &[String],
     cap: usize,
     scope: Option<&[i64]>,
-) -> (ToolOutcome, Vec<String>) {
+) -> (ToolOutcome, ContentScan) {
     let tool = "search_content";
-    let tokens: Vec<&str> = query_lower.split_whitespace().collect();
-
-    let mut pos_nouns: Vec<Noun> = Vec::new();
-    let mut neg_nouns: Vec<Noun> = Vec::new();
-    let mut pos_fav = false;
-    let mut negative_terms: Vec<String> = Vec::new();
-
-    let mut i = 0;
-    while i < tokens.len() {
-        let t = tokens[i];
-        let (is_neg, word) = if let Some(w) = t.strip_prefix('-') {
-            (true, w)
-        } else if t == "not" && i + 1 < tokens.len() {
-            i += 1;
-            (true, tokens[i])
-        } else {
-            (false, t)
-        };
-        i += 1;
-
-        let w = word
-            .trim_matches(|c: char| !c.is_alphanumeric())
-            .to_string();
-        if w.is_empty() {
-            continue;
-        }
-        if is_favorite_word(&w) {
-            if is_neg {
-                negative_terms.push(w.clone());
-            } else {
-                pos_fav = true;
-            }
-            continue;
-        }
-        match attribute_noun(&w) {
-            Some(noun) => {
-                if is_neg {
-                    neg_nouns.push(noun);
-                    negative_terms.push(w.clone());
-                } else if !pos_nouns.contains(&noun) {
-                    pos_nouns.push(noun);
-                }
-            }
-            None => {
-                if is_neg {
-                    negative_terms.push(w.clone());
-                }
-            }
-        }
-    }
+    let scan = negation_scan(query_lower);
 
     let keyword_positive = keyword_terms
         .iter()
@@ -620,22 +743,30 @@ async fn run_content(
         .count()
         > 0;
     let other_terms = keyword_positive
-        || pos_nouns.contains(&Noun::Document)
-        || pos_nouns.contains(&Noun::Screenshot)
-        || pos_nouns.contains(&Noun::Video);
+        || scan.pos_nouns.contains(&Noun::Document)
+        || scan.pos_nouns.contains(&Noun::Screenshot)
+        || scan.pos_nouns.contains(&Noun::Video);
 
-    let pinned_favorite = query_lower.contains("favorite") || query_lower.contains("starred");
-    let contribute_favorites = pos_fav && !(pinned_favorite && other_terms);
+    // The §3.8 refinement: a NEGATED "favorite(s)" owns the token ("not
+    // favorites"), so it must not count as pinning the positive facet here.
+    let pinned_favorite =
+        !scan.neg_fav && (query_lower.contains("favorite") || query_lower.contains("starred"));
+    let contribute_favorites = scan.pos_fav && !(pinned_favorite && other_terms);
 
-    if pos_nouns.is_empty() && neg_nouns.is_empty() && !contribute_favorites {
+    if scan.pos_nouns.is_empty()
+        && scan.neg_nouns.is_empty()
+        && !contribute_favorites
+        && scan.neg_fav == false
+    {
         return (
             ToolOutcome {
                 tool,
                 ids: vec![],
                 degraded: false,
                 skipped: Some("no content attribute in query".to_string()),
+                concept: None,
             },
-            negative_terms,
+            scan,
         );
     }
 
@@ -643,7 +774,7 @@ async fn run_content(
         "SELECT id FROM photos WHERE is_trash = 0 AND is_locked = 0",
     );
     push_universe(&mut qb, scope);
-    let has_positive = !pos_nouns.is_empty() || contribute_favorites;
+    let has_positive = !scan.pos_nouns.is_empty() || contribute_favorites;
     if has_positive {
         qb.push(" AND (");
         let mut first = true;
@@ -651,7 +782,7 @@ async fn run_content(
             first = false;
             qb.push("is_favorite = 1");
         }
-        for noun in &pos_nouns {
+        for noun in &scan.pos_nouns {
             if !first {
                 qb.push(" OR ");
             }
@@ -664,7 +795,12 @@ async fn run_content(
         }
         qb.push(")");
     }
-    for noun in &neg_nouns {
+    // Negative favorites apply as a hard exclusion in the tool's own SQL too;
+    // the negative-pass keyword term covers the union.
+    if scan.neg_fav {
+        qb.push(" AND is_favorite = 0");
+    }
+    for noun in &scan.neg_nouns {
         match noun {
             Noun::Document => qb.push(" AND content_type != 'document'"),
             Noun::Screenshot => qb.push(" AND content_type != 'screenshot'"),
@@ -685,24 +821,37 @@ async fn run_content(
             ids,
             degraded: false,
             skipped: None,
+            concept: None,
         },
-        negative_terms,
+        scan,
     )
 }
 
 /// negative_pass - The `fused` tool (§3.1): removes union ids whose text fields
-/// carry a negative keyword (fusion::matches_negative), returned ids are the
-/// ones removed by negation.
+/// carry a negative keyword (fusion::matches_negative), with per-term removal
+/// attribution for the M5 semantic subtract pass (§3.8): a concept whose
+/// keyword coverage is EMPTY gets the vector fallback.
 async fn negative_pass(
     state: &AppState,
     union_ids: Vec<i64>,
     negatives: &[String],
-) -> (Vec<i64>, Vec<i64>, Vec<String>) {
+) -> (
+    Vec<i64>,
+    Vec<i64>,
+    std::collections::HashMap<String, Vec<i64>>,
+) {
     if negatives.is_empty() {
-        return (union_ids, vec![], vec![]);
+        return (union_ids, vec![], std::collections::HashMap::new());
     }
 
-    let kept: Vec<i64> = {
+    let rows: Vec<(
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    )> = {
         let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT id, caption, ai_summary, auto_tags, ocr_text, filename FROM photos WHERE is_trash = 0 AND is_locked = 0 AND id IN (",
         );
@@ -711,44 +860,69 @@ async fn negative_pass(
             sep.push_bind(*id);
         }
         qb.push(")");
-        let rows = qb
-            .build_query_as::<(
-                i64,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                String,
-            )>()
+        qb.build_query_as()
             .fetch_all(&state.db)
             .await
-            .unwrap_or_default();
-        rows.into_iter()
-            .filter(|(_, caption, ai_summary, auto_tags, ocr_text, filename)| {
-                !crate::services::fusion::matches_negative(
+            .unwrap_or_default()
+    };
+    // Per-term removal: a row is removed by every term whose substring it
+    // carries — a row matching two terms is attributed to each in turn, and
+    // survives only if NOT a single term matches (same set semantics as the
+    // pre-M5 all-terms call). Every examined term is a key, even when its
+    // removal list is EMPTY — a zero-coverage concept is exactly the §3.8
+    // vector-subtract trigger.
+    let mut per_term: std::collections::HashMap<String, Vec<i64>> =
+        negatives.iter().map(|t| (t.clone(), Vec::new())).collect();
+    let mut removed: Vec<i64> = Vec::new();
+    let kept: Vec<i64> = rows
+        .iter()
+        .filter_map(|(id, caption, ai_summary, auto_tags, ocr_text, filename)| {
+            let matched_any = negatives.iter().any(|term| {
+                crate::services::fusion::matches_negative(
                     caption.as_deref().unwrap_or(""),
                     ai_summary.as_deref().unwrap_or(""),
                     auto_tags.as_deref().unwrap_or(""),
                     ocr_text.as_deref().unwrap_or(""),
                     filename,
-                    negatives,
+                    std::slice::from_ref(term),
                 )
-            })
-            .map(|(id, ..)| id)
-            .collect()
-    };
-    let removed: Vec<i64> = union_ids
-        .iter()
-        .filter(|id| !kept.contains(id))
-        .cloned()
+            });
+            for term in negatives {
+                if crate::services::fusion::matches_negative(
+                    caption.as_deref().unwrap_or(""),
+                    ai_summary.as_deref().unwrap_or(""),
+                    auto_tags.as_deref().unwrap_or(""),
+                    ocr_text.as_deref().unwrap_or(""),
+                    filename,
+                    std::slice::from_ref(term),
+                ) {
+                    per_term.entry(term.clone()).or_default().push(*id);
+                }
+            }
+            if matched_any {
+                removed.push(*id);
+                None
+            } else {
+                Some(*id)
+            }
+        })
         .collect();
-    (kept, removed, negatives.to_vec())
+    (kept, removed, per_term)
 }
 
 /// agent_terms - Shared term prep: fused parsing plus the old clean-term
 /// stopword trim, applied identically by the probe and the full retrieval.
 fn agent_terms(query: &str) -> (Vec<String>, Vec<String>) {
-    let (parsed_positive, negative) = crate::services::fusion::parse_terms(query);
+    let (parsed_positive, mut negative) = crate::services::fusion::parse_terms(query);
+    // M5 (§3.8): merge the natural-language negatives ("not on a beach").
+    // Deduped against the `-term` grammar so a concept the `-term` tokens
+    // already named is only examined once.
+    let scan = negation_scan(&query.to_lowercase());
+    for term in scan.negatives {
+        if !negative.contains(&term) {
+            negative.push(term);
+        }
+    }
     let positives: Vec<String> = parsed_positive
         .iter()
         .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()).to_string())
@@ -816,10 +990,10 @@ async fn execute_retrieval_core(
 
     // is_locked semantics: the old inline query pinned favorites whenever the
     // text contained "favorite"/"starred" (agent.rs:450-452). That AND-predicate
-    // is reproduced centrally at the final row fetch.
-    let pinned_favorite = query_lower.contains("favorite") || query_lower.contains("starred");
-
-    let (mut positives, mut negatives) = agent_terms(query);
+    // is reproduced centrally at the final row fetch — except when the SAME
+    // "favorite(s)" token is NEGATED (§3.8): "not favorites" owns the word,
+    // so the positive pin must not fire and create a contradiction.
+    let (mut positives, negatives) = agent_terms(query);
     for term in extra_positive_terms {
         if !positives.contains(term) {
             positives.push(term.clone());
@@ -862,8 +1036,14 @@ async fn execute_retrieval_core(
         run_ocr(state, &positives, cap, scope),
         run_content(state, query_lower, &positives, cap, scope),
     );
-    let (content_outcome, content_negatives): (ToolOutcome, Vec<String>) = content;
-    negatives.extend(content_negatives);
+    let (content_outcome, content_scan): (ToolOutcome, ContentScan) = content;
+    // Note: `agent_terms` already merged `negation_scan(query_lower)`'s
+    // keyword negatives; `content_scan` here only supplies the hard attribute
+    // exclusions (§3.8) for the final row fetch, plus the favorite facet.
+    // The legacy favorite pin (agent.rs:450-452 semantics) only applies when
+    // "favorite" is NOT the negated word itself.
+    let pinned_favorite = !content_scan.neg_fav
+        && (query_lower.contains("favorite") || query_lower.contains("starred"));
 
     let mut outcomes = vec![
         semantic,
@@ -888,10 +1068,11 @@ async fn execute_retrieval_core(
         }
     }
 
-    // fused tool: subtract text-field negatives over the union.
-    let (kept, removed, applied) = negative_pass(state, union, &negatives).await;
+    // fused tool: subtract text-field negatives over the union (per-term
+    // attribution feeds the §3.8 semantic subtract pass).
+    let (mut kept, removed, per_term) = negative_pass(state, union, &negatives).await;
     matched_by.retain(|id, _| kept.contains(id));
-    let applied_negatives = applied.clone();
+    let applied_negatives = negatives.clone();
     outcomes.push(ToolOutcome {
         tool: "fused",
         ids: removed,
@@ -901,9 +1082,57 @@ async fn execute_retrieval_core(
         } else {
             None
         },
+        concept: None,
     });
 
+    // ── M5 (§3.8) semantic subtract pass ──
+    // Fires per negated concept ONLY when the keyword pass produced ZERO
+    // removals for it (no waste) and the retrieval is non-empty (no waste on
+    // the clarify path). Each concept's `min(400, 50×limit)` semantic hits
+    // come from the global concept look-up and are subtracted from the
+    // (possibly scoped) candidates; without the SigLIP engine the look-up is
+    // empty and the pass is a graceful no-op — never a hard fail.
+    if !kept.is_empty() {
+        let subtract_cap = SEMANTIC_NEGATION_TOPK_CAP.min(SEMANTIC_NEGATION_LIMIT_SCALE * limit);
+        for (term, keyword_removed) in &per_term {
+            if !keyword_removed.is_empty() {
+                continue; // keyword coverage exists — set A already narrowed
+            }
+            let b_ids = tools
+                .semantic_search_with_scores(term, subtract_cap, false)
+                .await
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<i64>>();
+            if b_ids.is_empty() {
+                continue; // no engine / concept empty → honest no-op
+            }
+            let subtracted: Vec<i64> = kept
+                .iter()
+                .copied()
+                .filter(|id| b_ids.contains(id))
+                .collect();
+            if subtracted.is_empty() {
+                continue;
+            }
+            let subtracted_set: std::collections::HashSet<i64> =
+                subtracted.iter().copied().collect();
+            kept.retain(|id| !subtracted_set.contains(id));
+            matched_by.retain(|id, _| !subtracted_set.contains(id));
+            outcomes.push(ToolOutcome {
+                tool: "semantic_negation",
+                ids: subtracted,
+                degraded: false,
+                skipped: None,
+                concept: Some(term.clone()),
+            });
+        }
+    }
+
     // Fetch full rows once with the list projection, hard predicates intact.
+    // M5: negated attribute facets (§3.8 ATTRIBUTE kind) close as hard
+    // AND-clauses here so EVERY tool's union members honour them, not just
+    // `search_content`'s own ids.
     let mut photos: Vec<Photo> = Vec::new();
     if !kept.is_empty() {
         let mut qb = QueryBuilder::<sqlx::Sqlite>::new(&format!(
@@ -912,6 +1141,16 @@ async fn execute_retrieval_core(
         ));
         if pinned_favorite {
             qb.push(" AND is_favorite = 1");
+        }
+        if content_scan.neg_fav {
+            qb.push(" AND is_favorite = 0");
+        }
+        for noun in &content_scan.neg_nouns {
+            match noun {
+                Noun::Document => qb.push(" AND content_type != 'document'"),
+                Noun::Screenshot => qb.push(" AND content_type != 'screenshot'"),
+                Noun::Video => qb.push(" AND file_type != 'video'"),
+            };
         }
         qb.push(" AND id IN (");
         let mut sep = qb.separated(", ");
@@ -1022,7 +1261,11 @@ pub fn tools_progress_chunk(retrieval: &Retrieval, is_summary_request: bool) -> 
         .outcomes
         .iter()
         .map(|o| {
-            let status = if o.skipped.is_some() {
+            let status = if o.tool == "semantic_negation" {
+                // §3.8: a subtract result reports how many candidates it
+                // removed, never "returned".
+                format!("removed {}", o.ids.len())
+            } else if o.skipped.is_some() {
                 "skipped".to_string()
             } else if o.degraded {
                 "degraded".to_string()
@@ -1036,6 +1279,9 @@ pub fn tools_progress_chunk(retrieval: &Retrieval, is_summary_request: bool) -> 
             });
             if let Some(reason) = &o.skipped {
                 entry["skipped"] = serde_json::json!(reason);
+            }
+            if let Some(concept) = &o.concept {
+                entry["concept"] = serde_json::json!(concept);
             }
             entry
         })
@@ -1330,6 +1576,7 @@ pub async fn device_answer(
         .map(|id| (*id, vec!["search_content"]))
         .collect();
     let outcome = ToolOutcome {
+        concept: None,
         tool: "search_content",
         ids: device_ids.clone(),
         degraded: false,

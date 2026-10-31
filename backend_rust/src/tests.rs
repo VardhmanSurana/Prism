@@ -4572,6 +4572,579 @@ mod server_enhancement_tests {
         }
     }
 
+    // ── Media graph M5: chat-path semantic negation subtract pass ───────────
+    // docs/spec/media-graph.md §3.8 (grammar, attribute hard exclusions,
+    // keyword per-term attribution, vector subtraction, graceful no-op).
+
+    mod media_graph_m5_tests {
+        use serde_json::{json, Value};
+
+        use axum::response::IntoResponse;
+
+        use super::create_test_state;
+        use crate::db::init_db;
+        use crate::AppState;
+
+        struct M5Photo {
+            content_type: &'static str,
+            caption: &'static str,
+            auto_tags: &'static str,
+            is_favorite: bool,
+        }
+
+        async fn stage_m5(pool: &crate::db::DbPool, filename: &str, p: &M5Photo) -> i64 {
+            sqlx::query(
+                "INSERT INTO photos (filename, path, width, height, aspect_ratio, \
+                 caption, ai_summary, auto_tags, content_type, file_type, \
+                 is_favorite, is_locked, is_trash, date_taken) \
+                 VALUES (?, ?, 100, 100, 1.0, ?, ?, ?, ?, 'image', ?, 0, 0, '2026-01-01T10:00:00Z')",
+            )
+            .bind(filename)
+            .bind(format!("/lib/{}", filename))
+            .bind(p.caption)
+            .bind(p.caption)
+            .bind(p.auto_tags)
+            .bind(p.content_type)
+            .bind(p.is_favorite as i64)
+            .execute(pool)
+            .await
+            .unwrap()
+            .last_insert_rowid()
+        }
+
+        async fn embed(pool: &crate::db::DbPool, id: i64, v: &[f32]) {
+            let blob = crate::services::agent_search::encode_f32_slice_to_blob(v);
+            sqlx::query("UPDATE photos SET embedding_blob = ? WHERE id = ?")
+                .bind(blob)
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        async fn stage_person(pool: &crate::db::DbPool, name: &str) -> i64 {
+            sqlx::query("INSERT INTO people (name) VALUES (?)")
+                .bind(name)
+                .execute(pool)
+                .await
+                .unwrap()
+                .last_insert_rowid()
+        }
+
+        async fn tag_people(pool: &crate::db::DbPool, photo_id: i64, person_id: i64) {
+            sqlx::query("INSERT INTO photo_people (photo_id, person_id) VALUES (?, ?)")
+                .bind(photo_id)
+                .bind(person_id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        async fn call_chat(state: &std::sync::Arc<AppState>, message: &str) -> String {
+            let res = crate::routes::agent::chat(
+                axum::extract::State(state.clone()),
+                axum::extract::Json(crate::models::AgentChatRequest {
+                    message: message.to_string(),
+                    session_id: Some("m5-session".to_string()),
+                    image_path: None,
+                    active_cluster_id: None,
+                }),
+            )
+            .await
+            .expect("chat handler succeeds")
+            .into_response();
+            assert_eq!(
+                res.headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/x-ndjson")
+            );
+            let bytes = http_body_util::BodyExt::collect(res.into_body())
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec();
+            String::from_utf8(bytes).expect("chat body is utf8")
+        }
+
+        fn parse_ndjson(body: &str) -> Vec<Value> {
+            body.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).expect("chunk parses as JSON"))
+                .collect()
+        }
+
+        fn result_chunk(chunks: &[Value]) -> Value {
+            chunks
+                .iter()
+                .find(|c| c["type"] == json!("result"))
+                .cloned()
+                .expect("a result chunk exists")
+        }
+
+        fn progress_tools(chunks: &[Value]) -> Vec<Value> {
+            chunks
+                .iter()
+                .filter(|c| c["type"] == json!("progress"))
+                .flat_map(|c| c["tools"].as_array().cloned().unwrap_or_default())
+                .collect()
+        }
+
+        fn photo_ids(r: &Value) -> Vec<i64> {
+            r["photos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["id"].as_i64().unwrap())
+                .collect()
+        }
+
+        /// Grammar unit table (§3.8 concepts): pure scanner assertions, no DB.
+        #[test]
+        fn m5_grammar_table() {
+            use crate::routes::agent_retrieval::negation_scan;
+            use crate::routes::agent_retrieval::Noun;
+            let scan = |q: &str| negation_scan(q);
+
+            // "not on a beach": bridges are skipped, the concept lands.
+            let s = scan("photos in the city, not on the beach");
+            assert_eq!(s.negatives, vec!["beach".to_string()]);
+            assert!(s.neg_nouns.is_empty() && !s.neg_fav && !s.pos_fav && s.pos_nouns.is_empty());
+
+            // `-term` grammar preserved.
+            let s = scan("harbor -evening");
+            assert_eq!(s.negatives, vec!["evening".to_string()]);
+
+            // Attribute nouns stay OFF the keyword list (hard clause owners).
+            let s = scan("show beach photos, not documents, not screenshots");
+            assert!(s.negatives.is_empty(), "no bare keyword concepts");
+            assert_eq!(s.neg_nouns, vec![Noun::Document, Noun::Screenshot]);
+
+            // Favorites keep the keyword push (singular) + hard flag.
+            let s = scan("beach photos, not favorites");
+            assert!(s.neg_fav);
+            assert_eq!(s.negatives, vec!["favorite".to_string()]);
+
+            // Quantifier guard aborts the whole trigger ("not one of ...").
+            let s = scan("photos of the phone, not one of them");
+            assert!(s.negatives.is_empty() && s.neg_nouns.is_empty() && !s.neg_fav);
+
+            // Second concept over `or`.
+            let s = scan("city streets, not dogs or cats");
+            assert_eq!(s.negatives, vec!["dogs".to_string(), "cats".to_string()]);
+        }
+
+        /// Semantic subtraction (§3.8 step 5): a concept the keyword pass
+        /// cannot match anywhere still subtracts its vector neighbours
+        /// ("beach" is tagless, text-free, and only present in embeddings).
+        /// The candidate universe reaches the beach row through the shared
+        /// Alice hub (`search_people`), so the subtract pass has something to
+        /// remove from — mirroring the "photos by Alice, not on a beach" gate.
+        #[tokio::test]
+        async fn m5_semantic_subtract_when_keyword_coverage_is_zero() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            let alice = stage_person(&state.db, "Alice").await;
+            let city = stage_m5(
+                &state.db,
+                "neon_avenue.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "neon avenue rain reflections",
+                    auto_tags: "city,street",
+                    is_favorite: false,
+                },
+            )
+            .await;
+            let beach = stage_m5(
+                &state.db,
+                "shore.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "golden sand waves rolling",
+                    auto_tags: "sea,summer",
+                    is_favorite: false,
+                },
+            )
+            .await;
+            tag_people(&state.db, city, alice).await;
+            tag_people(&state.db, beach, alice).await;
+            embed(&state.db, city, &[1.0, 0.0, 0.0, 0.0]).await;
+
+            let engine = match crate::services::siglip::get_engine() {
+                Ok(e) => e,
+                Err(_) => {
+                    eprintln!("siglip unavailable; subtract test exercised as no-op skip");
+                    return;
+                }
+            };
+            let emb = engine.embed_text("beach").expect("text embeds");
+            embed(&state.db, beach, &emb).await;
+
+            // Precondition: the concept's vector look-up actually hits the
+            // staged row (matching the M2 expansion test's sanity check).
+            let scores = crate::services::agent_search::SearchTools::new(
+                state.db.clone(),
+                Some(engine),
+                crate::services::vector_index::get_vector_index(),
+            )
+            .semantic_search_with_scores("beach", 400, false)
+            .await;
+            assert!(
+                scores.iter().any(|(id, _)| *id == beach),
+                "precondition: semantic look-up of the concept hits the staged row"
+            );
+
+            let body = call_chat(&state, "photos by alice, not on the beach").await;
+            let chunks = parse_ndjson(&body);
+            let r = result_chunk(&chunks);
+            assert!(!photo_ids(&r).is_empty(), "the retrieval did not clarify");
+            assert!(
+                !photo_ids(&r).contains(&beach),
+                "the concept hit was subtracted from the candidates"
+            );
+            assert!(
+                photo_ids(&r).contains(&city),
+                "the positive match survives the subtract pass"
+            );
+            let tools = progress_tools(&chunks);
+            let neg = tools
+                .iter()
+                .find(|t| t["name"] == json!("semantic_negation"))
+                .expect("the subtract pass reports itself");
+            assert_eq!(neg["concept"], json!("beach"));
+        }
+
+        /// Without a SigLIP engine the subtract pass is a graceful no-op —
+        /// the turn still answers and the concept candidate that only the
+        /// vector leg could remove simply stays (§3.8 degrade parity with
+        /// the expansion endpoint's M2 behaviour).
+        #[tokio::test]
+        async fn m5_no_engine_subtract_pass_is_a_noop() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            let alice = stage_person(&state.db, "Alice").await;
+            let beach = stage_m5(
+                &state.db,
+                "shore.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "golden sand waves rolling",
+                    auto_tags: "sea,summer",
+                    is_favorite: false,
+                },
+            )
+            .await;
+            let city = stage_m5(
+                &state.db,
+                "neon_avenue.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "neon avenue rain reflections",
+                    auto_tags: "city,street",
+                    is_favorite: false,
+                },
+            )
+            .await;
+            tag_people(&state.db, beach, alice).await;
+            tag_people(&state.db, city, alice).await;
+            embed(&state.db, city, &[1.0, 0.0, 0.0, 0.0]).await;
+
+            if crate::services::siglip::get_engine().is_ok() {
+                eprintln!("siglip present; the engine branch is the other test");
+                return;
+            }
+            let body = call_chat(&state, "photos by alice, not on the beach").await;
+            let chunks = parse_ndjson(&body);
+            assert!(
+                !progress_tools(&chunks)
+                    .iter()
+                    .any(|t| t["name"] == json!("semantic_negation")),
+                "no subtraction without an engine"
+            );
+            let ids = photo_ids(&result_chunk(&chunks));
+            assert!(
+                !ids.is_empty(),
+                "the turn still answers (no clarify, no error)"
+            );
+            assert!(
+                ids.contains(&beach),
+                "no engine → the concept candidate is NOT removed (no-op parity)"
+            );
+        }
+
+        /// Keyword negatives keep routing through the fused pass with honest
+        /// provenance; with per-term coverage present, no vector fallback
+        /// fires for that concept.
+        #[tokio::test]
+        async fn m5_keyword_negative_keeps_fused_provenance() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            let kept = stage_m5(
+                &state.db,
+                "calm_harbor.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "a calm harbor morning",
+                    auto_tags: "harbor",
+                    is_favorite: false,
+                },
+            )
+            .await;
+            let evicted = stage_m5(
+                &state.db,
+                "stormy_harbor.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "a harbor evening squall",
+                    auto_tags: "harbor,evening",
+                    is_favorite: false,
+                },
+            )
+            .await;
+
+            let retrieval = crate::routes::agent_retrieval::execute_retrieval(
+                "harbor not evening",
+                "harbor not evening",
+                &state,
+                30,
+            )
+            .await;
+
+            assert_eq!(retrieval.photos.len(), 1);
+            assert_eq!(retrieval.photos[0].id, kept);
+            assert!(
+                retrieval.negative_applied.contains(&"evening".to_string()),
+                "the fused pass examined the concept"
+            );
+            let fused = retrieval
+                .outcomes
+                .iter()
+                .find(|o| o.tool == "fused")
+                .unwrap();
+            assert_eq!(fused.ids, vec![evicted]);
+            assert!(
+                retrieval
+                    .outcomes
+                    .iter()
+                    .all(|o| o.tool != "semantic_negation"),
+                "keyword coverage non-empty → no vector fallback for that concept"
+            );
+        }
+
+        /// §3.8 ATTRIBUTE kind: negated documents/screenshots become hard
+        /// `content_type !=` AND-clauses honoured by EVERY tool's union at the
+        /// final fetch — the LIKE-matched document/screenshot rows are
+        /// excised with no keyword-side substring dependence.
+        #[tokio::test]
+        async fn m5_negated_attributes_are_hard_exclusions() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            let normal = stage_m5(
+                &state.db,
+                "beach_day.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "beach day at the cove",
+                    auto_tags: "beach",
+                    is_favorite: false,
+                },
+            )
+            .await;
+            let doc = stage_m5(
+                &state.db,
+                "beach_report.pdf",
+                &M5Photo {
+                    content_type: "document",
+                    caption: "beach trip report page",
+                    auto_tags: "beach",
+                    is_favorite: false,
+                },
+            )
+            .await;
+            let screenshot = stage_m5(
+                &state.db,
+                "beach_shot.png",
+                &M5Photo {
+                    content_type: "screenshot",
+                    caption: "beach app window capture",
+                    auto_tags: "beach",
+                    is_favorite: false,
+                },
+            )
+            .await;
+
+            let body = call_chat(&state, "show beach photos, not documents, not screenshots").await;
+            let chunks = parse_ndjson(&body);
+            let r = result_chunk(&chunks);
+            let ids = photo_ids(&r);
+            assert_eq!(ids, vec![normal], "only the plain photo survives");
+            assert!(
+                !ids.contains(&doc) && !ids.contains(&screenshot),
+                "hard exclusions cut across every tool's union"
+            );
+            // is_trash / is_locked hard predicates stay literal in the SQL.
+            let text = r["text"].as_str().unwrap().to_string();
+            assert!(text.contains("Found 1 photos"), "{text}");
+        }
+
+        /// §3.8 favorite facet: `not favorites` keeps the fused keyword term
+        /// AND adds the hard `is_favorite = 0` exclusion; the pinned-favorite
+        /// contradiction ("my favorites, not favorites") deterministically
+        /// down-shifts to clarify instead of lying.
+        #[tokio::test]
+        async fn m5_not_favorites_hard_clause_and_contradiction() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+            let fav = stage_m5(
+                &state.db,
+                "best_sunset.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "beach sunset moment",
+                    auto_tags: "beach",
+                    is_favorite: true,
+                },
+            )
+            .await;
+            let plain = stage_m5(
+                &state.db,
+                "beach_morning.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "beach morning calm",
+                    auto_tags: "beach",
+                    is_favorite: false,
+                },
+            )
+            .await;
+
+            let body = call_chat(&state, "beach photos, not favorites").await;
+            let ids = photo_ids(&result_chunk(&parse_ndjson(&body)));
+            assert_eq!(ids, vec![plain], "the favorite is hard-excluded");
+            assert!(!ids.contains(&fav));
+
+            // Contradiction: favorites pinned AND negated → empty → clarify.
+            let body = call_chat(&state, "my favorites, not favorites").await;
+            let chunks = parse_ndjson(&body);
+            assert_eq!(photo_ids(&result_chunk(&chunks)), Vec::<i64>::new());
+            assert!(
+                result_chunk(&chunks)["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Could you clarify"),
+                "the contradictory ask down-shifts to clarify"
+            );
+        }
+
+        /// The quantifier guard: "not one of them" must not manufacture the
+        /// negative keyword "one" (which substring-matches "phone" and would
+        /// evict the phone photo — the pre-M5 behaviour regressed exactly
+        /// that way).
+        #[tokio::test]
+        async fn m5_pronoun_guard_protects_unrelated_rows() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool);
+            let phone = stage_m5(
+                &state.db,
+                "phone.jpg",
+                &M5Photo {
+                    content_type: "photo",
+                    caption: "an old phone with its charger",
+                    auto_tags: "device",
+                    is_favorite: false,
+                },
+            )
+            .await;
+
+            let body = call_chat(&state, "photos of the phone, not one of them").await;
+            let chunks = parse_ndjson(&body);
+            let r = result_chunk(&chunks);
+            assert_eq!(
+                photo_ids(&r),
+                vec![phone],
+                "the guarded phrase stayed inert"
+            );
+            assert!(
+                !r["text"].as_str().unwrap().contains("Could you clarify"),
+                "no fabricated clarify from the guard"
+            );
+        }
+
+        /// M4×M5 combined (§3.7 + §3.8): negated attribute INSIDE a focus
+        /// scope — "not screenshots in that trip" subtracts the facet within
+        /// the cluster universe (universe first, §2.5), no clarify.
+        #[tokio::test]
+        async fn m5_focus_scoped_negated_attribute() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+            let alice = sqlx::query("INSERT INTO people (name) VALUES ('Alice')")
+                .execute(&state.db)
+                .await
+                .unwrap()
+                .last_insert_rowid();
+            let mut ids = Vec::new();
+            for (name, ctype) in [
+                ("trip_shot.png", "screenshot"),
+                ("trip_scan.jpg", "screenshot"),
+                ("trip_real.jpg", "photo"),
+            ] {
+                let id = stage_m5(
+                    &state.db,
+                    name,
+                    &M5Photo {
+                        content_type: ctype,
+                        caption: "hawaii beach morning",
+                        auto_tags: "hawaii,beach",
+                        is_favorite: false,
+                    },
+                )
+                .await;
+                embed(&state.db, id, &[0.0, 1.0, 0.0, 0.0]).await;
+                sqlx::query("INSERT INTO photo_people (photo_id, person_id) VALUES (?, ?)")
+                    .bind(id)
+                    .bind(alice)
+                    .execute(&state.db)
+                    .await
+                    .unwrap();
+                ids.push(id);
+            }
+            sqlx::query("INSERT INTO agent_sessions (uuid, title) VALUES ('m5-focus', 'New Chat')")
+                .execute(&state.db)
+                .await
+                .unwrap();
+            let body1 = call_chat(&state, "hawaii beach photos").await;
+            let cluster_id = result_chunk(&parse_ndjson(&body1))["clusters"]
+                .as_array()
+                .unwrap()[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+            let res = crate::routes::agent::chat(
+                axum::extract::State(state.clone()),
+                axum::extract::Json(crate::models::AgentChatRequest {
+                    message: "not screenshots in that trip".to_string(),
+                    session_id: Some("m5-focus".to_string()),
+                    image_path: None,
+                    active_cluster_id: Some(cluster_id),
+                }),
+            )
+            .await
+            .expect("focused turn succeeds")
+            .into_response();
+            let bytes = http_body_util::BodyExt::collect(res.into_body())
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec();
+            let body2 = String::from_utf8(bytes).unwrap();
+            let r = result_chunk(&parse_ndjson(&body2));
+            assert_eq!(photo_ids(&r), vec![ids[2]], "scoped attribute exclusion");
+            assert_eq!(r["graph_mode"], json!(true));
+        }
+    }
+
     // ── Credentials: sessions, media tokens, the gate, sign-in throttling ──
 
     mod auth_tests {
