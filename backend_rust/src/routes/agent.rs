@@ -446,28 +446,72 @@ pub async fn chat(
     // Mode router (§3.2): deterministic-first. A summary request goes to
     // summary mode; otherwise a cheap probe (fused limit 5 + semantic 8) must
     // demonstrate a hit, or we down-shift to the clarify contract.
+    //
+    // ── Media-graph M4 (§3.7): focus-context injection ──
+    // A follow-up turn resolves against the session's persisted CLUSTERS, not
+    // the transcript (Intent §2.3): pure-attribute queries get the device
+    // aggregation, everything else semantic ranking inside the cluster
+    // universe. Summary turns never consume focus (summary stays graph-free,
+    // §3.6); an unknown/stale active_cluster_id degrades to the unfocused
+    // path — never an error.
+    let mut focus_seeds: Option<Vec<i64>> = None;
+    let mut focused_turn: Option<(agent_retrieval::Retrieval, Option<String>)> = None;
     if !is_summary_request {
-        let probe = agent_retrieval::probe_retrieval(&state, &query).await;
-        if probe.photos.is_empty()
-            && probe.top_semantic_score < agent_retrieval::CLARIFY_SCORE_FLOOR
-        {
-            push_clarification(&state, &session_id, &mut body_chunks).await;
-            return Ok((
-                [("Content-Type", "application/x-ndjson")],
-                body_chunks.join(""),
-            ));
+        let focus =
+            agent_retrieval::load_focus(&state, &session_id, payload.active_cluster_id.as_deref())
+                .await;
+        if let Some(focus) = focus {
+            focus_seeds = Some(focus.seed_ids.clone());
+            if agent_retrieval::is_device_attribute_followup(&query_lower) {
+                focused_turn = Some({
+                    let (retrieval, text) =
+                        agent_retrieval::device_answer(&state, &focus, &query).await;
+                    (retrieval, Some(text))
+                });
+            } else {
+                focused_turn =
+                    agent_retrieval::focused_retrieval(&state, &query, &query_lower, &focus, 30)
+                        .await
+                        .map(|retrieval| (retrieval, None));
+            }
         }
     }
+    let focus_turn = focused_turn.is_some();
 
-    // Note: the old inline query's `is_favorite` semantics (agent.rs:450-452:
-    // query contains "favorite"/"starred" → results must be favorites) are
-    // preserved centrally — `execute_retrieval` pins `is_favorite = 1` at the
-    // final row fetch, with `search_content` supplying the attribute facets.
-    let retrieval = agent_retrieval::execute_retrieval(&query, &query_lower, &state, 30).await;
+    let (retrieval, text_override) = match focused_turn {
+        // Focused turn: the focus-scoped retrieval already ran; the router
+        // probe is skipped (§3.7 — a focus hit must never down-shift to
+        // clarify) and the global pass below does not run.
+        Some((retrieval, text)) => (retrieval, text),
+        None => {
+            if !is_summary_request {
+                let probe = agent_retrieval::probe_retrieval(&state, &query).await;
+                if probe.photos.is_empty()
+                    && probe.top_semantic_score < agent_retrieval::CLARIFY_SCORE_FLOOR
+                {
+                    push_clarification(&state, &session_id, &mut body_chunks).await;
+                    return Ok((
+                        [("Content-Type", "application/x-ndjson")],
+                        body_chunks.join(""),
+                    ));
+                }
+            }
+
+            // Note: the old inline query's `is_favorite` semantics (agent.rs:450-452:
+            // query contains "favorite"/"starred" → results must be favorites) are
+            // preserved centrally — `execute_retrieval` pins `is_favorite = 1` at the
+            // final row fetch, with `search_content` supplying the attribute facets.
+            let retrieval =
+                agent_retrieval::execute_retrieval(&query, &query_lower, &state, 30).await;
+            (retrieval, None)
+        }
+    };
 
     // §3.2: an empty retrieval is the only hard down-shift signal — clarify
-    // instead of fabricating a summary row count.
-    if !is_summary_request && retrieval.photos.is_empty() {
+    // instead of fabricating a summary row count. A focused device turn may
+    // legitimately answer "nothing recorded" without photos; it never
+    // down-shifts (the focus scope already said what it could).
+    if !is_summary_request && retrieval.photos.is_empty() && !focus_turn {
         push_clarification(&state, &session_id, &mut body_chunks).await;
         return Ok((
             [("Content-Type", "application/x-ndjson")],
@@ -481,11 +525,13 @@ pub async fn chat(
     );
 
     let photo_count = retrieval.photos.len();
-    let response_text = if is_summary_request {
+    let response_text = if let Some(text) = text_override {
+        // §3.7 pure-attribute answer (device aggregation): ready-made text.
+        text
+    } else if is_summary_request {
         format!(
             "### Prism AI Library Summary & Timeline\n\nFound **{}** media items matching your search criteria (`{}`).\n\n- **Distribution**: Most photos were captured between recent trips and key events.\n- **Top Highlights**: Spatiotemporal clusters identify distinct photo groupings with complete metadata.",
-            photo_count,
-            query
+            photo_count, query
         )
     } else {
         let mut text = format!(
@@ -537,6 +583,25 @@ pub async fn chat(
     // clusters[top-3 hubs], universe_size}; clarify/summary rows leave the
     // column NULL.
     let photos_json: Option<String> = serde_json::to_string(&photos).ok();
+    // M4 (§3.7): on a focus turn the pointer rides the persisted payload.
+    // Cluster ids are per-derivation (c1..cN), so the CLIENT's id maps to the
+    // NEW cluster sharing the highest seed overlap with the resolved focus's
+    // seeds (documented §3.7 deviation — a naive pointer copy would dangle on
+    // the next turn). Overlap 0 / non-focus turns → null.
+    let active_pointer: Option<String> = if focus_turn {
+        focus_seeds.as_ref().and_then(|seeds| {
+            let mut best: Option<(&crate::services::cluster::Cluster, usize)> = None;
+            for c in &clusters {
+                let overlap = c.seed_ids.iter().filter(|s| seeds.contains(s)).count();
+                if overlap > 0 && best.map(|(_, b)| overlap > b).unwrap_or(true) {
+                    best = Some((c, overlap));
+                }
+            }
+            best.map(|(c, _)| c.id.clone())
+        })
+    } else {
+        None
+    };
     let graph_context_json: Option<String> = if is_focus {
         let mut persisted: Vec<Value> = Vec::with_capacity(clusters.len());
         for c in &clusters {
@@ -555,7 +620,7 @@ pub async fn chat(
         let graph_context = json!({
             "v": 1,
             "graph_mode": true,
-            "active_cluster_id": null,
+            "active_cluster_id": active_pointer,
             "clusters": persisted,
             "universe_size": universe_size
         });

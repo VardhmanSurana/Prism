@@ -130,11 +130,36 @@ fn like_group(qb: &mut QueryBuilder<'_, sqlx::Sqlite>, columns: &[&str], terms: 
     qb.push(")");
 }
 
+/// push_universe - Threads an explicit photo-id universe into a WHERE builder
+/// (media-graph M4 §3.7: focus-scoped tool legs). The universe filter is
+/// applied in-SQL BEFORE ordering/limit, so cap-truncation can never drop
+/// in-scope hits. The caller's hard `is_trash = 0 AND is_locked = 0`
+/// predicates are set before this call (D7: never parameterized).
+fn push_universe(qb: &mut QueryBuilder<'_, sqlx::Sqlite>, scope: Option<&[i64]>) {
+    if let Some(scope) = scope {
+        qb.push(" AND id IN (");
+        let mut sep = qb.separated(", ");
+        for id in scope {
+            sep.push_bind(*id);
+        }
+        qb.push(")");
+    }
+}
+
 /// like_ids - ids matching the LIKE group, capped and ordered deterministically.
-async fn like_ids(state: &AppState, columns: &[&str], terms: &[String], cap: usize) -> Vec<i64> {
+/// `scope` (M4 §3.7) restricts the universe FIRST — the ids are hard-predicated
+/// rows verified by the caller.
+async fn like_ids(
+    state: &AppState,
+    columns: &[&str],
+    terms: &[String],
+    cap: usize,
+    scope: Option<&[i64]>,
+) -> Vec<i64> {
     let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id FROM photos WHERE is_trash = 0 AND is_locked = 0",
     );
+    push_universe(&mut qb, scope);
     like_group(&mut qb, columns, terms);
     qb.push(" ORDER BY date_taken DESC, id ASC LIMIT ");
     qb.push_bind(cap as i64);
@@ -184,9 +209,74 @@ async fn run_semantic(
     }
 }
 
+/// run_semantic_scoped - M4 (§3.7): the semantic leg restricted to a focus
+/// universe. Ranking never widens the universe (filter FIRST, spec §2.5):
+/// engine present → cosine k-NN against the follow-up query embedding over
+/// the scope (`filtered_knn`, the D5 brute-force channel); engine absent (or
+/// an `embed_text` failure, e.g. staged-fixture dimension mismatch) →
+/// deterministic seed-centroid ordering over the same scope. Marked degraded
+/// when no engine contributed similarity so the tools chunk stays honest.
+async fn run_semantic_scoped(
+    state: &AppState,
+    positive_query: &str,
+    engine_present: bool,
+    raw_query: &str,
+    scope: &[i64],
+    k: usize,
+) -> ToolOutcome {
+    let tool = "semantic_search";
+    if raw_query.trim().is_empty() {
+        return ToolOutcome {
+            tool,
+            ids: vec![],
+            degraded: false,
+            skipped: Some("no semantic content in query".to_string()),
+        };
+    }
+    if !engine_present {
+        let ids = crate::services::agent_search::filtered_knn(&state.db, None, scope, k)
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        return ToolOutcome {
+            tool,
+            ids,
+            degraded: true,
+            skipped: None,
+        };
+    }
+    let qemb = crate::services::siglip::get_engine()
+        .ok()
+        .and_then(|e| e.embed_text(positive_query).ok());
+    let ids = match &qemb {
+        Some(q) => crate::services::agent_search::filtered_knn(&state.db, Some(q), scope, k)
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+        None => crate::services::agent_search::filtered_knn(&state.db, None, scope, k)
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+    };
+    ToolOutcome {
+        tool,
+        ids,
+        degraded: false,
+        skipped: None,
+    }
+}
+
 /// run_metadata - filename / caption / ai_summary / auto_tags (agent.rs:432-445
 /// shape, compiled-escaped). Covers the retired `search_captions` entry.
-async fn run_metadata(state: &AppState, terms: &[String], cap: usize) -> ToolOutcome {
+async fn run_metadata(
+    state: &AppState,
+    terms: &[String],
+    cap: usize,
+    scope: Option<&[i64]>,
+) -> ToolOutcome {
     let tool = "search_metadata";
     if terms.is_empty() {
         return ToolOutcome {
@@ -203,6 +293,7 @@ async fn run_metadata(state: &AppState, terms: &[String], cap: usize) -> ToolOut
             &["filename", "caption", "ai_summary", "auto_tags"],
             terms,
             cap,
+            scope,
         )
         .await,
         degraded: false,
@@ -211,7 +302,12 @@ async fn run_metadata(state: &AppState, terms: &[String], cap: usize) -> ToolOut
 }
 
 /// run_places - location / city / state / country.
-async fn run_places(state: &AppState, terms: &[String], cap: usize) -> ToolOutcome {
+async fn run_places(
+    state: &AppState,
+    terms: &[String],
+    cap: usize,
+    scope: Option<&[i64]>,
+) -> ToolOutcome {
     let tool = "search_places";
     if terms.is_empty() {
         return ToolOutcome {
@@ -223,7 +319,14 @@ async fn run_places(state: &AppState, terms: &[String], cap: usize) -> ToolOutco
     }
     ToolOutcome {
         tool,
-        ids: like_ids(state, &["location", "city", "state", "country"], terms, cap).await,
+        ids: like_ids(
+            state,
+            &["location", "city", "state", "country"],
+            terms,
+            cap,
+            scope,
+        )
+        .await,
         degraded: false,
         skipped: None,
     }
@@ -231,7 +334,12 @@ async fn run_places(state: &AppState, terms: &[String], cap: usize) -> ToolOutco
 
 /// run_people - tries every query token against `people` names, then gathers
 /// tagged photos through `photo_people`.
-async fn run_people(state: &AppState, terms: &[String], cap: usize) -> ToolOutcome {
+async fn run_people(
+    state: &AppState,
+    terms: &[String],
+    cap: usize,
+    scope: Option<&[i64]>,
+) -> ToolOutcome {
     let tool = "search_people";
     if terms.is_empty() {
         return ToolOutcome {
@@ -273,6 +381,14 @@ async fn run_people(state: &AppState, terms: &[String], cap: usize) -> ToolOutco
         sep.push_bind(*id);
     }
     qb.push(")");
+    if let Some(scope) = scope {
+        qb.push(" AND pp.photo_id IN (");
+        let mut sep = qb.separated(", ");
+        for id in scope {
+            sep.push_bind(*id);
+        }
+        qb.push(")");
+    }
     qb.push(" ORDER BY p.date_taken DESC, pp.photo_id ASC LIMIT ");
     qb.push_bind(cap as i64);
     let ids = qb
@@ -290,7 +406,12 @@ async fn run_people(state: &AppState, terms: &[String], cap: usize) -> ToolOutco
 
 /// run_events - `events.title` match (photos by `event_id`) + date-window match
 /// (a bare 4-digit year token hits the photos' own `date_taken` year).
-async fn run_events(state: &AppState, terms: &[String], cap: usize) -> ToolOutcome {
+async fn run_events(
+    state: &AppState,
+    terms: &[String],
+    cap: usize,
+    scope: Option<&[i64]>,
+) -> ToolOutcome {
     let tool = "search_events";
     if terms.is_empty() {
         return ToolOutcome {
@@ -359,7 +480,9 @@ async fn run_events(state: &AppState, terms: &[String], cap: usize) -> ToolOutco
         qb.push("STRFTIME('%Y', date_taken) = ")
             .push_bind(y.clone());
     }
-    qb.push(") ORDER BY date_taken DESC, id ASC LIMIT ");
+    qb.push(")");
+    push_universe(&mut qb, scope);
+    qb.push(" ORDER BY date_taken DESC, id ASC LIMIT ");
     qb.push_bind(cap as i64);
     let ids = qb
         .build_query_scalar::<i64>()
@@ -376,7 +499,12 @@ async fn run_events(state: &AppState, terms: &[String], cap: usize) -> ToolOutco
 
 /// run_ocr - ocr_text matching, trigram-index aware (FTS5 availability cached
 /// like the pre-extraction fused handler did).
-async fn run_ocr(state: &AppState, terms: &[String], cap: usize) -> ToolOutcome {
+async fn run_ocr(
+    state: &AppState,
+    terms: &[String],
+    cap: usize,
+    scope: Option<&[i64]>,
+) -> ToolOutcome {
     let tool = "search_ocr";
     if terms.is_empty() {
         return ToolOutcome {
@@ -401,14 +529,16 @@ async fn run_ocr(state: &AppState, terms: &[String], cap: usize) -> ToolOutcome 
                 .push_bind(like_pattern(t))
                 .push(" ESCAPE '\\'");
         }
-        qb.push(")) ORDER BY date_taken DESC, id ASC LIMIT ");
+        qb.push("))");
+        push_universe(&mut qb, scope);
+        qb.push(" ORDER BY date_taken DESC, id ASC LIMIT ");
         qb.push_bind(cap as i64);
         qb.build_query_scalar::<i64>()
             .fetch_all(&state.db)
             .await
             .unwrap_or_default()
     } else {
-        like_ids(state, &["ocr_text"], terms, cap).await
+        like_ids(state, &["ocr_text"], terms, cap, scope).await
     };
     ToolOutcome {
         tool,
@@ -430,6 +560,7 @@ async fn run_content(
     query_lower: &str,
     keyword_terms: &[String],
     cap: usize,
+    scope: Option<&[i64]>,
 ) -> (ToolOutcome, Vec<String>) {
     let tool = "search_content";
     let tokens: Vec<&str> = query_lower.split_whitespace().collect();
@@ -511,6 +642,7 @@ async fn run_content(
     let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id FROM photos WHERE is_trash = 0 AND is_locked = 0",
     );
+    push_universe(&mut qb, scope);
     let has_positive = !pos_nouns.is_empty() || contribute_favorites;
     if has_positive {
         qb.push(" AND (");
@@ -635,12 +767,64 @@ pub async fn execute_retrieval(
     state: &AppState,
     limit: usize,
 ) -> Retrieval {
+    execute_retrieval_core(query, query_lower, state, limit, None, &[]).await
+}
+
+/// execute_retrieval_in_scope - Media-graph M4 (§3.7): the focus-scoped
+/// variant. `scope` must contain hard-predicated ids (`is_trash = 0 AND
+/// is_locked = 0` — verified rows); the universe is applied FIRST, in-SQL per
+/// tool (spec §2.5: filter before ranking; cap-truncation can never
+/// drop in-scope hits). `extra_positive_terms` (focus hub labels, §3.7) are
+/// appended to the keyword scan terms — deduplicated, lowercase.
+pub async fn execute_retrieval_in_scope(
+    query: &str,
+    query_lower: &str,
+    state: &AppState,
+    limit: usize,
+    scope: &[i64],
+    extra_positive_terms: &[String],
+) -> Retrieval {
+    execute_retrieval_core(
+        query,
+        query_lower,
+        state,
+        limit,
+        Some(scope),
+        extra_positive_terms,
+    )
+    .await
+}
+
+async fn execute_retrieval_core(
+    query: &str,
+    query_lower: &str,
+    state: &AppState,
+    limit: usize,
+    scope: Option<&[i64]>,
+    extra_positive_terms: &[String],
+) -> Retrieval {
+    // An empty universe has no candidates by definition (the tool legs would
+    // each see `id IN ()`); callers never rely on this branch being reached.
+    if scope.map(|s| s.is_empty()).unwrap_or(false) {
+        return Retrieval {
+            photos: vec![],
+            matched_by: HashMap::new(),
+            outcomes: vec![],
+            negative_applied: vec![],
+        };
+    }
+
     // is_locked semantics: the old inline query pinned favorites whenever the
     // text contained "favorite"/"starred" (agent.rs:450-452). That AND-predicate
     // is reproduced centrally at the final row fetch.
     let pinned_favorite = query_lower.contains("favorite") || query_lower.contains("starred");
 
-    let (positives, mut negatives) = agent_terms(query);
+    let (mut positives, mut negatives) = agent_terms(query);
+    for term in extra_positive_terms {
+        if !positives.contains(term) {
+            positives.push(term.clone());
+        }
+    }
     let positive_query = positives.join(" ");
 
     let engine = crate::services::siglip::get_engine().ok();
@@ -653,13 +837,30 @@ pub async fn execute_retrieval(
 
     // Tools are independent read-only queries — join! them (§3.1 parallelism).
     let (semantic, metadata, places, people, events, ocr, content) = tokio::join!(
-        run_semantic(&tools, &positive_query, engine.is_some(), query),
-        run_metadata(state, &positives, cap),
-        run_places(state, &positives, cap),
-        run_people(state, &positives, cap),
-        run_events(state, &positives, cap),
-        run_ocr(state, &positives, cap),
-        run_content(state, query_lower, &positives, cap),
+        async {
+            match scope {
+                // M4 §3.7: universe-first scoped semantic leg (filter before
+                // ranking); k = limit so the ranked list can fill the response.
+                Some(scope) => {
+                    run_semantic_scoped(
+                        state,
+                        &positive_query,
+                        engine.is_some(),
+                        query,
+                        scope,
+                        limit.max(SEMANTIC_TOP_K),
+                    )
+                    .await
+                }
+                None => run_semantic(&tools, &positive_query, engine.is_some(), query).await,
+            }
+        },
+        run_metadata(state, &positives, cap, scope),
+        run_places(state, &positives, cap, scope),
+        run_people(state, &positives, cap, scope),
+        run_events(state, &positives, cap, scope),
+        run_ocr(state, &positives, cap, scope),
+        run_content(state, query_lower, &positives, cap, scope),
     );
     let (content_outcome, content_negatives): (ToolOutcome, Vec<String>) = content;
     negatives.extend(content_negatives);
@@ -762,7 +963,7 @@ pub async fn probe_retrieval(state: &AppState, query: &str) -> Probe {
     let keyword_ids =
         crate::services::fusion::keyword_ids(&state.db, &positives, &negatives, 5).await;
     // Attribute scan: only fires for content facets ("show my favorites" etc.).
-    let (content, _) = run_content(state, &query.to_lowercase(), &positives, 5).await;
+    let (content, _) = run_content(state, &query.to_lowercase(), &positives, 5, None).await;
 
     let mut photos = keyword_ids;
     photos.extend(content.ids);
@@ -865,4 +1066,361 @@ pub fn tools_progress_chunk(retrieval: &Retrieval, is_summary_request: bool) -> 
         // Honest negative-filter provenance: the terms the fused pass applied.
         "negative_applied": retrieval.negative_applied.clone(),
     })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Focus context injection (media-graph M4, docs/spec/media-graph.md §3.7)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Follow-up turns ("what phone did I use in that trip", "more from that
+// trip") resolve against the CLUSTERS, not the transcript (spec Intent §2.3).
+// The resolution is fully deterministic: no LLM/model calls in the enrichment
+// path (D4) — SigLIP `embed_text` is used only for the semantic ranking leg,
+// exactly like every other retrieval consumer.
+
+#[derive(Debug, Clone)]
+pub struct FocusContext {
+    pub label: String,
+    /// Photo ids the cluster was derived from (the focus universe core).
+    pub seed_ids: Vec<i64>,
+    /// Hub labels of the persisted cluster (persistence `hubs[].label`,
+    /// top-3 in write order) — the referent vocabulary appended as positive
+    /// terms (§3.7 hub-label enrichment).
+    pub hubs: Vec<String>,
+}
+
+/// load_focus - Resolves the client's active cluster id (§3.7) against the
+/// session's latest non-NULL `graph_context_json` (one indexed query on
+/// `session_id`). Tolerant decode; unknown/stale id → None and the turn simply
+/// runs unfocused — a stale focus can never abort a chat turn. The match is
+/// against the persisted `clusters[].id` array (the pointer the client echoes
+/// derives from that same array), NOT against the stored pointer, which is
+/// written for the FOLLOWING turn.
+pub async fn load_focus(
+    state: &AppState,
+    session_id: &str,
+    active_cluster_id: Option<&str>,
+) -> Option<FocusContext> {
+    let wanted = active_cluster_id?.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    let stored = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT graph_context_json FROM agent_messages \
+         WHERE session_id = ? AND graph_context_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    let text = stored?;
+    let ctx: serde_json::Value = serde_json::from_str(&text).ok()?;
+    for cluster in ctx
+        .get("clusters")
+        .and_then(|c| c.as_array())
+        .into_iter()
+        .flatten()
+    {
+        if cluster.get("id").and_then(|v| v.as_str()) != Some(wanted) {
+            continue;
+        }
+        let seed_ids: Vec<i64> = cluster
+            .get("seed_ids")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_i64()).collect())
+            .unwrap_or_default();
+        if seed_ids.is_empty() {
+            break; // seeds decode empty → unusable focus, degrade unfocused
+        }
+        let hubs: Vec<String> = cluster
+            .get("hubs")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|h| h.get("label").and_then(|v| v.as_str()))
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Some(FocusContext {
+            label: cluster
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            seed_ids,
+            hubs,
+        });
+    }
+    tracing::debug!(
+        session_id,
+        "active_cluster_id `{}` not found in the stored graph context; running unfocused",
+        wanted
+    );
+    None
+}
+
+/// hub_positive_terms - The focus clusters' hub labels as positive keyword
+/// terms (§3.7 "append focus clusters' hub labels as positive terms"). Lowercase
+/// alphanumeric fragments, ≥ 3 chars, deduplicated, insertion order —
+/// deterministic.
+pub fn hub_positive_terms(focus: &FocusContext) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for label in &focus.hubs {
+        let mut token = String::new();
+        for c in label.chars() {
+            if c.is_alphanumeric() {
+                token.push(c.to_ascii_lowercase());
+            } else if !token.is_empty() {
+                if token.chars().count() >= 3
+                    && !out.contains(&token)
+                    && !STOPWORDS.contains(&token.as_str())
+                {
+                    out.push(token.clone());
+                }
+                token.clear();
+            }
+        }
+        if token.chars().count() >= 3
+            && !out.contains(&token)
+            && !STOPWORDS.contains(&token.as_str())
+        {
+            out.push(token);
+        }
+    }
+    out.truncate(8);
+    out
+}
+
+/// Focus-context device vocabulary (§3.7 pure-attribute detector): query
+/// tokens that survive the referent-trim below and all name the capture
+/// device chain — the turn asks "what phone / camera / model", so the answer
+/// is an aggregation over the focus scope's EXIF columns, not a search.
+const DEVICE_NOUNS: &[&str] = &[
+    "phone", "phones", "camera", "cameras", "device", "devices", "model", "brand", "make", "lens",
+    "gear",
+];
+
+/// is_device_attribute_followup - The §3.7 pure-attribute detector.
+/// Deterministic: after stripping STOPWORDS and the referent/function words,
+/// the query must be NON-empty and entirely ⊆ DEVICE_NOUNS.
+/// "what phone did I use in that trip" → {phone} → device path;
+/// "more from that trip" → {} (semantic path);
+/// "not screenshots in that trip" → {screenshots} ∉ DEVICE_NOUNS → semantic.
+pub fn is_device_attribute_followup(query_lower: &str) -> bool {
+    let aux: &[&str] = &[
+        "what", "when", "which", "how", "was", "were", "is", "did", "do", "does", "i", "my",
+        "this", "that", "these", "those", "it", "its", "use", "used", "using", "in", "for", "from",
+        "trip", "day", "days", "event", "place", "time", "vacation", "holiday", "weekend", "more",
+        "there", "year", "date", "month", "take", "takes", "taken", "to", "a", "an", "the", "of",
+        "on", "at", "with", "and", "or", "here", "not", "no", "any", "all", "of",
+    ];
+    let mut leftover = false;
+    for raw in query_lower.split_whitespace() {
+        let w: String = raw.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        if w.is_empty() || STOPWORDS.contains(&w.as_str()) || aux.contains(&w.as_str()) {
+            continue;
+        }
+        if !DEVICE_NOUNS.contains(&w.as_str()) {
+            return false;
+        }
+        leftover = true;
+    }
+    leftover
+}
+
+/// device_answer - The §3.7 pure-attribute turn: aggregate
+/// `exif_model` / `exif_make` over the focus scope (hard-predicated rows only)
+/// and answer with the dominant device. Returns the retrieval (synthetic
+/// `search_content` outcome, so the tools chunk stays an honest transcript)
+/// plus the answer text. Never clarifies: an empty device facet gets an
+/// honest "nothing recorded" text with no photos.
+pub async fn device_answer(
+    state: &AppState,
+    focus: &FocusContext,
+    _query: &str,
+) -> (Retrieval, String) {
+    // V₁ = seed ids ∩ hard-predicated rows (universe first, spec §2.5/§3.7).
+    let scope_ids: Vec<i64> = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM photos WHERE is_trash = 0 AND is_locked = 0 AND id IN (SELECT value FROM json_each(?)) ORDER BY date_taken DESC, id ASC",
+    )
+    .bind(serde_json::to_string(&focus.seed_ids).unwrap_or_else(|_| "[]".to_string()))
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, exif_model, exif_make FROM photos \
+         WHERE is_trash = 0 AND is_locked = 0 AND id IN (SELECT value FROM json_each(?)) \
+         ORDER BY date_taken DESC, id ASC",
+    )
+    .bind(serde_json::to_string(&scope_ids).unwrap_or_else(|_| "[]".to_string()))
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    // Aggregate (model, make) pairs: count desc, then label asc — deterministic.
+    // COUNT happens in one pass; ties break alphabetically on the display label.
+    let mut counts: Vec<(String, Vec<i64>)> = Vec::new();
+    for (id, model, make) in &rows {
+        let model = model.clone().unwrap_or_default();
+        let make = make.clone().unwrap_or_default();
+        if model.is_empty() && make.is_empty() {
+            continue;
+        }
+        let label = if model.is_empty() {
+            make.clone()
+        } else if make.is_empty() || model.to_lowercase().contains(&make.to_lowercase()) {
+            model.clone()
+        } else {
+            format!("{} {}", make, model)
+        };
+        match counts.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, ids)) => ids.push(*id),
+            None => counts.push((label, vec![*id])),
+        }
+    }
+    counts.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+
+    let total = rows.len();
+    let device_ids: Vec<i64> = counts
+        .first()
+        .map(|(_, ids)| ids.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .take(30)
+        .collect();
+    let mut photos: Vec<Photo> = Vec::new();
+    if !device_ids.is_empty() {
+        let mut qb = QueryBuilder::<sqlx::Sqlite>::new(&format!(
+            "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0",
+            PHOTO_LIST_COLUMNS
+        ));
+        qb.push(" AND id IN (");
+        let mut sep = qb.separated(", ");
+        for id in &device_ids {
+            sep.push_bind(*id);
+        }
+        qb.push(") ORDER BY date_taken DESC, id ASC");
+        photos = qb
+            .build_query_as::<Photo>()
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+    }
+
+    let text = match counts.first() {
+        Some((label, ids)) => format!(
+            "Shot on {} · {} of {} photos in {}.",
+            label,
+            ids.len(),
+            total,
+            focus.label
+        ),
+        None => format!(
+            "I couldn't find any camera make or model recorded across the {} photos in {}.",
+            total, focus.label
+        ),
+    };
+
+    let matched_by: HashMap<i64, Vec<&'static str>> = device_ids
+        .iter()
+        .map(|id| (*id, vec!["search_content"]))
+        .collect();
+    let outcome = ToolOutcome {
+        tool: "search_content",
+        ids: device_ids.clone(),
+        degraded: false,
+        skipped: if device_ids.is_empty() {
+            Some("no camera make/model recorded in scope".to_string())
+        } else {
+            None
+        },
+    };
+    (
+        Retrieval {
+            photos,
+            matched_by,
+            outcomes: vec![outcome],
+            negative_applied: vec![],
+        },
+        text,
+    )
+}
+
+/// focused_retrieval - The §3.7 semantic turn: rank within the focus universe
+/// FIRST (filter before ranking, §2.5), then run the §3.1 tools restricted to
+/// that universe (`execute_retrieval_in_scope`), union and return. Returns
+/// None (caller falls through to the global pass) when the scope yields
+/// nothing at all after one gated widening of the universe to the seeds'
+/// centroid k-NN — a follow-up can never dead-end into a fabricated clarify.
+pub async fn focused_retrieval(
+    state: &AppState,
+    query: &str,
+    query_lower: &str,
+    focus: &FocusContext,
+    limit: usize,
+) -> Option<Retrieval> {
+    // V₁: seed ids ∩ hard-predicated rows (verified via SQL, D7).
+    let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id FROM photos WHERE is_trash = 0 AND is_locked = 0 AND id IN (",
+    );
+    let mut sep = qb.separated(", ");
+    for id in &focus.seed_ids {
+        sep.push_bind(*id);
+    }
+    qb.push(")");
+    let v1: Vec<i64> = qb
+        .build_query_scalar::<i64>()
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+    if v1.is_empty() {
+        return None;
+    }
+
+    let extra = hub_positive_terms(focus);
+    let mut retrieval =
+        execute_retrieval_in_scope(query, query_lower, state, limit, &v1, &extra).await;
+    if retrieval.photos.is_empty() {
+        // Gated widening (§3.5 repeats the rule): V₂ = the seeds' centroid
+        // k-NN (≤128) within the session's library — the universe is computed
+        // BEFORE any ranking below floor thresholds. `filtered_knn` seeds
+        // centroid-mode, so its own hard predicates keep D7 intact.
+        let widened: Vec<i64> =
+            crate::services::agent_search::filtered_knn(&state.db, None, &focus.seed_ids, 128)
+                .await
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+        if !widened.is_empty() && widened != v1 {
+            retrieval =
+                execute_retrieval_in_scope(query, query_lower, state, limit, &widened, &extra)
+                    .await;
+        }
+        if retrieval.photos.is_empty() {
+            return None;
+        }
+    }
+
+    // Semantic rank first, then the unscored remainder in date order (the SQL
+    // default) — a deterministic final order for a referential follow-up.
+    let ranked: Vec<i64> = retrieval
+        .outcomes
+        .iter()
+        .find(|o| o.tool == "semantic_search")
+        .map(|o| o.ids.clone())
+        .unwrap_or_default();
+    if !ranked.is_empty() {
+        retrieval.photos.sort_by_key(|p| {
+            let rank = ranked
+                .iter()
+                .position(|id| *id == p.id)
+                .unwrap_or(usize::MAX);
+            (rank, p.id)
+        });
+    }
+    Some(retrieval)
 }

@@ -2479,6 +2479,7 @@ mod server_enhancement_tests {
                     message: message.to_string(),
                     session_id: Some("m1-router-session".to_string()),
                     image_path: image_path.map(|s| s.to_string()),
+                    active_cluster_id: None,
                 }),
             )
             .await
@@ -3848,6 +3849,7 @@ mod server_enhancement_tests {
                     message: message.to_string(),
                     session_id: Some(session_id.to_string()),
                     image_path: None,
+                    active_cluster_id: None,
                 }),
             )
             .await
@@ -4143,6 +4145,430 @@ mod server_enhancement_tests {
                 "negated concept subtracts the matched photo from the node set"
             );
             assert!(node_ids(&out).contains(&format!("p:{filler_id}")));
+        }
+    }
+
+    // ── Media graph M4: focus-context injection + referent follow-ups ───────
+    // docs/spec/media-graph.md §3.7 (device attribute turns, semantic turns,
+    // router interplay, persistence pointer chain, byte-identity regression).
+
+    mod media_graph_m4_tests {
+        use serde_json::{json, Value};
+        use std::sync::Arc;
+
+        use axum::response::IntoResponse;
+
+        use super::create_test_state;
+        use crate::db::init_db;
+        use crate::AppState;
+
+        /// A staged photo row carrying every column the focus turns read.
+        struct M4Photo {
+            content_type: &'static str,
+            caption: &'static str,
+            auto_tags: &'static str,
+        }
+
+        async fn stage_m4(pool: &crate::db::DbPool, filename: &str, p: &M4Photo) -> i64 {
+            sqlx::query(
+                "INSERT INTO photos (filename, path, width, height, aspect_ratio, \
+                 caption, ai_summary, auto_tags, content_type, file_type, \
+                 is_favorite, is_locked, is_trash, date_taken) \
+                 VALUES (?, ?, 100, 100, 1.0, ?, ?, ?, ?, 'image', 0, 0, 0, '2026-01-01T10:00:00Z')",
+            )
+            .bind(filename)
+            .bind(format!("/lib/{}", filename))
+            .bind(p.caption)
+            .bind(p.caption)
+            .bind(p.auto_tags)
+            .bind(p.content_type)
+            .execute(pool)
+            .await
+            .unwrap()
+            .last_insert_rowid()
+        }
+
+        async fn embed(pool: &crate::db::DbPool, id: i64, v: &[f32]) {
+            let blob = crate::services::agent_search::encode_f32_slice_to_blob(v);
+            sqlx::query("UPDATE photos SET embedding_blob = ? WHERE id = ?")
+                .bind(blob)
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        async fn stage_person(pool: &crate::db::DbPool, name: &str) -> i64 {
+            sqlx::query("INSERT INTO people (name) VALUES (?)")
+                .bind(name)
+                .execute(pool)
+                .await
+                .unwrap()
+                .last_insert_rowid()
+        }
+
+        async fn tag_people(pool: &crate::db::DbPool, photo_id: i64, person_id: i64) {
+            sqlx::query("INSERT INTO photo_people (photo_id, person_id) VALUES (?, ?)")
+                .bind(photo_id)
+                .bind(person_id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        async fn set_exif(pool: &crate::db::DbPool, id: i64, make: &str, model: &str) {
+            sqlx::query("UPDATE photos SET exif_make = ?, exif_model = ? WHERE id = ?")
+                .bind(make)
+                .bind(model)
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        async fn ensure_session(pool: &crate::db::DbPool, session_id: &str) {
+            sqlx::query("INSERT INTO agent_sessions (uuid, title) VALUES (?, ?)")
+                .bind(session_id)
+                .bind("New Chat")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        /// call_chat_focused - Drives `agent::chat` with the M4 field; asserts
+        /// the NDJSON content-type invariant and returns the body string.
+        async fn call_chat_focused(
+            state: &std::sync::Arc<AppState>,
+            session_id: &str,
+            message: &str,
+            active_cluster_id: Option<&str>,
+        ) -> String {
+            let res = crate::routes::agent::chat(
+                axum::extract::State(state.clone()),
+                axum::extract::Json(crate::models::AgentChatRequest {
+                    message: message.to_string(),
+                    session_id: Some(session_id.to_string()),
+                    image_path: None,
+                    active_cluster_id: active_cluster_id.map(|s| s.to_string()),
+                }),
+            )
+            .await
+            .expect("chat handler succeeds")
+            .into_response();
+
+            assert_eq!(
+                res.headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/x-ndjson"),
+                "the chat response must stay application/x-ndjson (M4 regression)"
+            );
+            let bytes = http_body_util::BodyExt::collect(res.into_body())
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec();
+            String::from_utf8(bytes).expect("chat body is utf8")
+        }
+
+        fn parse_ndjson(body: &str) -> Vec<Value> {
+            body.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).expect("chunk parses as JSON"))
+                .collect()
+        }
+
+        fn result_chunk(chunks: &[Value]) -> Value {
+            chunks
+                .iter()
+                .find(|c| c["type"] == json!("result"))
+                .cloned()
+                .expect("a result chunk exists")
+        }
+
+        async fn last_graph_context(state: &Arc<AppState>, session_id: &str) -> Option<Value> {
+            let (stored,): (Option<String>,) = sqlx::query_as(
+                "SELECT graph_context_json FROM agent_messages \
+                 WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+            )
+            .bind(session_id)
+            .fetch_one(&state.db)
+            .await
+            .ok()?;
+            stored.and_then(|s| serde_json::from_str(&s).ok())
+        }
+
+        /// stage_fixture - The shared referent corpus: three photos inside one
+        /// cluster (identical one-hot embeddings + a shared Alice hub), all
+        /// matched by the turn-1 keyword query. Deterministic across fresh
+        /// databases, so byte-identity comparisons are stable.
+        async fn stage_fixture(pool: &crate::db::DbPool) -> Vec<i64> {
+            let alice = stage_person(pool, "Alice").await;
+            let mut ids = Vec::new();
+            for (name, caption) in [
+                ("trip_1.jpg", "hawaii beach morning"),
+                ("trip_2.jpg", "hawaii beach afternoon"),
+                ("trip_3.jpg", "hawaii beach night"),
+            ] {
+                let p = M4Photo {
+                    content_type: "photo",
+                    caption,
+                    auto_tags: "hawaii,beach",
+                };
+                let id = stage_m4(pool, name, &p).await;
+                embed(pool, id, &[0.0, 1.0, 0.0, 0.0]).await;
+                tag_people(pool, id, alice).await;
+                ids.push(id);
+            }
+            ids
+        }
+
+        /// Turn 1 for any fresh fixture establishes a stored graph context so
+        /// a follow-up turn can resolve a cluster id; returns the body plus
+        /// the first derived cluster id.
+        async fn turn_one_then_cluster_id(
+            state: &Arc<AppState>,
+            pool: &crate::db::DbPool,
+            session: &str,
+        ) -> (String, String) {
+            ensure_session(pool, session).await;
+            let body = call_chat_focused(state, session, "hawaii beach photos", None).await;
+            let chunks = parse_ndjson(&body);
+            let clusters = result_chunk(&chunks)["clusters"]
+                .as_array()
+                .cloned()
+                .expect("turn 1 derives clusters");
+            assert_eq!(chunks.len(), 2);
+            (
+                body,
+                clusters[0]["id"]
+                    .as_str()
+                    .expect("cluster id string")
+                    .to_string(),
+            )
+        }
+
+        /// Byte-identity gate (§3.7 "absent → behaviour identical"): a NULL
+        /// active_cluster_id and an UNKNOWN id (with no stored context at all)
+        /// must produce byte-identical NDJSON across two identical fixtures.
+        #[tokio::test]
+        async fn m4_absent_or_unknown_focus_is_byte_identical() {
+            let pool_a = init_db("sqlite::memory:").await.unwrap();
+            let state_a = create_test_state(pool_a);
+            stage_fixture(&state_a.db).await;
+            ensure_session(&state_a.db, "m4-reg").await;
+            let body_none =
+                call_chat_focused(&state_a, "m4-reg", "hawaii beach photos", None).await;
+
+            let pool_b = init_db("sqlite::memory:").await.unwrap();
+            let state_b = create_test_state(pool_b);
+            stage_fixture(&state_b.db).await;
+            ensure_session(&state_b.db, "m4-reg").await;
+            let body_unknown =
+                call_chat_focused(&state_b, "m4-reg", "hawaii beach photos", Some("c999")).await;
+
+            assert_eq!(body_none, body_unknown, "stale id, no context: identical");
+        }
+
+        /// The §3.7 device gate: "what phone did I use in that trip" resolves
+        /// against the cluster's scope and its EXIF columns — deterministic
+        /// aggregation, no clarify, no global search results.
+        #[tokio::test]
+        async fn m4_device_referent_turn() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+            let ids = stage_fixture(&state.db).await;
+            set_exif(&state.db, ids[0], "Apple", "iPhone 15").await;
+            set_exif(&state.db, ids[1], "Apple", "iPhone 15").await;
+            set_exif(&state.db, ids[2], "Google", "Pixel 8").await;
+
+            let (body1, cluster_id) = turn_one_then_cluster_id(&state, &pool, "m4-device").await;
+            assert!(!body1.is_empty(), "turn 1 body is non-empty");
+
+            let body2 = call_chat_focused(
+                &state,
+                "m4-device",
+                "what phone did I use in that trip",
+                Some(&cluster_id),
+            )
+            .await;
+            let chunks = parse_ndjson(&body2);
+            assert!(
+                chunks.len() >= 2 && chunks[0]["type"] == json!("progress"),
+                "device turn emits the honest tools chunk first"
+            );
+            let r = result_chunk(&chunks);
+            let text = r["text"].as_str().unwrap();
+            assert!(
+                text.contains("Shot on") && text.contains("iPhone 15"),
+                "device answer names the dominant model: {text}"
+            );
+            assert!(
+                text.contains("2 of 3 photos in"),
+                "device facet says how many of the scope: {text}"
+            );
+            let photos = r["photos"].as_array().unwrap();
+            assert_eq!(
+                photos.len(),
+                2,
+                "only the top-device photos ride the answer"
+            );
+            let photo_ids: Vec<i64> = photos.iter().map(|p| p["id"].as_i64().unwrap()).collect();
+            assert_eq!(
+                photo_ids,
+                vec![ids[0], ids[1]],
+                "Pixel 8 excised, date order kept"
+            );
+        }
+
+        /// The §3.7 semantic gate: "more from that trip" ranks within the
+        /// cluster universe — the probe never down-shifts to clarify and the
+        /// results stay inside the seeds.
+        #[tokio::test]
+        async fn m4_semantic_referent_stays_in_scope() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+            let ids = stage_fixture(&state.db).await;
+            let (body1, cluster_id) = turn_one_then_cluster_id(&state, &pool, "m4-sem").await;
+            let _ = body1;
+
+            let body2 =
+                call_chat_focused(&state, "m4-sem", "more from that trip", Some(&cluster_id)).await;
+            let chunks = parse_ndjson(&body2);
+            let r = result_chunk(&chunks);
+            assert_eq!(r["type"], json!("result"));
+            let photos = r["photos"].as_array().unwrap();
+            assert_eq!(photos.len(), 3, "scoped turn returns the cluster scope");
+            let photo_ids: std::collections::BTreeSet<i64> =
+                photos.iter().map(|p| p["id"].as_i64().unwrap()).collect();
+            let seeded: std::collections::BTreeSet<i64> = ids.into_iter().collect();
+            assert!(
+                photo_ids.is_subset(&seeded),
+                "results ⊆ focus seeds — never global search results"
+            );
+            assert!(
+                r["text"].as_str().unwrap().contains("Found 3 photos"),
+                "focused semantic turn uses the standard result text"
+            );
+            assert_eq!(r["graph_mode"], json!(true), "focus chunks stay graphed");
+        }
+
+        /// A stale id with an existing context degrades to the unfocused
+        /// global path — byte-identical to a fresh fixture answering the same
+        /// query, and never a 500.
+        #[tokio::test]
+        async fn m4_stale_focus_after_context_degrades_unfocused() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+            stage_fixture(&state.db).await;
+            let (body1, _cluster_id) = turn_one_then_cluster_id(&state, &pool, "m4-stale").await;
+
+            let body2 =
+                call_chat_focused(&state, "m4-stale", "hawaii beach photos", Some("c999")).await;
+            assert_eq!(
+                body1, body2,
+                "unknown id after a stored context: unwound to the unfocused turn"
+            );
+        }
+
+        /// The persistence pointer chain (§3.7 + documented deviation): the
+        /// follow-up turn's graph row carries active_cluster_id mapped to the
+        /// NEW derivation's cluster id; get_session round-trips it.
+        #[tokio::test]
+        async fn m4_pointer_chain_per_derivation() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+            let ids = stage_fixture(&state.db).await;
+            set_exif(&state.db, ids[0], "Apple", "iPhone 15").await;
+            set_exif(&state.db, ids[1], "Apple", "iPhone 15").await;
+            set_exif(&state.db, ids[2], "Google", "Pixel 8").await;
+
+            let (body1, cluster_id) = turn_one_then_cluster_id(&state, &pool, "m4-pointer").await;
+            let _ = body1;
+
+            call_chat_focused(
+                &state,
+                "m4-pointer",
+                "what phone did I use in that trip",
+                Some(&cluster_id),
+            )
+            .await;
+
+            let ctx = last_graph_context(&state, "m4-pointer")
+                .await
+                .expect("device turn persists a graph row");
+            assert_eq!(
+                ctx["active_cluster_id"],
+                json!(cluster_id),
+                "the pointer maps onto the newest derivation (shared seeds)"
+            );
+            let persisted = ctx["clusters"].as_array().unwrap();
+            let seeds: Vec<i64> = persisted[0]["seed_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_i64().unwrap())
+                .collect();
+            assert_eq!(
+                seeds,
+                vec![ids[0], ids[1]],
+                "the new context covers exactly the device-matching rows"
+            );
+            assert_eq!(ctx["universe_size"], json!(2));
+
+            let session_json: Value = crate::routes::agent::get_session(
+                axum::extract::State(state.clone()),
+                axum::extract::Path("m4-pointer".to_string()),
+            )
+            .await
+            .unwrap()
+            .0;
+            let msgs = session_json["messages"].as_array().unwrap();
+            let last = msgs
+                .iter()
+                .rev()
+                .find(|m| m["role"] == json!("assistant"))
+                .unwrap();
+            let gc = last["graph_context"].as_object().expect("decoded context");
+            assert_eq!(
+                gc["active_cluster_id"],
+                json!(cluster_id),
+                "get_session round-trips the mapped pointer"
+            );
+        }
+
+        /// Summary turns never consume focus (§3.6 contract carries into M4):
+        /// the summary answer stays graph-free and the graph context column
+        /// stays untouched for the summary row.
+        #[tokio::test]
+        async fn m4_summary_ignores_focus() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let state = create_test_state(pool.clone());
+            stage_fixture(&state.db).await;
+            let (_body1, cluster_id) = turn_one_then_cluster_id(&state, &pool, "m4-sum").await;
+
+            let body =
+                call_chat_focused(&state, "m4-sum", "summarize my library", Some(&cluster_id))
+                    .await;
+            let r = result_chunk(&parse_ndjson(&body));
+            assert!(
+                r["text"].as_str().unwrap().contains("Library Summary"),
+                "summary path unchanged"
+            );
+            assert!(r.get("clusters").is_none(), "summary has no clusters");
+
+            let (stored,): (Option<String>,) = sqlx::query_as(
+                "SELECT graph_context_json FROM agent_messages \
+                 WHERE session_id = 'm4-sum' AND role = 'assistant' \
+                 ORDER BY id DESC LIMIT 1",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+            assert!(
+                stored.is_none(),
+                "summary turns never write graph context (the focus row predates)"
+            );
         }
     }
 

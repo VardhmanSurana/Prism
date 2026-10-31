@@ -8,6 +8,12 @@ pub struct AgentChatRequest {
     pub message: String,
     pub session_id: Option<String>,
     pub image_path: Option<String>,
+    /// Media-graph M4 (§3.7): the cluster id the client currently has active in
+    /// the graph view. Absent/unknown → the turn runs unfocused (byte-identical
+    /// to the pre-M4 behaviour), never an error — stale focus degrades
+    /// gracefully.
+    #[serde(default)]
+    pub active_cluster_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
