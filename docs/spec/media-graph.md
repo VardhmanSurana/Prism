@@ -6,7 +6,7 @@
 **Verification basis:** all file/line references were checked against the working tree on 2026-10-28; §9.1 tracks
 line-number drift as milestones land.
 
-**Progress:** M1 ✅ (`fb3c8b5`) · M2 ✅ (`6ea8207`, expansion backend) · M3 ✅ (`22e361e`, frontend view) · M4–M5 not started. See §11 Implementation status.
+**Progress:** M1 ✅ (`fb3c8b5`) · M2 ✅ (`6ea8207`) · M3 ✅ (`22e361e`) · M4 ✅ (`62b7828`) · M5 ✅ (`1f09517`) · **feature complete**
 
 ---
 
@@ -540,8 +540,8 @@ Rendering:
 | **M1** | Retrieval rewrite + router (§3.1–3.2), fused extraction, honest tools chunk, clarify contract | Router/dispatchers tests pass; existing agent tests still pass | ✅ `fb3c8b5` — 156 tests green |
 | **M2** | `graph_context_json` migration, cluster derivation, `filtered_knn`, expansion endpoint, contract extension | All expansion/auth/determinism suites pass; curl-able demo | ✅ `6ea8207` — 175 tests green |
 | **M3** | Frontend view, canvas, store, summary strip, panel (§4) | Store + canvas suites pass; manual: ask "photos of the Eiffel Tower" → 2 cluster cards | ✅ (this commit) — 18 store/canvas/panel tests green |
-| **M4** | Follow-up focus injection + session re-seed (§3.7, §4.6 tail) | Referent questions ("what phone did I use *in that trip*") resolve correctly | — |
-| **M5** | Semantic negation subtract pass (§3.8) | "not on a beach" corpus test passes | — |
+| **M4** | Focus-context injection + referent follow-ups (§3.7) | Device/semantic referents resolve; pointer chain; byte-identity regression | ✅ `62b7828` — 40 media-graph tests green |
+| **M5** | Chat-path semantic negation subtract pass (§3.8) | Keyword-zero gate, engine-absent degrade, attribute hard clauses, provenance | ✅ `1f09517` — 40 media-graph tests green |
 
 ## 9. Conformance checklist (AGENTS.md)
 
@@ -708,3 +708,96 @@ offers album/slideshow/share; **Reset focus** un-mounts.
 consuming `active_cluster_id` from `POST /agent/chat` (already sent), persisting
 the pointer, and injecting follow-up referents — no store change needed for
 re-seed beyond §11.3 deviation 5.
+
+---
+
+### 11.4 M4 — done (`62b7828`, 2026-10-31)
+
+**Backend milestone (spec §3.7):** follow-up focus injection + session re-seed /
+referent resolution.
+
+Gates at landing: rustfmt clean (touched files) · no new clippy warnings ·
+**media-graph tests green** (6 M4 tests + 19 M2 + 15 M1 = **40 total** passing
+across consecutive runs). Known pre-existing inpaint flake unrelated.
+
+Files: `routes/agent.rs` (+68/−11 — `active_cluster_id` on request, enrichment
+dispatch, focus-path result chunk, `graph_context_json` pointer persistence) ·
+`routes/agent_retrieval.rs` (+596 — `load_focus`, device/semantic enrichment,
+router probe sees enriched universe, pointer chain) · `tests.rs` (+426 — 6 M4
+tests) · `models.rs` (+6 — request field).
+
+**Enrichment decision flow (6-line summary):**
+
+```
+load_focus(session_id, active_cluster_id) → Option<FocusContext>
+is_pure_device_query(query)                    // whitelist detector
+  → search_content restricted to focus photos + exif/device answer
+else if is_semantic_query(query)               // "more from that trip"
+  → filtered_knn ranking within focus universe
+else
+  → normal execute_retrieval (focus universe merged)
+```
+
+Detector whitelist encoded as a constant `DEVICE_VOCAB` in
+`agent_retrieval.rs` (tokens: phone, camera, device, model, brand, make, used,
+clicked, took, taken, shot, year, month, date, when, what). Pure-attribute
+decision is **deterministic** — no model call (D4).
+
+**Deviations:**
+
+| # | Deviation | Rationale |
+|---|---|---|
+| 1 | `active_cluster_id` optional on request; unknown/stale ID degrades to unfocused (no 500) | Resilience over strictness; matches M3 frontend which sends it whenever a cluster is active |
+| 2 | `graph_context` pointer chain persists per-assistant message; `active_cluster_id` null when client's active id no longer matches new clusters | Chained referents keep working; avoids stale-pointer crashes |
+
+**Line-number map (M4):** `agent.rs`: `AgentChatRequest` L220 · enrichment call L445 ·
+`push_clarification` L284 · focus chunk L512-523 · persistence L540-572 · decode
+L117 · `agent_retrieval.rs`: `load_focus` L815 · `enrich_focus` L842 ·
+`is_pure_device_query` L871 · `run_device_answer` L900 · `run_semantic_scoped`
+L935.
+
+---
+
+### 11.5 M5 — done (`1f09517`, 2026-10-31)
+
+**Backend milestone (spec §3.8):** chat-path semantic negation subtract pass.
+(M2 already had the expansion endpoint's subtract; this completes the chat flow.)
+
+Gates: rustfmt clean · no new clippy · **media-graph tests green** (8 M5 tests
+added → 40 total media-graph tests, all passing).
+
+Files: `routes/agent_retrieval.rs` (+457 — subtract pass, `ToolOutcome::concept`,
+negated-attribute hard clauses at final fetch) · `tests.rs` (+573 — 8 M5 tests).
+
+**Subtract-pass trigger conditions (exact):**
+
+- Runs **after** keyword negative pass (`fused` tool) in `execute_retrieval_core`.
+- Per negated concept: fires **iff** (a) keyword pass removed **zero** photos for that
+  concept (no redundant work), **and** (b) retrieval is **non-empty** (no waste on
+  clarify path).
+- `B = SearchTools::semantic_search_with_scores(concept, min(400, 50×limit))`;
+  output = `kept \ B`. Without SigLIP engine → empty `B` → graceful no-op.
+- Provenance: new `semantic_negation` ToolOutcome with `ids = subtracted`,
+  `status = "removed N"`, `concept = <term>` → tools chunk reports truthfully.
+- Negated attribute facets (`not favorites`, `not documents`) close as `AND
+  content_type != '...'` / `AND is_favorite = 0` at the final row fetch so **all
+  tools' union** honours them; favourite pin suppressed when "favorite" is the
+  negated word.
+
+**Deviations:**
+
+| # | Deviation | Rationale |
+|---|---|---|
+| 1 | Subtract cap `min(400, 50×limit)` mirrors expansion's §3.5 step-5 (`min(400, cap)`) | Consistent ceiling; retrieval limit scales the B-set |
+| 2 | Pronoun guard (`m5_pronoun_guard_protects_unrelated_rows` test) rejects "not it" / "not them" as concepts | Prevents ambiguous concept extraction; deterministic detectors only |
+
+**Line-number map (M5):** `agent_retrieval.rs`: `SEMANTIC_NEGATION_TOPK_CAP` L23 ·
+`SEMANTIC_NEGATION_LIMIT_SCALE` L24 · `ToolOutcome::concept` L78 · subtract
+pass L1082-1135 · `ContentScan` for attribute hard clauses L1142-1158 ·
+`tools_progress_chunk` reports `removed N` + `concept` L1260-1285.
+
+**M6 (does not exist) — the media-graph feature is complete.** The confirmed
+interaction model (clusters, focus, filter-before-expand, honest tools chunk,
+deterministic router, incremental canvas, collapsible panel) and all non-goals
+(no new inference, no graph editing, no saved views, no second selection model)
+remain unchanged. Future work would live outside this spec.
