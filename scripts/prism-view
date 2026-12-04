@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# prism-view — Ultra-Fast Standalone Quick Look Viewer for Photos & Videos
+# ==============================================================================
+set -euo pipefail
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: prism-view <path-to-image-or-video>"
+  exit 1
+fi
+
+TARGET="$1"
+if [ ! -e "$TARGET" ]; then
+  echo "Error: File does not exist: $TARGET"
+  exit 1
+fi
+
+# Resolve absolute path
+ABS_PATH="$(readlink -f "$TARGET")"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+BACKEND_PORT=8269
+FRONTEND_PORT=3005
+
+# ── Ensure Backend is active on port 8269 ─────────────────────────────────────
+if ! curl -s -o /dev/null -w '' "http://127.0.0.1:$BACKEND_PORT/api/v1/photos/stats" 2>/dev/null; then
+  echo "[prism-view] Starting Prism background services..."
+  (
+    cd "$ROOT/backend_rust"
+    export PORT=$BACKEND_PORT
+    export PLUGINS_DIR="$ROOT/plugins"
+    nohup cargo run > /dev/null 2>&1 &
+  )
+  # Brief wait for socket to bind
+  for i in $(seq 1 40); do
+    if curl -s -o /dev/null -w '' "http://127.0.0.1:$BACKEND_PORT/api/v1/photos/stats" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+fi
+
+# ── Ensure Frontend is active on port 3005 ────────────────────────────────────
+if ! curl -s -o /dev/null -w '' "http://localhost:$FRONTEND_PORT/" 2>/dev/null; then
+  echo "[prism-view] Starting Prism viewer UI..."
+  (
+    cd "$ROOT/frontend"
+    nohup pnpm run dev > /dev/null 2>&1 &
+  )
+  for i in $(seq 1 30); do
+    if curl -s -o /dev/null -w '' "http://localhost:$FRONTEND_PORT/" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+fi
+
+# URL encode the file path
+ENCODED_PATH="$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))" "$ABS_PATH")"
+QUICKLOOK_URL="http://localhost:$FRONTEND_PORT/?view=quicklook&path=$ENCODED_PATH"
+
+# ── Launch Standalone Window ──────────────────────────────────────────────────
+# Prefer app-mode window (Brave, Chrome, Chromium) for a clean, borderless glass window
+PROFILE_DIR="/tmp/prism-view-profile"
+FLAGS="--autoplay-policy=no-user-gesture-required --no-first-run --no-default-browser-check"
+
+if command -v brave >/dev/null 2>&1; then
+  exec brave --app="$QUICKLOOK_URL" --window-size=1150,780 --user-data-dir="$PROFILE_DIR" $FLAGS "$@" >/dev/null 2>&1 &
+elif command -v google-chrome >/dev/null 2>&1; then
+  exec google-chrome --app="$QUICKLOOK_URL" --window-size=1150,780 --user-data-dir="$PROFILE_DIR" $FLAGS "$@" >/dev/null 2>&1 &
+elif command -v chromium >/dev/null 2>&1; then
+  exec chromium --app="$QUICKLOOK_URL" --window-size=1150,780 --user-data-dir="$PROFILE_DIR" $FLAGS "$@" >/dev/null 2>&1 &
+elif command -v xdg-open >/dev/null 2>&1; then
+  exec xdg-open "$QUICKLOOK_URL"
+else
+  echo "[prism-view] Open this URL in your browser: $QUICKLOOK_URL"
+fi
