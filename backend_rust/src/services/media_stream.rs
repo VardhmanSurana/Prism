@@ -52,7 +52,10 @@ pub fn parse_byte_range(header_value: &str, len: u64) -> RangeRequest {
         ("", "") => RangeRequest::Unsatisfiable,
         // Open-ended: "start-"
         (s, "") => match s.parse::<u64>() {
-            Ok(start) if start < len => RangeRequest::Partial { start, end: len - 1 },
+            Ok(start) if start < len => RangeRequest::Partial {
+                start,
+                end: len - 1,
+            },
             Ok(_) => RangeRequest::Unsatisfiable,
             Err(_) => RangeRequest::Full,
         },
@@ -60,7 +63,10 @@ pub fn parse_byte_range(header_value: &str, len: u64) -> RangeRequest {
         ("", n) => match n.parse::<u64>() {
             Ok(n) if n > 0 => {
                 let start = len.saturating_sub(n);
-                RangeRequest::Partial { start, end: len - 1 }
+                RangeRequest::Partial {
+                    start,
+                    end: len - 1,
+                }
             }
             Ok(_) => RangeRequest::Unsatisfiable,
             Err(_) => RangeRequest::Full,
@@ -69,9 +75,10 @@ pub fn parse_byte_range(header_value: &str, len: u64) -> RangeRequest {
         (s, e) => match (s.parse::<u64>(), e.parse::<u64>()) {
             // start > end is syntactically invalid → ignore the header.
             (Ok(start), Ok(end)) if start > end => RangeRequest::Full,
-            (Ok(start), Ok(end)) if start < len => {
-                RangeRequest::Partial { start, end: end.min(len - 1) }
-            }
+            (Ok(start), Ok(end)) if start < len => RangeRequest::Partial {
+                start,
+                end: end.min(len - 1),
+            },
             (Ok(_), Ok(_)) => RangeRequest::Unsatisfiable,
             _ => RangeRequest::Full,
         },
@@ -103,7 +110,7 @@ pub fn resolve_media_path(path_str: &str) -> Option<PathBuf> {
 /// Reject sensitive internal files (SQLite DBs, vault keys, encrypted blobs,
 /// dotfiles, source files) by filename.
 /// `is_sensitive_filename` - Performs is sensitive filename.
-fn is_sensitive_filename(canonical: &Path) -> bool {
+pub fn is_sensitive_filename(canonical: &Path) -> bool {
     let file_name = canonical
         .file_name()
         .and_then(|n| n.to_str())
@@ -162,6 +169,12 @@ pub async fn ensure_streamable_path(
         return Ok(());
     }
 
+    // CorridorKey renders mattes/foreground plates into its own scratch dir.
+    let keyer_root = std::env::temp_dir().join("prism_keyer");
+    if canonical.starts_with(&keyer_root) {
+        return Ok(());
+    }
+
     let allowed_roots = [
         state.config.upload_dir.clone(),
         state.config.thumbnails_dir.clone(),
@@ -171,7 +184,7 @@ pub async fn ensure_streamable_path(
     }
 
     if let Ok(external_paths) = sqlx::query_scalar::<_, String>(
-        "SELECT mount_path FROM external_locations WHERE enabled = 1"
+        "SELECT mount_path FROM external_locations WHERE enabled = 1",
     )
     .fetch_all(&state.db)
     .await
@@ -188,7 +201,7 @@ pub async fn ensure_streamable_path(
     let path_str = canonical.to_string_lossy().to_string();
     let raw_str = raw_path.to_string();
     let exists_in_db: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM photos WHERE (path = ? OR path = ?) AND is_locked = 0)"
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE (path = ? OR path = ?) AND is_locked = 0)",
     )
     .bind(&raw_str)
     .bind(&path_str)
@@ -252,7 +265,10 @@ pub async fn serve_seekable_file(
             let stream = ReaderStream::new(file.take(count));
             builder = builder.status(StatusCode::PARTIAL_CONTENT);
             builder
-                .header(header::CONTENT_RANGE, format!("bytes {}-{}/{}", start, end, len))
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {}-{}/{}", start, end, len),
+                )
                 .header(header::CONTENT_LENGTH, count)
                 .body(Body::from_stream(stream))
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))

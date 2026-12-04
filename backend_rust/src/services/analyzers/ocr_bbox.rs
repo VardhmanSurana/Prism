@@ -53,12 +53,15 @@ impl Analyzer for OcrBboxAnalyzer {
 
         // Run the PP-OCRv4 pipeline (blocking ONNX inference, offloaded to spawn_blocking)
         let path = photo_path.to_string();
-        let result = match tokio::task::spawn_blocking(move || ocr_engine::recognize(&path))
-            .await
-        {
+        let result = match tokio::task::spawn_blocking(move || ocr_engine::recognize(&path)).await {
             Ok(Ok(result)) => result,
             Ok(Err(e)) => {
-                warn!("[Scheduler] OCR bbox failed for photo_id={}: {}", photo_id, e);
+                // Do NOT stamp `ocr_attempted_at` here: a transient recognition
+                // failure must stay retryable (bounded by the job's MAX_RETRIES).
+                warn!(
+                    "[Scheduler] OCR bbox failed for photo_id={}: {}",
+                    photo_id, e
+                );
                 return false;
             }
             Err(e) => {
@@ -74,14 +77,21 @@ impl Analyzer for OcrBboxAnalyzer {
         if !result.full_text.is_empty() {
             let bboxes_json = serde_json::to_string(&result.lines).unwrap_or_default();
 
-            let _ = sqlx::query(
+            if let Err(e) = sqlx::query(
                 "UPDATE photos SET ocr_text = ?, ocr_bboxes = ?, ocr_attempted_at = datetime('now') WHERE id = ?",
             )
             .bind(&result.full_text)
             .bind(&bboxes_json)
             .bind(photo_id)
             .execute(db)
-            .await;
+            .await
+            {
+                warn!(
+                    "[Scheduler] OCR bbox DB write failed for photo_id={}: {}",
+                    photo_id, e
+                );
+                return false;
+            }
 
             worker.increment_counter("ocr_bbox");
             info!(
@@ -90,13 +100,19 @@ impl Analyzer for OcrBboxAnalyzer {
                 result.full_text.len(),
                 result.lines.len()
             );
-        } else {
-            let _ = sqlx::query(
-                "UPDATE photos SET ocr_attempted_at = datetime('now') WHERE id = ?",
-            )
-            .bind(photo_id)
-            .execute(db)
-            .await;
+        } else if let Err(e) =
+            sqlx::query("UPDATE photos SET ocr_attempted_at = datetime('now') WHERE id = ?")
+                .bind(photo_id)
+                .execute(db)
+                .await
+        {
+            // A genuine "no text found" result is final, but only once the
+            // stamp actually lands.
+            warn!(
+                "[Scheduler] OCR bbox DB write failed for photo_id={}: {}",
+                photo_id, e
+            );
+            return false;
         }
 
         true

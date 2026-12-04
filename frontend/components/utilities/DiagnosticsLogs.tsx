@@ -134,6 +134,7 @@ export const DiagnosticsLogs: React.FC = () => {
         setTelemetryEvents((prev) => [event, ...prev].slice(0, 300));
       },
       () => setSseConnected(false),
+      () => setSseConnected(true),
     );
     loadSummary();
     return unsub;

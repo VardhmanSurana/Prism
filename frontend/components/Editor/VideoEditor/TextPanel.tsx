@@ -26,7 +26,8 @@ const TEXT_PRESETS: { label: string; text: string; fontSize: number; fontFamily:
  * TextPanel - Renders text panel.
  */
 export const TextPanel: React.FC = () => {
-  const { tracks, projectFps, playheadPosition } = useNLEStore();
+  const tracks = useNLEStore((s) => s.tracks);
+  const projectFps = useNLEStore((s) => s.projectFps);
   /**
    * addClip - Performs add clip.
    */
@@ -71,7 +72,7 @@ export const TextPanel: React.FC = () => {
       sourceId: 0,
       sourcePath: '',
       sourceDuration: 5,
-      startFrame: Math.round(playheadPosition * projectFps),
+      startFrame: Math.round(useNLEStore.getState().playheadPosition * projectFps),
       durationFrames: 5 * projectFps,
       inPoint: 0,
       outPoint: 5,
@@ -96,7 +97,7 @@ export const TextPanel: React.FC = () => {
     };
 
     addClip(trackId, clip);
-  }, [findTextTrack, playheadPosition, projectFps, addClip]);
+  }, [findTextTrack, projectFps, addClip]);
 
   /**
    * handleAddCustom - Handles add custom.

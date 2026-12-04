@@ -40,12 +40,13 @@ cd prism-server
 cp .env.example .env
 ```
 
-Set a strong `JWT_SECRET` in `.env`:
+No secrets need to be generated — encryption keys are created from OS entropy on first boot
+and stored encrypted at rest. Two settings are worth a look before you expose the container:
 
-```bash
-# Paste the output into .env as JWT_SECRET=<value>
-openssl rand -hex 32
-```
+| Setting | Why |
+|---|---|
+| `PRISM_ADMIN_USERNAME` / `PRISM_ADMIN_PASSWORD` | Creates the administrator on boot. Headless convenience; leave unset and claim the account in the browser instead. |
+| `API_KEY` | An additional credential for scripts. Not required for the web UI, which signs in with a session. |
 
 ### 2. Build and start
 
@@ -57,7 +58,23 @@ docker compose up -d --build
 
 **http://localhost:8269** — or `http://<server-ip>:8269` from any device on the network.
 
-Default credentials: **admin / admin123** — change this immediately in Settings.
+There is no default password. The machine the server runs on is trusted and signs in as the
+administrator you create; every other device sees a setup screen on first visit and a login
+screen afterwards.
+
+Claim the account from `localhost` before inviting other devices — whoever reaches
+`/api/v1/auth/setup` first while the library has no users becomes the owner.
+
+If you upgraded from a build that created an unreachable `admin` account, reset its password
+from inside the container:
+
+```bash
+docker exec prism-server curl -X POST http://127.0.0.1:8269/api/v1/auth/recover-admin \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","new_password":"your-new-password"}'
+```
+
+`PRISM_RESET_ADMIN_PASSWORD=x` on the next boot does the same thing without the shell.
 
 ---
 
@@ -124,10 +141,16 @@ Copy `.env.example` to `.env` and adjust:
 | Variable | Default | Description |
 |---|---|---|
 | `PRISM_PORT` | `8269` | Host port to expose |
-| `JWT_SECRET` | *(must change)* | Secret for auth tokens |
-| `API_KEY` | *(empty)* | Optional `X-API-Key` header enforcement |
+| `PRISM_ADMIN_USERNAME` | *(unset)* | With the password below, creates the administrator on boot |
+| `PRISM_ADMIN_PASSWORD` | *(unset)* | Only read while the user table is empty |
+| `PRISM_RESET_ADMIN_PASSWORD` | *(unset)* | Forces the first administrator's password and revokes its sessions |
+| `API_KEY` | *(empty)* | `X-API-Key` credential for scripts, enforced when key protection is on |
 | `GPU_MODE` | `cpu` | `cpu` or `cuda` |
 | `RUST_LOG` | `info` | Log verbosity |
+
+Sign-in state lives in the database (`auth_sessions`), not in an environment variable, so
+restarting or recreating the container does not sign anyone out. `JWT_SECRET` appeared in
+earlier versions of this file; the backend never read it and it has been removed.
 
 ### Mounting your own media folder
 
@@ -201,11 +224,15 @@ sudo ufw allow 8269/tcp
 sudo firewall-cmd --add-port=8269/tcp --permanent && sudo firewall-cmd --reload
 ```
 
-| Device | URL |
-|---|---|
-| Same machine | http://localhost:8269 |
-| Any LAN device | http://192.168.x.x:8269 |
-| Custom domain | https://photos.yourdomain.com |
+| Device | URL | Sign-in |
+|---|---|---|
+| Same machine | http://localhost:8269 | Trusted — nothing to enter |
+| Any LAN device | http://192.168.x.x:8269 | Username and password |
+| Custom domain | https://photos.yourdomain.com | Username and password |
+
+To make the machine running the server sign in too — a shared workstation, or a server you
+access over SSH forwarding you'd rather not trust — turn **Trust this machine** off in
+*Utilities → Security*.
 
 ---
 
@@ -224,16 +251,30 @@ server {
     listen 443 ssl;
     server_name photos.yourdomain.com;
 
+    # Media tokens travel in a query string; keep them out of the access log.
+    log_format prism_auth '$remote_addr - $request_method $uri '
+                          '$status "$http_user_agent"';
+    access_log /var/log/nginx/prism.access.log prism_auth;
+
     location / {
         proxy_pass http://localhost:8269;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         client_max_body_size 0;       # no upload size limit
         proxy_buffering off;          # required for SSE event stream
         proxy_read_timeout 3600s;
     }
 }
 ```
+
+**Set `X-Forwarded-For`, and do not let the proxy swallow it.** Prism decides "is this client the
+machine the server runs on?" from the TCP peer address. A request that arrives from `127.0.0.1`
+*with* an `X-Forwarded-For` header is demoted to the address the proxy names, so every browser
+behind the proxy still has to sign in. A proxy that forwards without the header makes every
+client look like the server itself, which is the one configuration that turns loopback trust
+into open access. The header can only ever remove trust, never grant it — a remote peer sending
+a forged `X-Forwarded-For` is still treated as remote.
 
 ---
 

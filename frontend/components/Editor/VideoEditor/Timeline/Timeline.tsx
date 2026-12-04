@@ -45,7 +45,7 @@ const TRIM_HANDLE_WIDTH = 6;
  */
 export const Timeline: React.FC = () => {
   const {
-    tracks, playheadPosition, zoomLevel, selectedClipId, duration,
+    tracks, zoomLevel, selectedClipId, duration,
     projectFps, isPlaying, bookmarks, snapEnabled, clipboardClip,
     seek, selectClip, setZoomLevel, moveClip, trimClip, splitClip,
     toggleTrackMute, toggleTrackSolo, toggleTrackVisibility, toggleTrackLocked,
@@ -183,7 +183,8 @@ export const Timeline: React.FC = () => {
         // Snap logic: snap to playhead and other clip edges when snapEnabled
         if (snapEnabled) {
           const SNAP_THRESHOLD = 5; // frames
-          const snapTargets: number[] = [0, Math.round(playheadPosition * projectFps)];
+          const snapPlayhead = useNLEStore.getState().playheadPosition;
+          const snapTargets: number[] = [0, Math.round(snapPlayhead * projectFps)];
           for (const t of tracks) {
             for (const c of t.clips) {
               if (c.id === dragState.clipId) continue;
@@ -257,7 +258,7 @@ export const Timeline: React.FC = () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [dragState, pixelsPerSec, projectFps, moveClip, trimClip, tracks, snapEnabled, playheadPosition]);
+  }, [dragState, pixelsPerSec, projectFps, moveClip, trimClip, tracks, snapEnabled]);
 
   /**
    * findClip - Performs find clip.
@@ -296,9 +297,9 @@ export const Timeline: React.FC = () => {
    */
   const handleTrackDoubleClick = useCallback(() => {
     if (selectedClipId) {
-      splitClip(selectedClipId, playheadPosition);
+      splitClip(selectedClipId, useNLEStore.getState().playheadPosition);
     }
-  }, [selectedClipId, playheadPosition, splitClip]);
+  }, [selectedClipId, splitClip]);
 
   /**
    * handleCopy - Handles copy.
@@ -337,10 +338,10 @@ export const Timeline: React.FC = () => {
     const newClip: Clip = {
       ...clipData,
       id: `clip_paste_${Date.now()}_${nextClipIdRef.current}`,
-      startFrame: Math.round(playheadPosition * projectFps),
+      startFrame: Math.round(useNLEStore.getState().playheadPosition * projectFps),
     };
     addClip(targetTrackId, newClip);
-  }, [selectedTrackId, tracks, playheadPosition, projectFps, addClip, clipboardClip]);
+  }, [selectedTrackId, tracks, projectFps, addClip, clipboardClip]);
 
   return (
     <div className="h-[220px] bg-[#151312] border-t border-white/10 flex flex-col shrink-0">
@@ -349,7 +350,7 @@ export const Timeline: React.FC = () => {
         {/* Left tools */}
         <ToolButton
           title="Split at playhead"
-          onClick={() => selectedClipId && splitClip(selectedClipId, playheadPosition)}
+          onClick={() => selectedClipId && splitClip(selectedClipId, useNLEStore.getState().playheadPosition)}
           active={false}
         >
           <Scissors className="w-3.5 h-3.5" />
@@ -695,16 +696,27 @@ export const Timeline: React.FC = () => {
               );
             })}
 
-            {/* Playhead */}
-            <div
-              className="absolute top-0 bottom-0 w-px bg-[#e5a93c] z-10 pointer-events-none shadow-[0_0_8px_rgba(229,169,60,0.6)]"
-              style={{ left: playheadPosition * pixelsPerSec }}
-            >
-              <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-[#e5a93c] rotate-45 rounded-[2px]" />
-            </div>
+            {/* Playhead — isolated so 60fps playback doesn't re-render the timeline */}
+            <TimelinePlayhead pixelsPerSec={pixelsPerSec} />
           </div>
         </div>
       </div>
+    </div>
+  );
+};
+
+/**
+ * TimelinePlayhead - Subscribes to the playhead alone, so 60fps playback
+ * re-renders one 1px element instead of the entire timeline tree.
+ */
+const TimelinePlayhead: React.FC<{ pixelsPerSec: number }> = ({ pixelsPerSec }) => {
+  const playheadPosition = useNLEStore((s) => s.playheadPosition);
+  return (
+    <div
+      className="absolute top-0 bottom-0 w-px bg-[#e5a93c] z-10 pointer-events-none shadow-[0_0_8px_rgba(229,169,60,0.6)]"
+      style={{ left: playheadPosition * pixelsPerSec }}
+    >
+      <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-[#e5a93c] rotate-45 rounded-[2px]" />
     </div>
   );
 };

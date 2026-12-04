@@ -40,16 +40,42 @@ impl Analyzer for FaceAnalyzer {
     ) -> bool {
         match crate::services::face_engine::scan_faces(photo_path).await {
             Ok(faces) => {
+                // All-or-nothing: a partially written face set would leave the
+                // photo looking scanned (`has_faces`) with missing detections.
+                let mut tx = match db.begin().await {
+                    Ok(tx) => tx,
+                    Err(e) => {
+                        warn!(
+                            "[Scheduler] Face DB transaction failed for photo_id={}: {}",
+                            photo_id, e
+                        );
+                        return false;
+                    }
+                };
                 for face in &faces {
-                    let _ = sqlx::query(
+                    if let Err(e) = sqlx::query(
                         "INSERT OR IGNORE INTO faces (photo_id, confidence, box_json, embedding_json) VALUES (?, ?, ?, ?)"
                     )
                     .bind(photo_id)
                     .bind(face.confidence)
                     .bind(&face.box_json)
                     .bind(&face.embedding_json)
-                    .execute(db)
-                    .await;
+                    .execute(&mut *tx)
+                    .await
+                    {
+                        warn!(
+                            "[Scheduler] Face DB insert failed for photo_id={}: {}",
+                            photo_id, e
+                        );
+                        return false;
+                    }
+                }
+                if let Err(e) = tx.commit().await {
+                    warn!(
+                        "[Scheduler] Face DB commit failed for photo_id={}: {}",
+                        photo_id, e
+                    );
+                    return false;
                 }
                 worker.increment_counter("face");
                 info!(
@@ -57,6 +83,9 @@ impl Analyzer for FaceAnalyzer {
                     photo_id,
                     faces.len()
                 );
+                if !faces.is_empty() {
+                    let _ = crate::services::face_clustering::cluster_unassigned_faces(db).await;
+                }
                 true
             }
             Err(e) => {

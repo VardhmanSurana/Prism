@@ -52,6 +52,7 @@ export const MapStyles: React.FC = () => {
         border: 2px solid #151312;
         box-shadow: 0 0 10px rgba(229, 169, 60, 0.45);
         cursor: pointer;
+        pointer-events: auto;
         transition: transform 0.15s ease, box-shadow 0.15s ease;
       }
       .temporal-slider::-webkit-slider-thumb:hover {
@@ -66,6 +67,7 @@ export const MapStyles: React.FC = () => {
         border: 2px solid #151312;
         box-shadow: 0 0 10px rgba(229, 169, 60, 0.45);
         cursor: pointer;
+        pointer-events: auto;
         transition: transform 0.15s ease, box-shadow 0.15s ease;
       }
       .temporal-slider::-moz-range-thumb:hover {

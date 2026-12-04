@@ -31,6 +31,24 @@ prism [OPTIONS] <COMMAND>
 | `--json` | Print raw JSON instead of human-readable tables |
 | `-v, --verbose` | Show request URL and full error detail |
 
+### Credentials
+
+The default `--api-url` is `http://127.0.0.1:8269`, and the server trusts its own loopback
+address, so the CLI needs no credential when it runs on the machine hosting the library — the
+same as before.
+
+Pointing it at **another** machine is not supported yet: the CLI does not send a session token or
+an `X-API-Key`, and every gated route on a remote server answers `401`. Run the CLI on the server
+itself, or use `curl` with a token from `POST /api/v1/auth/login`:
+
+```bash
+TOKEN=$(curl -s -X POST http://<server>:8269/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"…","password":"…"}' | jq -r .token)
+
+curl -H "Authorization: Bearer $TOKEN" http://<server>:8269/api/v1/photos?limit=5
+```
+
 ## Commands
 
 ### status

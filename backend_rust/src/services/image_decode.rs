@@ -11,21 +11,65 @@
 //! source path + size + mtime, so the five analyzers that touch the same photo
 //! pay the (expensive) HEVC decode only once.
 
-use std::io::Write;
+use std::io::{BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+use exif::{In, Reader, Tag};
 use image::DynamicImage;
 
-/// decode_file - Decodes an image file, transcoding HEIC/HEIF when needed.
+/// Reads the primary EXIF Orientation tag (1..=8) from any seekable reader.
+/// Returns `1` (normal) if missing or unreadable.
+fn read_exif_orientation_from_reader<R: Read + Seek>(reader: &mut R) -> u16 {
+    let mut buf = BufReader::new(reader);
+    let Ok(exif_data) = Reader::new().read_from_container(&mut buf) else {
+        return 1;
+    };
+    exif_data
+        .get_field(Tag::Orientation, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .map(|v| v as u16)
+        .unwrap_or(1)
+}
+
+/// Reads the primary EXIF Orientation tag (1..=8) from in-memory image bytes.
+pub fn read_exif_orientation(bytes: &[u8]) -> u16 {
+    read_exif_orientation_from_reader(&mut Cursor::new(bytes))
+}
+
+/// Reads the primary EXIF Orientation tag (1..=8) from a file on disk without
+/// loading the entire image into memory.
+pub fn read_exif_orientation_from_path(path: &Path) -> u16 {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return 1;
+    };
+    read_exif_orientation_from_reader(&mut file)
+}
+
+/// Applies the given EXIF Orientation tag (1..=8) to `img` so pixel data is upright.
+pub fn apply_exif_orientation(img: DynamicImage, orientation: u16) -> DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}
+
+/// decode_file - Decodes an image file, transcoding HEIC/HEIF when needed and
+/// applying EXIF orientation so the returned pixels are upright.
 pub fn decode_file(path: &Path) -> Result<DynamicImage, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
 
     match image::load_from_memory(&bytes) {
-        Ok(img) => Ok(img),
+        Ok(img) => Ok(apply_exif_orientation(img, read_exif_orientation(&bytes))),
         Err(err) => {
             if !is_heif(&bytes) {
                 return Err(format!(
@@ -35,26 +79,30 @@ pub fn decode_file(path: &Path) -> Result<DynamicImage, String> {
                 ));
             }
             let jpeg = transcode(Some(path), &bytes)?;
-            image::load_from_memory(&jpeg)
-                .map_err(|e| format!("Failed to decode transcoded HEIC {}: {}", path.display(), e))
+            let img = image::load_from_memory(&jpeg).map_err(|e| {
+                format!("Failed to decode transcoded HEIC {}: {}", path.display(), e)
+            })?;
+            Ok(apply_exif_orientation(img, read_exif_orientation(&jpeg)))
         }
     }
 }
 
-/// decode_bytes - Decodes in-memory image bytes, transcoding HEIC/HEIF when needed.
+/// decode_bytes - Decodes in-memory image bytes, transcoding HEIC/HEIF when needed
+/// and applying EXIF orientation so the returned pixels are upright.
 ///
 /// Used for vault photos, where plaintext never exists on disk and no stable
 /// cache key is available.
 pub fn decode_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
     match image::load_from_memory(bytes) {
-        Ok(img) => Ok(img),
+        Ok(img) => Ok(apply_exif_orientation(img, read_exif_orientation(bytes))),
         Err(err) => {
             if !is_heif(bytes) {
                 return Err(format!("Failed to decode image: {}", err));
             }
             let jpeg = transcode(None, bytes)?;
-            image::load_from_memory(&jpeg)
-                .map_err(|e| format!("Failed to decode transcoded HEIC: {}", e))
+            let img = image::load_from_memory(&jpeg)
+                .map_err(|e| format!("Failed to decode transcoded HEIC: {}", e))?;
+            Ok(apply_exif_orientation(img, read_exif_orientation(&jpeg)))
         }
     }
 }
@@ -275,7 +323,8 @@ fn transcode(source: Option<&Path>, bytes: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_heif;
+    use super::{apply_exif_orientation, is_heif, read_exif_orientation};
+    use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
 
     /// HEIC files carry an `ftyp` box whose major brand names the codec.
     #[test]
@@ -290,5 +339,70 @@ mod tests {
 
         assert!(!is_heif(b"\xff\xd8\xff\xe0\x00\x10JFIF"));
         assert!(!is_heif(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    /// Verifies EXIF orientation 1..=8 transforms on an asymmetric 2x3 image.
+    #[test]
+    fn applies_all_exif_orientations() {
+        // 2 wide x 3 tall, with a distinct pixel at (0, 0) = Red, (1, 0) = Green, (0, 2) = Blue.
+        let mut raw = RgbaImage::new(2, 3);
+        let red = Rgba([255, 0, 0, 255]);
+        let green = Rgba([0, 255, 0, 255]);
+        let blue = Rgba([0, 0, 255, 255]);
+        raw.put_pixel(0, 0, red);
+        raw.put_pixel(1, 0, green);
+        raw.put_pixel(0, 2, blue);
+        let img = DynamicImage::ImageRgba8(raw);
+
+        // 1: Normal -> 2x3, (0,0) = Red
+        let o1 = apply_exif_orientation(img.clone(), 1);
+        assert_eq!(o1.dimensions(), (2, 3));
+        assert_eq!(o1.get_pixel(0, 0), red);
+
+        // 2: FlipH -> 2x3, (1,0) = Red, (0,0) = Green
+        let o2 = apply_exif_orientation(img.clone(), 2);
+        assert_eq!(o2.dimensions(), (2, 3));
+        assert_eq!(o2.get_pixel(1, 0), red);
+        assert_eq!(o2.get_pixel(0, 0), green);
+
+        // 3: Rotate 180 -> 2x3, (1,2) = Red
+        let o3 = apply_exif_orientation(img.clone(), 3);
+        assert_eq!(o3.dimensions(), (2, 3));
+        assert_eq!(o3.get_pixel(1, 2), red);
+
+        // 4: FlipV -> 2x3, (0,2) = Red, (0,0) = Blue
+        let o4 = apply_exif_orientation(img.clone(), 4);
+        assert_eq!(o4.dimensions(), (2, 3));
+        assert_eq!(o4.get_pixel(0, 2), red);
+        assert_eq!(o4.get_pixel(0, 0), blue);
+
+        // 5: Transpose -> 3x2, (0,0) = Red, (2,0) = Blue, (0,1) = Green
+        let o5 = apply_exif_orientation(img.clone(), 5);
+        assert_eq!(o5.dimensions(), (3, 2));
+        assert_eq!(o5.get_pixel(0, 0), red);
+        assert_eq!(o5.get_pixel(2, 0), blue);
+        assert_eq!(o5.get_pixel(0, 1), green);
+
+        // 6: Rotate 90 CW -> 3x2, (2,0) = Red, (0,0) = Blue
+        let o6 = apply_exif_orientation(img.clone(), 6);
+        assert_eq!(o6.dimensions(), (3, 2));
+        assert_eq!(o6.get_pixel(2, 0), red);
+        assert_eq!(o6.get_pixel(0, 0), blue);
+
+        // 7: Transverse -> 3x2, (2,1) = Red
+        let o7 = apply_exif_orientation(img.clone(), 7);
+        assert_eq!(o7.dimensions(), (3, 2));
+        assert_eq!(o7.get_pixel(2, 1), red);
+
+        // 8: Rotate 270 CW (90 CCW) -> 3x2, (0,1) = Red
+        let o8 = apply_exif_orientation(img, 8);
+        assert_eq!(o8.dimensions(), (3, 2));
+        assert_eq!(o8.get_pixel(0, 1), red);
+    }
+
+    /// Missing or non-EXIF payloads default to orientation 1 (no-op).
+    #[test]
+    fn missing_exif_defaults_to_normal_orientation() {
+        assert_eq!(read_exif_orientation(b"not an image"), 1);
     }
 }

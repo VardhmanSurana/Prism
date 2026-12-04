@@ -176,15 +176,17 @@ pub async fn list_smart_albums(
         }));
     }
 
-    let stored = sqlx::query_as::<_, Album>(
-        "SELECT * FROM albums WHERE is_smart = 1 ORDER BY name ASC",
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let stored =
+        sqlx::query_as::<_, Album>("SELECT * FROM albums WHERE is_smart = 1 ORDER BY name ASC")
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
 
     for album in stored {
-        let key = album.smart_type.clone().unwrap_or_else(|| album.name.clone());
+        let key = album
+            .smart_type
+            .clone()
+            .unwrap_or_else(|| album.name.clone());
         if SYSTEM_SMART_ALBUMS.iter().any(|def| def.key == key) {
             continue;
         }
@@ -233,7 +235,7 @@ pub async fn get_memories_highlights(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
     let mut photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY date_taken DESC LIMIT 20"
+        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY date_taken DESC LIMIT 20",
     )
     .fetch_all(&state.db)
     .await
@@ -248,7 +250,11 @@ pub async fn get_memories_highlights(
 
     let mut highlights = Vec::new();
     if !photos.is_empty() {
-        let cover_key = photos[0].uuid.as_deref().unwrap_or(&photos[0].id.to_string()).to_string();
+        let cover_key = photos[0]
+            .uuid
+            .as_deref()
+            .unwrap_or(&photos[0].id.to_string())
+            .to_string();
         highlights.push(json!({
             "id": "otd_2025",
             "title": "On This Day",
@@ -488,7 +494,9 @@ pub async fn delete_album(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(json!({ "id": album.id, "uuid": album.uuid, "status": "deleted" })))
+    Ok(Json(
+        json!({ "id": album.id, "uuid": album.uuid, "status": "deleted" }),
+    ))
 }
 
 // ── Smart album photo retrieval (Python-only, TODO stubs) ──────────────────
@@ -498,16 +506,25 @@ pub async fn get_smart_album_photos_by_id(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
-    let album_id = params.get("album_id").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-    let limit: i64 = params.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100);
-    let offset: i64 = params.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let album_id = params
+        .get("album_id")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    let limit: i64 = params
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100);
+    let offset: i64 = params
+        .get("offset")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
 
     let photos = sqlx::query_as::<_, crate::models::Photo>(
         "SELECT p.* FROM photos p
          JOIN photo_albums pa ON pa.photo_id = p.id
          WHERE pa.album_id = ? AND p.is_trash = 0
          ORDER BY p.date_taken DESC NULLS LAST
-         LIMIT ? OFFSET ?"
+         LIMIT ? OFFSET ?",
     )
     .bind(album_id)
     .bind(limit)
@@ -562,9 +579,7 @@ pub async fn get_smart_album_photos(
 }
 
 /// POST /api/v1/albums/smart/reclassify — Re-run content classification on all photos.
-pub async fn reclassify_all_photos(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn reclassify_all_photos(State(state): State<Arc<AppState>>) -> Json<Value> {
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0")
         .fetch_one(&state.db)
         .await
@@ -572,7 +587,7 @@ pub async fn reclassify_all_photos(
 
     // ponytail: reclassification calls ML service for each photo without auto_tags
     let photos = sqlx::query_as::<_, crate::models::Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 AND (auto_tags IS NULL OR auto_tags = '')"
+        "SELECT * FROM photos WHERE is_trash = 0 AND (auto_tags IS NULL OR auto_tags = '')",
     )
     .fetch_all(&state.db)
     .await

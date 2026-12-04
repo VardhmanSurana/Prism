@@ -1,4 +1,12 @@
 /// <reference types="vite/client" />
+import { withMediaToken } from './services/authTokens';
+
+/**
+ * Re-exported so a component building a server URL by hand can attach the media
+ * credential from the same import it already uses for `API_BASE`.
+ */
+export { withMediaToken };
+
 const DEFAULT_API_BASE = 'http://127.0.0.1:8269';
 
 /**
@@ -67,10 +75,16 @@ export const API_BASE: string = new Proxy(new String('') as any, {
  */
 export const resolveUrl = (url: string) => {
   if (!url) return '';
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:') || url.startsWith('blob:')) {
-    return url;
-  }
   const currentBase = getApiBase();
+  if (url.startsWith('data:') || url.startsWith('blob:')) return url;
+  if (url.startsWith('/sample_images/') || url.startsWith('sample_images/')) {
+    return url.startsWith('/') ? url : `/${url}`;
+  }
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    // An absolute URL may be someone else's host (map tiles, plugin assets), so
+    // only one matching our own server gets the media credential.
+    return url.startsWith(currentBase) ? withMediaToken(url) : url;
+  }
   const [base, query] = url.split('?');
   let resolvedBase = base;
 
@@ -93,11 +107,11 @@ export const resolveUrl = (url: string) => {
     resolvedBase = `${currentBase}/local?path=${encodeURIComponent(base)}`;
   }
 
-  if (query) {
-    const separator = resolvedBase.includes('?') ? '&' : '?';
-    return `${resolvedBase}${separator}${query}`;
-  }
-  return resolvedBase;
+  const resolved = query
+    ? `${resolvedBase}${resolvedBase.includes('?') ? '&' : '?'}${query}`
+    : resolvedBase;
+  // Only URLs that are actually Prism's need the credential attached.
+  return resolved.startsWith(currentBase) ? withMediaToken(resolved) : resolved;
 };
 
 /**
@@ -118,5 +132,5 @@ export const photoSrc = (photo: { url?: string | null; uuid?: string; id?: strin
   const key = photo.uuid || photo.id;
   if (!key) return '';
   const sizeParam = size && size > 400 ? `?size=${size}` : '';
-  return `${getApiBase()}/api/v1/photos/${key}/thumbnail${sizeParam}`;
+  return withMediaToken(`${getApiBase()}/api/v1/photos/${key}/thumbnail${sizeParam}`);
 };

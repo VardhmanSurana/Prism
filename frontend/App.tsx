@@ -18,13 +18,13 @@ import { useAppState } from './hooks/useAppState';
 import { API_BASE } from './constants';
 import { apiClient } from '@/services/apiClient';
 import { useSettingsStore } from './store';
-import { eventService } from '@/services/EventService';
 import { normalizePhoto, isKnownView, type Album, type Photo, type ViewMode } from './types';
 import { LiveAnnouncer } from './components/ui/LiveAnnouncer';
 import { ToastHost } from './components/ui/ToastHost';
 import { useAnnounce } from './hooks/useAnnounce';
 import { useTelemetry } from './hooks/useTelemetry';
 import { ShareModal, type ShareTarget, SharePortalView } from './components/sharing';
+import { QuickLookView } from './components/QuickLook/QuickLookView';
 import { UpdateManager } from './components/updater/UpdateManager';
 import { useSafeModeStore } from '@/store/safeModeStore';
 import { ShieldAlert } from 'lucide-react';
@@ -85,6 +85,14 @@ function App() {
   const isSharePortal = typeof window !== 'undefined' && window.location.pathname.startsWith('/share/');
   if (isSharePortal) {
     return <SharePortalView />;
+  }
+
+  const isQuickLook = typeof window !== 'undefined' && (
+    window.location.search.includes('view=quicklook') ||
+    window.location.pathname.startsWith('/quicklook')
+  );
+  if (isQuickLook) {
+    return <QuickLookView />;
   }
 
   const {
@@ -262,30 +270,10 @@ function App() {
     }
   }, [setPhotos, setSelectedPhoto, selectedPhoto]);
 
-  React.useEffect(() => {
-    const handleUpdate = (rawPhoto: any) => {
-      if (rawPhoto) {
-        const normalized = normalizePhoto(rawPhoto);
-        handlePhotoLocationUpdate(normalized.id, {
-          ...normalized,
-          hash: normalized.hash || String(Date.now()),
-          url: `${normalized.url || `/api/v1/photos/${normalized.id}/thumbnail`}?h=${Date.now()}`
-        });
-      }
-    };
-
-    const unsubUpdate = eventService.subscribe('update_photo', (data) => {
-      handleUpdate(data.photo);
-    });
-    const unsubPhotoUpdated = eventService.subscribe('photo_updated', (data) => {
-      handleUpdate(data.photo);
-    });
-
-    return () => {
-      unsubUpdate();
-      unsubPhotoUpdated();
-    };
-  }, [handlePhotoLocationUpdate]);
+  // `photo_updated` is applied to the gallery array by usePhotos, and the only
+  // emitter (Lightbox save/inpaint) also calls onPhotoSelect with the same
+  // cache-busted payload, so selectedPhoto is already in sync here. Subscribing
+  // again in App re-mapped the whole array and double-busted every thumbnail.
 
   /**
    * handleViewChange - Handles view change.
@@ -444,6 +432,9 @@ function App() {
     onNavigate: (v: string) => handleViewChange(v as ViewMode),
     onUpload: () => handleUpload([]),
     onToggleLock: handleLockSession,
+    onNext: selectedPhoto ? handleNextPhoto : undefined,
+    onPrev: selectedPhoto ? handlePrevPhoto : undefined,
+    onToggleFavorite: selectedPhoto ? () => void handleLightboxToggleFavorite(selectedPhoto.id) : undefined,
     onEscape: () => {
       if (selectedPhoto) {
         setSelectedPhoto(null);

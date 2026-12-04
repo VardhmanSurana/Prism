@@ -30,9 +30,9 @@ fn session_cache() -> &'static Mutex<SessionCache> {
 fn load_session(paths: &[&str], tag: &str) -> Result<Arc<NamedSession>, String> {
     let cache = session_cache();
     if let Some(cached) = cache.lock().unwrap().get(tag) {
-        return cached.clone().ok_or_else(|| {
-            format!("{} model failed to load previously; see earlier log", tag)
-        });
+        return cached
+            .clone()
+            .ok_or_else(|| format!("{} model failed to load previously; see earlier log", tag));
     }
 
     let found = paths.iter().find(|p| Path::new(p).exists()).copied();
@@ -40,9 +40,15 @@ fn load_session(paths: &[&str], tag: &str) -> Result<Arc<NamedSession>, String> 
         Some(path) => match crate::services::onnx_helper::build_session(path, "Denoise") {
             Ok(session) => {
                 info!("[Denoise] {} session loaded from {}", tag, path);
-                let input_name = session.inputs().first().map(|i| i.name().to_string())
+                let input_name = session
+                    .inputs()
+                    .first()
+                    .map(|i| i.name().to_string())
                     .ok_or_else(|| format!("{} model has no inputs", tag))?;
-                let output_name = session.outputs().first().map(|o| o.name().to_string())
+                let output_name = session
+                    .outputs()
+                    .first()
+                    .map(|o| o.name().to_string())
                     .ok_or_else(|| format!("{} model has no outputs", tag))?;
                 Some(Arc::new(NamedSession {
                     session: Mutex::new(session),
@@ -57,18 +63,28 @@ fn load_session(paths: &[&str], tag: &str) -> Result<Arc<NamedSession>, String> 
         },
         None => None,
     };
-    cache.lock().unwrap().insert(tag.to_string(), loaded.clone());
-    loaded.ok_or_else(|| format!(
-        "{} unavailable: download the model first (Model Manager). Expected at {}",
-        tag, paths[0]
-    ))
+    cache
+        .lock()
+        .unwrap()
+        .insert(tag.to_string(), loaded.clone());
+    loaded.ok_or_else(|| {
+        format!(
+            "{} unavailable: download the model first (Model Manager). Expected at {}",
+            tag, paths[0]
+        )
+    })
 }
 
 /// Releases every cached denoise session. The next request reloads on demand.
 pub fn unload() -> bool {
     session_cache()
         .lock()
-        .map(|mut cache| !cache.is_empty() && { cache.clear(); true })
+        .map(|mut cache| {
+            !cache.is_empty() && {
+                cache.clear();
+                true
+            }
+        })
         .unwrap_or(false)
 }
 
@@ -129,7 +145,11 @@ impl DenoiseEngine {
             for x in 0..pw {
                 let sx = (x).min(w - 1);
                 let sy = (y).min(h - 1);
-                padded.put_pixel(x as u32, y as u32, rgb.get_pixel(sx as u32, sy as u32).clone());
+                padded.put_pixel(
+                    x as u32,
+                    y as u32,
+                    rgb.get_pixel(sx as u32, sy as u32).clone(),
+                );
             }
         }
 
@@ -215,7 +235,8 @@ impl DenoiseEngine {
                 }
                 info!(
                     "[denoise] tile @({},{}) done in {:.1}s",
-                    tx, ty,
+                    tx,
+                    ty,
                     t0.elapsed().as_secs_f32()
                 );
             }

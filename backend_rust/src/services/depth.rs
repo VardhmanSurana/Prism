@@ -37,38 +37,50 @@ const DEPTH_MODEL_PATHS: &[&str] = &[
 
 fn get_depth() -> Result<std::sync::Arc<DepthSession>, String> {
     DEPTH.get_or_try_init(|| {
-    let found = DEPTH_MODEL_PATHS.iter().find(|p| Path::new(p).exists()).copied();
-    match found {
-        Some(path) => {
-            let build = crate::services::onnx_helper::build_session(path, "Depth")
-                .map_err(|e| format!("Failed to load Depth Anything model: {}", e));
-            match build {
-                Ok(session) => {
-                    info!("[Depth] Depth Anything V2 small session loaded from {}", path);
-                    // Single-input / single-output model — capture tensor names
-                    // from the session so we don't depend on exporter naming.
-                    let input_name = session.inputs().first().map(|i| i.name().to_string())
-                        .ok_or("depth model has no inputs")?;
-                    let output_name = session.outputs().first().map(|o| o.name().to_string())
-                        .ok_or("depth model has no outputs")?;
-                    Ok(DepthSession {
-                        session: Mutex::new(session),
-                        input_name,
-                        output_name,
-                    })
-                }
-                Err(e) => {
-                    warn!("[Depth] Failed to load session from {}: {}", path, e);
-                    Err(e)
+        let found = DEPTH_MODEL_PATHS
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .copied();
+        match found {
+            Some(path) => {
+                let build = crate::services::onnx_helper::build_session(path, "Depth")
+                    .map_err(|e| format!("Failed to load Depth Anything model: {}", e));
+                match build {
+                    Ok(session) => {
+                        info!(
+                            "[Depth] Depth Anything V2 small session loaded from {}",
+                            path
+                        );
+                        // Single-input / single-output model — capture tensor names
+                        // from the session so we don't depend on exporter naming.
+                        let input_name = session
+                            .inputs()
+                            .first()
+                            .map(|i| i.name().to_string())
+                            .ok_or("depth model has no inputs")?;
+                        let output_name = session
+                            .outputs()
+                            .first()
+                            .map(|o| o.name().to_string())
+                            .ok_or("depth model has no outputs")?;
+                        Ok(DepthSession {
+                            session: Mutex::new(session),
+                            input_name,
+                            output_name,
+                        })
+                    }
+                    Err(e) => {
+                        warn!("[Depth] Failed to load session from {}: {}", path, e);
+                        Err(e)
+                    }
                 }
             }
-        }
-        None => Err(format!(
-        "Depth effects unavailable: download the model first \
+            None => Err(format!(
+                "Depth effects unavailable: download the model first \
          (Model Manager → 'Depth Anything V2 Small'). Expected at {}",
-        DEPTH_MODEL_PATHS[0]
-    )),
-    }
+                DEPTH_MODEL_PATHS[0]
+            )),
+        }
     })
 }
 
@@ -78,7 +90,10 @@ pub fn unload() -> bool {
 }
 
 /// Run the session on an [1,3,IN,IN] tensor, returning flattened depth output.
-fn run_session(sess: &DepthSession, img_arr: ndarray::Array4<f32>) -> Result<(Vec<i64>, Vec<f32>), String> {
+fn run_session(
+    sess: &DepthSession,
+    img_arr: ndarray::Array4<f32>,
+) -> Result<(Vec<i64>, Vec<f32>), String> {
     let tensor = ort::value::Value::from_array(img_arr).map_err(|e| e.to_string())?;
     let mut guard = sess.session.lock().unwrap();
     let outputs = guard
@@ -111,11 +126,9 @@ impl DepthEngine {
         let photo = photo_path.to_string();
         let mode = mode.to_string();
         let _slot = crate::services::inference_slot::acquire("depth").await;
-        tokio::task::spawn_blocking(move || {
-            Self::get().process(&photo, &mode, strength_px, focus)
-        })
-        .await
-        .map_err(|e| format!("Depth task panicked: {}", e))?
+        tokio::task::spawn_blocking(move || Self::get().process(&photo, &mode, strength_px, focus))
+            .await
+            .map_err(|e| format!("Depth task panicked: {}", e))?
     }
 
     /// Blocking core. Prefer `process_async`.
@@ -134,17 +147,13 @@ impl DepthEngine {
         let (orig_w, orig_h) = (source.width(), source.height());
 
         // ── Preprocess: resize to 518×518, [0,1], ImageNet-normalize ─────
-        let resized = source.resize_exact(
-            IN as u32,
-            IN as u32,
-            image::imageops::FilterType::Triangle,
-        );
+        let resized =
+            source.resize_exact(IN as u32, IN as u32, image::imageops::FilterType::Triangle);
         let rgb = resized.to_rgb8();
         let mut arr = ndarray::Array4::<f32>::zeros((1, 3, IN, IN));
         for (x, y, p) in rgb.enumerate_pixels() {
             for c in 0..3 {
-                arr[[0, c, y as usize, x as usize]] =
-                    (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
+                arr[[0, c, y as usize, x as usize]] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
             }
         }
 
@@ -152,7 +161,10 @@ impl DepthEngine {
         if shape.len() < 2 || data.is_empty() {
             return Err(format!("Unexpected depth output shape {:?}", shape));
         }
-        let (oh, ow) = (shape[shape.len() - 2] as usize, shape[shape.len() - 1] as usize);
+        let (oh, ow) = (
+            shape[shape.len() - 2] as usize,
+            shape[shape.len() - 1] as usize,
+        );
 
         // Normalize to 0..1 (min-max). Output is inverse-relative depth:
         // higher value = closer to camera. Keep that orientation (near = bright).
@@ -176,7 +188,8 @@ impl DepthEngine {
         if mode == "bokeh" {
             // ── Bokeh: blur whole frame, keep near-focus region sharp ────
             let sigma = strength_px.max(0.5);
-            let blurred = image::DynamicImage::ImageRgba8(image::imageops::blur(&source.to_rgba8(), sigma));
+            let blurred =
+                image::DynamicImage::ImageRgba8(image::imageops::blur(&source.to_rgba8(), sigma));
 
             // Focus band: fully sharp above focus+half_band, fully blurred below
             // focus-half_band, linear ramp between.
@@ -216,7 +229,10 @@ impl DepthEngine {
             };
             saved.map_err(|e| format!("Failed to write bokeh photo: {}", e))?;
 
-            info!("Bokeh applied to {} ({}x{}, σ={}, focus={})", photo_path, orig_w, orig_h, sigma, fc);
+            info!(
+                "Bokeh applied to {} ({}x{}, σ={}, focus={})",
+                photo_path, orig_w, orig_h, sigma, fc
+            );
             return Ok(serde_json::json!({
                 "success": true,
                 "path": photo_path,
@@ -236,7 +252,10 @@ impl DepthEngine {
             .map_err(|e| format!("Failed to encode depth map: {}", e))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
 
-        info!("Depth map computed for {} ({}x{})", photo_path, orig_w, orig_h);
+        info!(
+            "Depth map computed for {} ({}x{})",
+            photo_path, orig_w, orig_h
+        );
         Ok(serde_json::json!({
             "success": true,
             "mode": "map",
@@ -281,13 +300,17 @@ mod tests {
         let eng = DepthEngine::get();
 
         // Map mode → data URI back.
-        let map = eng.process(src_path.to_str().unwrap(), "map", 0.0, 0.5).unwrap();
+        let map = eng
+            .process(src_path.to_str().unwrap(), "map", 0.0, 0.5)
+            .unwrap();
         assert_eq!(map["mode"], "map");
         let uri = map["depth_map_data"].as_str().unwrap();
         assert!(uri.starts_with("data:image/png;base64,"));
 
         // Bokeh mode → file rewritten, success reported.
-        let bokeh = eng.process(src_path.to_str().unwrap(), "bokeh", 4.0, 0.5).unwrap();
+        let bokeh = eng
+            .process(src_path.to_str().unwrap(), "bokeh", 4.0, 0.5)
+            .unwrap();
         assert_eq!(bokeh["success"], serde_json::Value::Bool(true));
         assert_eq!(bokeh["width"], w as u64);
         assert_eq!(bokeh["height"], h as u64);

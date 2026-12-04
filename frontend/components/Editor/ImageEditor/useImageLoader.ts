@@ -82,9 +82,7 @@ export function useImageLoader({
     img.onerror = () => {
       if (active) setBackgroundMaskImg(null);
     };
-    img.src = maskUrl.startsWith('data:') || maskUrl.startsWith('blob:') || maskUrl.startsWith('http')
-      ? maskUrl
-      : resolveUrl(maskUrl);
+    img.src = maskUrl.startsWith('data:') || maskUrl.startsWith('blob:') ? maskUrl : resolveUrl(maskUrl);
     if (img.complete && img.naturalWidth > 0) {
       if (active) {
         setBackgroundMaskImg(img);
@@ -120,7 +118,7 @@ export function useImageLoader({
     img.onerror = () => {
       if (active) setCustomBackdropImg(null);
     };
-    img.src = src;
+    img.src = resolveUrl(src);
     return () => {
       active = false;
     };
@@ -143,7 +141,7 @@ export function useImageLoader({
       if (active) setBlendImg(null);
     };
     const separator = src.includes('?') ? '&' : '?';
-    img.src = `${src}${separator}timestamp=${Date.now()}`;
+    img.src = resolveUrl(`${src}${separator}timestamp=${Date.now()}`);
     return () => {
       active = false;
     };

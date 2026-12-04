@@ -51,7 +51,9 @@ let _elementCounter = 0;
  */
 export const ElementsPanel: React.FC = () => {
   const [activeCategory, setActiveCategory] = useState('All');
-  const { tracks, projectFps, addClip } = useNLEStore();
+  const tracks = useNLEStore((s) => s.tracks);
+  const projectFps = useNLEStore((s) => s.projectFps);
+  const addClip = useNLEStore((s) => s.addClip);
 
   /**
    * filtered - Performs filtered.

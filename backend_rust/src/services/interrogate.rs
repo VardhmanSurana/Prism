@@ -1,14 +1,14 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::path::Path;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tracing::info;
 
 use crate::services::exif::extract_exif;
 use crate::services::florence2::Florence2Engine;
+use crate::services::llm_client::LlmClient;
 use crate::services::object_detector::get_detector;
 use crate::services::sam::get_sam;
-use crate::services::llm_client::LlmClient;
 
 #[derive(Serialize, Deserialize)]
 pub struct InterrogateResult {
@@ -21,12 +21,18 @@ pub struct InterrogateResult {
     pub sam: JsonValue,
 }
 
-pub async fn run_interrogate(photo_path: &str, _prompt: Option<&str>, llm_client: &LlmClient, db: &crate::db::DbPool) -> Result<InterrogateResult, String> {
+pub async fn run_interrogate(
+    photo_path: &str,
+    _prompt: Option<&str>,
+    llm_client: &LlmClient,
+    db: &crate::db::DbPool,
+) -> Result<InterrogateResult, String> {
     if !Path::new(photo_path).exists() {
         return Err("Photo file not found".to_string());
     }
 
-    let exif_data = serde_json::to_value(extract_exif(Path::new(photo_path))).unwrap_or(serde_json::json!({}));
+    let exif_data =
+        serde_json::to_value(extract_exif(Path::new(photo_path))).unwrap_or(serde_json::json!({}));
 
     let mut result = InterrogateResult {
         status: "success".to_string(),
@@ -100,11 +106,14 @@ pub async fn run_interrogate(photo_path: &str, _prompt: Option<&str>, llm_client
     match llm_client.vision(photo_path).await {
         Ok(v) => {
             // Merge: use LLM caption/summary/tags if available, otherwise keep Florence-2
-            let caption = v.caption
+            let caption = v
+                .caption
                 .or_else(|| florence2_caption.clone())
                 .unwrap_or_default();
             let summary = v.summary.unwrap_or_default();
-            let tags = if !v.tags.is_empty() { v.tags } else {
+            let tags = if !v.tags.is_empty() {
+                v.tags
+            } else {
                 // Extract simple tags from Florence-2 caption if LLM didn't provide any
                 extract_tags_from_caption(florence2_caption.as_deref().unwrap_or(""))
             };
@@ -173,7 +182,7 @@ pub async fn run_interrogate(photo_path: &str, _prompt: Option<&str>, llm_client
         if !caption.is_empty() {
             // Store caption as ai_summary (only if empty — don't overwrite richer LLM summary)
             let _ = sqlx::query(
-                "UPDATE photos SET ai_summary = COALESCE(NULLIF(ai_summary, ''), ?) WHERE path = ?"
+                "UPDATE photos SET ai_summary = COALESCE(NULLIF(ai_summary, ''), ?) WHERE path = ?",
             )
             .bind(caption)
             .bind(photo_path)
@@ -181,9 +190,15 @@ pub async fn run_interrogate(photo_path: &str, _prompt: Option<&str>, llm_client
             .await;
 
             // Extract and store tags
-            let tags = result.vision.get("tags")
+            let tags = result
+                .vision
+                .get("tags")
                 .and_then(|t| t.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default();
             if !tags.is_empty() {
                 let tags_json = serde_json::to_string(&tags).unwrap_or_default();
@@ -195,7 +210,12 @@ pub async fn run_interrogate(photo_path: &str, _prompt: Option<&str>, llm_client
                 .execute(db)
                 .await;
             }
-            info!("[Interrogate] Stored Florence-2 caption ({} chars, {} tags) for {}", caption.len(), tags.len(), photo_path);
+            info!(
+                "[Interrogate] Stored Florence-2 caption ({} chars, {} tags) for {}",
+                caption.len(),
+                tags.len(),
+                photo_path
+            );
         }
     }
 
@@ -211,21 +231,134 @@ fn extract_tags_from_caption(caption: &str) -> Vec<String> {
 
     // Common stop words to filter out
     let stop_words: std::collections::HashSet<&str> = [
-        "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
-        "have", "has", "had", "do", "does", "did", "will", "would", "could",
-        "should", "may", "might", "shall", "can", "to", "of", "in", "for",
-        "on", "with", "at", "by", "from", "as", "into", "through", "during",
-        "before", "after", "above", "below", "between", "out", "off", "over",
-        "under", "again", "further", "then", "once", "here", "there", "when",
-        "where", "why", "how", "all", "both", "each", "few", "more", "most",
-        "other", "some", "such", "no", "nor", "not", "only", "own", "same",
-        "so", "than", "too", "very", "s", "t", "just", "don", "now", "and",
-        "but", "or", "if", "it", "its", "this", "that", "these", "those",
-        "i", "me", "my", "we", "our", "you", "your", "he", "him", "his",
-        "she", "her", "they", "them", "their", "what", "which", "who", "whom",
-        "up", "about", "getting", "看起来像", "one", "two", "three", "also",
-        "appears", "appearing", "set", "sitting", "standing", "lying", "looking",
-    ].iter().cloned().collect();
+        "a",
+        "an",
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "will",
+        "would",
+        "could",
+        "should",
+        "may",
+        "might",
+        "shall",
+        "can",
+        "to",
+        "of",
+        "in",
+        "for",
+        "on",
+        "with",
+        "at",
+        "by",
+        "from",
+        "as",
+        "into",
+        "through",
+        "during",
+        "before",
+        "after",
+        "above",
+        "below",
+        "between",
+        "out",
+        "off",
+        "over",
+        "under",
+        "again",
+        "further",
+        "then",
+        "once",
+        "here",
+        "there",
+        "when",
+        "where",
+        "why",
+        "how",
+        "all",
+        "both",
+        "each",
+        "few",
+        "more",
+        "most",
+        "other",
+        "some",
+        "such",
+        "no",
+        "nor",
+        "not",
+        "only",
+        "own",
+        "same",
+        "so",
+        "than",
+        "too",
+        "very",
+        "s",
+        "t",
+        "just",
+        "don",
+        "now",
+        "and",
+        "but",
+        "or",
+        "if",
+        "it",
+        "its",
+        "this",
+        "that",
+        "these",
+        "those",
+        "i",
+        "me",
+        "my",
+        "we",
+        "our",
+        "you",
+        "your",
+        "he",
+        "him",
+        "his",
+        "she",
+        "her",
+        "they",
+        "them",
+        "their",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "up",
+        "about",
+        "getting",
+        "看起来像",
+        "one",
+        "two",
+        "three",
+        "also",
+        "appears",
+        "appearing",
+        "set",
+        "sitting",
+        "standing",
+        "lying",
+        "looking",
+    ]
+    .iter()
+    .cloned()
+    .collect();
 
     let words: Vec<String> = caption
         .to_lowercase()

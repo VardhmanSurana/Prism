@@ -20,6 +20,10 @@ interface FaceTaggingOverlayProps {
   zoomScale?: number;
   offset?: { x: number; y: number };
   containerRef?: React.RefObject<HTMLDivElement | null>;
+  /** When false, face boxes are invisible until hovered (or highlighted from InfoPanel). */
+  isTaggingMode?: boolean;
+  highlightedPersonId?: number | null;
+  refreshKey?: number;
 }
 
 /**
@@ -33,6 +37,9 @@ export const FaceTaggingOverlay: React.FC<FaceTaggingOverlayProps> = ({
   zoomScale = 1,
   offset = { x: 0, y: 0 },
   containerRef,
+  isTaggingMode = true,
+  highlightedPersonId = null,
+  refreshKey = 0,
 }) => {
   const { logAction } = useTelemetry();
   const [faces, setFaces] = useState<FaceData[]>([]);
@@ -58,7 +65,7 @@ export const FaceTaggingOverlay: React.FC<FaceTaggingOverlayProps> = ({
     };
     void fetchFaces();
     return () => { isCurrent = false; };
-  }, [photo.id]);
+  }, [photo.id, refreshKey]);
 
   /**
    * Parses a stored face_box (JSON string or array) into normalized {x,y,w,h}.
@@ -66,12 +73,39 @@ export const FaceTaggingOverlay: React.FC<FaceTaggingOverlayProps> = ({
    * @returns Normalized bounding box with 0-1 coordinates.
    */
   const parseBox = (rawBox: string | null) => {
+    const normalize = (b: { x: number; y: number; w: number; h: number }) => {
+      if (b.x > 1 || b.y > 1 || b.w > 1 || b.h > 1) {
+        const imgW = photo.width || 0;
+        const imgH = photo.height || 0;
+        if (imgW > 0 && imgH > 0) {
+          // Worker face analysis runs on a 2048px max-dim working copy for >2048px photos.
+          const maxDim = Math.max(imgW, imgH);
+          const workScale = maxDim > 2048 ? 2048 / maxDim : 1;
+          const workW = Math.round(imgW * workScale);
+          const workH = Math.round(imgH * workScale);
+          const useWorkingDims =
+            workScale < 1 && b.x + b.w <= workW + 2 && b.y + b.h <= workH + 2;
+          const denomW = useWorkingDims ? workW : imgW;
+          const denomH = useWorkingDims ? workH : imgH;
+          return {
+            x: b.x / denomW,
+            y: b.y / denomH,
+            w: b.w / denomW,
+            h: b.h / denomH,
+          };
+        }
+      }
+      return b;
+    };
+
     if (!rawBox) return { x: 0.3, y: 0.2, w: 0.4, h: 0.4 };
     try {
       if (typeof rawBox === 'string') {
         const parsed = JSON.parse(rawBox);
-        if (Array.isArray(parsed)) return { x: parsed[0], y: parsed[1], w: parsed[2], h: parsed[3] };
-        return parsed;
+        if (Array.isArray(parsed)) {
+          return normalize({ x: parsed[0], y: parsed[1], w: parsed[2], h: parsed[3] });
+        }
+        return normalize(parsed);
       }
     } catch {
       // fallback box
@@ -114,25 +148,29 @@ export const FaceTaggingOverlay: React.FC<FaceTaggingOverlayProps> = ({
   return (
     <div className="absolute inset-0 z-30 pointer-events-none flex items-center justify-center" ref={rootRef}>
       {/* Top Banner indicating Face Tagging mode */}
-      <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-black/85 backdrop-blur-md border border-white/20 text-xs text-white font-medium flex items-center gap-2 shadow-xl pointer-events-auto">
-        <UserCheck size={14} className="text-primary" />
-        <span>Face Tagging Mode — Click any face box to assign a name</span>
-        <button
-          onClick={onClose}
-          className="ml-2 p-1 rounded-full hover:bg-white/20 text-gray-400 hover:text-white transition-colors cursor-pointer"
-        >
-          <X size={14} />
-        </button>
-      </div>
+      {isTaggingMode && (
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-black/85 backdrop-blur-md border border-white/20 text-xs text-white font-medium flex items-center gap-2 shadow-xl pointer-events-auto">
+          <UserCheck size={14} className="text-primary" />
+          <span>Face Tagging Mode — Click any face box to assign a name</span>
+          <button
+            onClick={onClose}
+            className="ml-2 p-1 rounded-full hover:bg-white/20 text-gray-400 hover:text-white transition-colors cursor-pointer"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Render Face Bounding Boxes inside Image Frame */}
       {faces.length === 0 ? (
-        <div className="p-4 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 text-center text-xs text-gray-300 pointer-events-auto">
-          No detected face boxes found for this photo.
-        </div>
+        isTaggingMode ? (
+          <div className="p-4 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 text-center text-xs text-gray-300 pointer-events-auto">
+            No detected face boxes found for this photo.
+          </div>
+        ) : null
       ) : (
         <div
-          className="absolute pointer-events-auto"
+          className="absolute pointer-events-none"
           style={{
             left: `${imageBounds.left}px`,
             top: `${imageBounds.top}px`,
@@ -147,13 +185,23 @@ export const FaceTaggingOverlay: React.FC<FaceTaggingOverlayProps> = ({
             const widthPct = `${box.w * 100}%`;
             const heightPct = `${box.h * 100}%`;
             const isSelected = activeFaceIndex === idx;
+            const isHighlighted =
+              highlightedPersonId !== null && face.person_id === highlightedPersonId;
+            const alwaysVisible = isTaggingMode || isSelected || isHighlighted;
 
             return (
               <div
                 key={idx}
                 style={{ left: leftPct, top: topPct, width: widthPct, height: heightPct }}
-                className="absolute border-2 border-primary/90 rounded-lg hover:border-white transition-colors cursor-pointer shadow-lg group"
+                className={`pointer-events-auto absolute border-2 rounded-lg transition-all duration-150 group ${
+                  isTaggingMode ? 'cursor-pointer' : 'cursor-default'
+                } ${
+                  alwaysVisible
+                    ? 'opacity-100 border-primary/90 shadow-lg hover:border-white'
+                    : 'opacity-0 border-transparent hover:opacity-100 hover:border-primary/90 hover:shadow-lg'
+                }`}
                 onClick={(e) => {
+                  if (!isTaggingMode) return;
                   e.stopPropagation();
                   setActiveFaceIndex(idx);
                   setNameInput(face.person_name === 'Unknown' ? '' : face.person_name);

@@ -93,7 +93,23 @@ export const PhotoGridRow = React.memo<PhotoGridRowProps>(({
   }
 
   for (let i = 0; i < prevProps.photos.length; i++) {
-    if (prevProps.photos[i].id !== nextProps.photos[i].id) return false;
+    const prevPhoto = prevProps.photos[i];
+    const nextPhoto = nextProps.photos[i];
+    if (prevPhoto.id !== nextPhoto.id) return false;
+    // Favorite state and derived thumbnail/url/hash changes must repaint the
+    // item, otherwise hearts and regenerated thumbnails stay stale.
+    if (
+      Boolean(prevPhoto.isFavorite ?? prevPhoto.is_favorite) !==
+      Boolean(nextPhoto.isFavorite ?? nextPhoto.is_favorite)
+    ) {
+      return false;
+    }
+    if (prevPhoto.url !== nextPhoto.url) return false;
+    if (prevPhoto.hash !== nextPhoto.hash) return false;
+    if (prevPhoto.caption !== nextPhoto.caption) return false;
+    if (Boolean(prevPhoto.isLocked ?? prevPhoto.is_locked) !== Boolean(nextPhoto.isLocked ?? nextPhoto.is_locked)) {
+      return false;
+    }
   }
 
   for (const photo of prevProps.photos) {

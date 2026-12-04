@@ -49,21 +49,29 @@ impl Analyzer for SiglipAnalyzer {
         };
 
         let path = photo_path.to_string();
-        let result = tokio::task::spawn_blocking(move || {
-            engine.embed_image(&path)
-        }).await;
+        let result = tokio::task::spawn_blocking(move || engine.embed_image(&path)).await;
 
         match result {
             Ok(Ok(embedding)) if !embedding.is_empty() => {
                 let json = serde_json::to_string(&embedding).unwrap_or_default();
                 let blob: Vec<u8> = embedding.iter().flat_map(|f| f.to_le_bytes()).collect();
-                let _ = sqlx::query("UPDATE photos SET embedding = ?, embedding_blob = ? WHERE id = ?")
-                    .bind(&json)
-                    .bind(&blob)
-                    .bind(photo_id)
-                    .execute(db)
-                    .await;
-                // Insert into HNSW index for fast vector search
+                let write =
+                    sqlx::query("UPDATE photos SET embedding = ?, embedding_blob = ? WHERE id = ?")
+                        .bind(&json)
+                        .bind(&blob)
+                        .bind(photo_id)
+                        .execute(db)
+                        .await;
+                if let Err(e) = write {
+                    warn!(
+                        "[Scheduler] SigLIP DB write failed for photo_id={}: {}",
+                        photo_id, e
+                    );
+                    return false;
+                }
+                // Insert into HNSW index for fast vector search only after the
+                // row is durably updated — otherwise the in-memory index would
+                // advertise a vector SQLite doesn't have.
                 if let Some(vi) = get_vector_index() {
                     vi.insert(photo_id, &embedding);
                 }
@@ -73,7 +81,10 @@ impl Analyzer for SiglipAnalyzer {
             }
 
             Ok(Ok(_)) => {
-                warn!("[Scheduler] SigLIP returned empty embedding for photo_id={}", photo_id);
+                warn!(
+                    "[Scheduler] SigLIP returned empty embedding for photo_id={}",
+                    photo_id
+                );
                 false
             }
             Ok(Err(e)) => {
@@ -81,7 +92,10 @@ impl Analyzer for SiglipAnalyzer {
                 false
             }
             Err(e) => {
-                warn!("[Scheduler] SigLIP task panicked for photo_id={}: {}", photo_id, e);
+                warn!(
+                    "[Scheduler] SigLIP task panicked for photo_id={}: {}",
+                    photo_id, e
+                );
                 false
             }
         }

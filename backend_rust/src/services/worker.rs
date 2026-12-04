@@ -1,4 +1,3 @@
-
 /// AI Job Scheduler — decides *which* analyzers to run based on system state.
 ///
 /// Instead of a dumb FIFO queue, the scheduler polls:
@@ -11,16 +10,16 @@
 /// Each analyzer has a cost profile. The scheduler picks the highest-priority
 /// analyzer that the current system can handle, then runs it.
 use async_trait::async_trait;
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 use tokio::time::sleep;
-use tracing::info;
-use sqlx::Row;
-use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
 
 use crate::db::DbPool;
 use crate::services::ml_client::MlClient;
@@ -30,6 +29,22 @@ use crate::services::ml_client::MlClient;
 const MAX_RETRIES: u32 = 5;
 const BASE_RETRY_DELAY_SECS: u64 = 30;
 const MAX_RETRY_DELAY_SECS: u64 = 600;
+
+/// Stages an ordinary `sequential_analysis` job runs. Captioning (Gemma vision
+/// + Florence-2) is the most expensive pair of stages by far, so it is opt-in:
+/// it only runs for explicit `ai_caption` jobs enqueued from Utilities.
+pub const DEFAULT_PIPELINE: &[&str] = &["siglip", "face", "ocr_bbox"];
+pub const CAPTION_PIPELINE: &[&str] = &["vision", "florence2"];
+pub const AI_CAPTION_JOB: &str = "ai_caption";
+
+/// Analyzer stages a given job type is allowed to run.
+fn pipeline_for(job_type: &str) -> &'static [&'static str] {
+    if job_type == AI_CAPTION_JOB {
+        CAPTION_PIPELINE
+    } else {
+        DEFAULT_PIPELINE
+    }
+}
 
 const CPU_THRESHOLD_HIGH: f32 = 85.0;
 const CPU_THRESHOLD_MED: f32 = 65.0;
@@ -42,14 +57,15 @@ const JOB_POLL_INTERVAL_SECS: u64 = 2;
 
 /// Minimal photo data needed by analyzers for pre-flight checks.
 pub struct PhotoRecord {
-        pub id: i64,
-        pub path: String,
-        pub has_embedding: bool,
-        pub has_faces: bool,
-        pub has_summary: bool,
-        pub has_ocr: bool,
-        pub ocr_attempted: bool,
-    }
+    pub id: i64,
+    pub path: String,
+    pub is_video: bool,
+    pub has_embedding: bool,
+    pub has_faces: bool,
+    pub has_summary: bool,
+    pub has_ocr: bool,
+    pub ocr_attempted: bool,
+}
 
 /// Plugin trait for AI analysis stages.
 #[async_trait]
@@ -247,7 +263,13 @@ impl SystemMonitor {
         }
 
         // ── GPU load (nvidia-smi, best-effort) ──
-        if let Ok((stdout, _)) = run_cmd("nvidia-smi", &["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]) {
+        if let Ok((stdout, _)) = run_cmd(
+            "nvidia-smi",
+            &[
+                "--query-gpu=utilization.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+        ) {
             if let Some(first_line) = stdout.lines().next() {
                 if let Ok(gpu_pct) = first_line.trim().parse::<f32>() {
                     state.gpu_busy = gpu_pct > 70.0;
@@ -317,7 +339,9 @@ pub struct AnalyzerRegistry {
 impl AnalyzerRegistry {
     /// Create registry with all built-in analyzers.
     pub fn new() -> Self {
-        use crate::services::analyzers::{FaceAnalyzer, Florence2Analyzer, OcrBboxAnalyzer, SiglipAnalyzer, VisionAnalyzer};
+        use crate::services::analyzers::{
+            FaceAnalyzer, Florence2Analyzer, OcrBboxAnalyzer, SiglipAnalyzer, VisionAnalyzer,
+        };
 
         let mut analyzers: Vec<Box<dyn Analyzer>> = vec![
             Box::new(SiglipAnalyzer),
@@ -337,14 +361,28 @@ impl AnalyzerRegistry {
     }
 
     /// Plan which analyzers should run on this photo given current system state.
-    /// Filters by each analyzer's `should_run(photo)` + `can_run()` resource check.
-    pub fn plan<'a>(&'a self, photo: &PhotoRecord, state: &SystemState) -> Vec<&'a dyn Analyzer> {
+    /// `stages` narrows the registry to the pipeline of the job being processed;
+    /// the rest is filtered by `should_run(photo)` + `can_run()`.
+    pub fn plan<'a>(
+        &'a self,
+        photo: &PhotoRecord,
+        state: &SystemState,
+        stages: &[&str],
+    ) -> Vec<&'a dyn Analyzer> {
         self.analyzers
             .iter()
+            .filter(|a| stages.contains(&a.name()))
             .filter(|a| a.should_run(photo))
             .filter(|a| can_run(a.resource_need(), state))
             .map(|a| a.as_ref())
             .collect()
+    }
+
+    /// True when at least one analyzer in `stages` still has work for this photo.
+    pub fn wants(&self, photo: &PhotoRecord, stages: &[&str]) -> bool {
+        self.analyzers
+            .iter()
+            .any(|a| stages.contains(&a.name()) && a.should_run(photo))
     }
 }
 
@@ -354,21 +392,120 @@ impl AnalyzerRegistry {
 #[derive(Debug, Clone)]
 pub enum ScheduleDecision {
     /// Run these specific analyzers on the given photo.
-    RunAnalyzers { photo_id: i64, analyzers: Vec<&'static str> },
+    RunAnalyzers {
+        /// Kept for callers/tests that match on the decision; the worker loop
+        /// reads the id from the fetched job.
+        #[allow(dead_code)]
+        photo_id: i64,
+        analyzers: Vec<&'static str>,
+    },
     /// Throttle — system under pressure, sleep and retry later.
-    Throttle { reason: &'static str, sleep_secs: u64 },
+    Throttle {
+        reason: &'static str,
+        sleep_secs: u64,
+    },
 }
 
 pub struct JobScheduler {
     monitor: SystemMonitor,
+    pub thumbnails_dir: std::path::PathBuf,
 }
 
 impl JobScheduler {
     /// new - Performs new.
-    pub fn new(uploads_dir: std::path::PathBuf) -> Arc<Self> {
+    pub fn new(uploads_dir: std::path::PathBuf, thumbnails_dir: std::path::PathBuf) -> Arc<Self> {
         Arc::new(Self {
             monitor: SystemMonitor::new(uploads_dir),
+            thumbnails_dir,
         })
+    }
+
+    /// Resolves the effective image path for AI analyzers.
+    /// For still photos, returns the original photo_path.
+    /// For video files, returns the path to the extracted representative frame thumbnail ({id}_thumb.jpg),
+    /// generating it via ffmpeg if not already present on disk.
+    pub async fn resolve_media_image_path(
+        &self,
+        photo_id: i64,
+        photo_path: &str,
+        is_video: bool,
+    ) -> Option<String> {
+        if !is_video {
+            return Some(photo_path.to_string());
+        }
+
+        let thumb_path = self.thumbnails_dir.join(format!("{}_thumb.jpg", photo_id));
+        if thumb_path.exists() {
+            return Some(thumb_path.to_string_lossy().to_string());
+        }
+
+        // Generate the thumbnail frame asynchronously for video analysis
+        let src = std::path::PathBuf::from(photo_path);
+        if !src.exists() {
+            return None;
+        }
+
+        let tdir = self.thumbnails_dir.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::services::video_thumb::generate_video_thumbnail(&src, &tdir, photo_id, 400, None)
+        })
+        .await
+        {
+            Ok(Ok(p)) => Some(p.to_string_lossy().to_string()),
+            Ok(Err(e)) => {
+                warn!(
+                    "[Scheduler] Failed to extract video thumbnail for photo_id={}: {}",
+                    photo_id, e
+                );
+                None
+            }
+            Err(e) => {
+                warn!(
+                    "[Scheduler] Video thumbnail task panicked for photo_id={}: {}",
+                    photo_id, e
+                );
+                None
+            }
+        }
+    }
+
+    /// Creates a temporary downscaled copy shared by every analyzer for one job.
+    ///
+    /// Without this, siglip/face/vision/florence2/ocr each decode the original
+    /// full-resolution file independently. Returns `None` on decode failure so
+    /// callers can fall back to the original path rather than skipping work.
+    pub async fn create_working_copy(
+        &self,
+        photo_id: i64,
+        photo_path: &str,
+    ) -> Option<std::path::PathBuf> {
+        const WORKING_DIM: u32 = 2048;
+        let src = std::path::PathBuf::from(photo_path);
+        if !src.exists() {
+            return None;
+        }
+        let dir = self.thumbnails_dir.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::services::thumbnail::generate_working_copy(&src, &dir, photo_id, WORKING_DIM)
+        })
+        .await
+        {
+            Ok(Ok(path)) => Some(path),
+            Ok(Err(e)) => {
+                warn!(
+                    "[Scheduler] Working copy failed for photo_id={}: {}. Using original.",
+                    photo_id, e
+                );
+                None
+            }
+            Err(e) => {
+                warn!(
+                    "[Scheduler] Working copy task failed for photo_id={}: {}",
+                    photo_id, e
+                );
+                None
+            }
+        }
     }
 
     /// Check system-level constraints (sync, cheap). Returns throttle reason or None.
@@ -393,10 +530,16 @@ impl JobScheduler {
             return Some("Paused by user".to_string());
         }
         if state.on_battery && state.battery_percent < BATTERY_LOW {
-            return Some(format!("Paused: Battery below {}% ({}%)", BATTERY_LOW, state.battery_percent));
+            return Some(format!(
+                "Paused: Battery below {}% ({}%)",
+                BATTERY_LOW, state.battery_percent
+            ));
         }
         if state.disk_free_bytes > 0 && state.disk_free_bytes < 2 * 1024 * 1024 * 1024 {
-            return Some(format!("Paused: Low disk space (< 2 GB, {:.1} GB free)", state.disk_free_gb));
+            return Some(format!(
+                "Paused: Low disk space (< 2 GB, {:.1} GB free)",
+                state.disk_free_gb
+            ));
         }
         if state.cpu_usage > CPU_THRESHOLD_HIGH {
             return Some(format!("Paused: CPU overloaded ({:.0}%)", state.cpu_usage));
@@ -410,17 +553,10 @@ impl JobScheduler {
         state: &SystemState,
         registry: &AnalyzerRegistry,
     ) -> ScheduleDecision {
-        let photo = PhotoRecord {
-            id: job.photo_id,
-            path: job.photo_path.clone(),
-            has_embedding: job.has_embedding,
-            has_faces: job.has_faces,
-            has_summary: job.has_summary,
-            has_ocr: job.has_ocr,
-            ocr_attempted: job.ocr_attempted,
-        };
+        let photo = job.photo_record();
+        let stages = pipeline_for(&job.job_type);
 
-        let any_needed = registry.analyzers.iter().any(|a| a.should_run(&photo));
+        let any_needed = registry.wants(&photo, stages);
         if !any_needed {
             return ScheduleDecision::RunAnalyzers {
                 photo_id: job.photo_id,
@@ -429,13 +565,16 @@ impl JobScheduler {
         }
 
         let allowed: Vec<&str> = registry
-            .plan(&photo, state)
+            .plan(&photo, state, stages)
             .iter()
             .map(|a| a.name())
             .collect();
 
         if allowed.is_empty() {
-            return ScheduleDecision::Throttle { reason: "resources_unavailable", sleep_secs: 15 };
+            return ScheduleDecision::Throttle {
+                reason: "resources_unavailable",
+                sleep_secs: 15,
+            };
         }
 
         ScheduleDecision::RunAnalyzers {
@@ -454,10 +593,14 @@ impl JobScheduler {
 fn can_run(resource: ResourceNeed, state: &SystemState) -> bool {
     match resource {
         ResourceNeed::Gpu => !state.gpu_busy && state.cpu_usage < CPU_THRESHOLD_MED,
-        ResourceNeed::CpuHeavy => state.cpu_usage < CPU_THRESHOLD_MED
-            && !(state.on_battery && state.battery_percent < BATTERY_MEDIUM),
-        ResourceNeed::CpuLight => state.cpu_usage < CPU_THRESHOLD_HIGH
-            && !(state.on_battery && state.battery_percent < BATTERY_LOW),
+        ResourceNeed::CpuHeavy => {
+            state.cpu_usage < CPU_THRESHOLD_MED
+                && !(state.on_battery && state.battery_percent < BATTERY_MEDIUM)
+        }
+        ResourceNeed::CpuLight => {
+            state.cpu_usage < CPU_THRESHOLD_HIGH
+                && !(state.on_battery && state.battery_percent < BATTERY_LOW)
+        }
     }
 }
 
@@ -466,7 +609,6 @@ fn can_run(resource: ResourceNeed, state: &SystemState) -> bool {
 pub struct WorkerState {
     pub paused: AtomicBool,
     pub notify: Notify,
-    pub total_enqueued: AtomicU64,
     pub completed: AtomicU64,
     pub failed: AtomicU64,
     pub currently_processing: AtomicBool,
@@ -486,7 +628,6 @@ impl WorkerState {
         Arc::new(Self {
             paused: AtomicBool::new(false),
             notify: Notify::new(),
-            total_enqueued: AtomicU64::new(0),
             completed: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             currently_processing: AtomicBool::new(false),
@@ -497,12 +638,16 @@ impl WorkerState {
 
     /// pause_stage - Pause an individual analysis stage.
     pub fn pause_stage(&self, stage: &str) {
-        self.paused_stages.write().insert(stage.trim().to_lowercase());
+        self.paused_stages
+            .write()
+            .insert(stage.trim().to_lowercase());
     }
 
     /// resume_stage - Resume an individual analysis stage.
     pub fn resume_stage(&self, stage: &str) {
-        self.paused_stages.write().remove(&stage.trim().to_lowercase());
+        self.paused_stages
+            .write()
+            .remove(&stage.trim().to_lowercase());
     }
 
     /// is_stage_paused - Checks if an analysis stage is paused.
@@ -514,16 +659,28 @@ impl WorkerState {
         }
         match s.as_str() {
             "siglip" | "embedding" | "embeddings" => {
-                paused.contains("siglip") || paused.contains("embedding") || paused.contains("embeddings")
+                paused.contains("siglip")
+                    || paused.contains("embedding")
+                    || paused.contains("embeddings")
             }
             "face" | "faces" | "face_detection" | "face_id" => {
-                paused.contains("face") || paused.contains("faces") || paused.contains("face_detection") || paused.contains("face_id")
+                paused.contains("face")
+                    || paused.contains("faces")
+                    || paused.contains("face_detection")
+                    || paused.contains("face_id")
             }
-            "vision" | "gemma" | "summary" => {
-                paused.contains("vision") || paused.contains("gemma") || paused.contains("summary")
+            "vision" | "gemma" | "summary" | "florence2" | "caption" | "captions" => {
+                paused.contains("vision")
+                    || paused.contains("gemma")
+                    || paused.contains("summary")
+                    || paused.contains("florence2")
+                    || paused.contains("caption")
+                    || paused.contains("captions")
             }
             "ocr" | "rapid_ocr" | "ocr_bbox" => {
-                paused.contains("ocr") || paused.contains("rapid_ocr") || paused.contains("ocr_bbox")
+                paused.contains("ocr")
+                    || paused.contains("rapid_ocr")
+                    || paused.contains("ocr_bbox")
             }
             "thumbnail" | "thumbnails" => {
                 paused.contains("thumbnail") || paused.contains("thumbnails")
@@ -554,7 +711,6 @@ impl WorkerState {
 
     /// reset - Performs reset.
     pub fn reset(&self) {
-        self.total_enqueued.store(0, Ordering::Relaxed);
         self.completed.store(0, Ordering::Relaxed);
         self.failed.store(0, Ordering::Relaxed);
         self.currently_processing.store(false, Ordering::Relaxed);
@@ -594,7 +750,6 @@ impl WorkerState {
         };
 
         WorkerStatusSnapshot {
-            total_photos: self.total_enqueued.load(Ordering::Relaxed),
             paused: is_paused,
             is_processing: self.currently_processing.load(Ordering::Relaxed),
             completed: self.completed.load(Ordering::Relaxed),
@@ -615,10 +770,13 @@ impl WorkerState {
             .collect();
 
         let is_paused = self.paused.load(Ordering::Relaxed);
-        let pause_reason = if is_paused { Some("Paused by user".to_string()) } else { None };
+        let pause_reason = if is_paused {
+            Some("Paused by user".to_string())
+        } else {
+            None
+        };
 
         WorkerStatusSnapshot {
-            total_photos: self.total_enqueued.load(Ordering::Relaxed),
             paused: is_paused,
             is_processing: self.currently_processing.load(Ordering::Relaxed),
             completed: self.completed.load(Ordering::Relaxed),
@@ -664,7 +822,6 @@ pub struct HardwareMetricsSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerStatusSnapshot {
-    pub total_photos: u64,
     pub paused: bool,
     pub is_processing: bool,
     pub completed: u64,
@@ -699,7 +856,8 @@ pub fn spawn_worker_loop(
         loop {
             // Sleep until next poll or until woken by enqueue
             let _ = tokio::time::timeout_at(poll_deadline, worker.notify.notified()).await;
-            poll_deadline = tokio::time::Instant::now() + Duration::from_secs(JOB_POLL_INTERVAL_SECS);
+            poll_deadline =
+                tokio::time::Instant::now() + Duration::from_secs(JOB_POLL_INTERVAL_SECS);
 
             // Respect manual pause
             while worker.paused.load(Ordering::Relaxed) {
@@ -713,52 +871,169 @@ pub fn spawn_worker_loop(
                 continue;
             }
 
-            // Fetch next pending job from DB (without mutating status until scheduled)
-            let job = match fetch_pending_job(&db).await {
-                Some(j) => j,
+            // Fetch a batch of pending jobs and plan them in order. A single
+            // throttled high-priority job must not block runnable jobs behind
+            // it (head-of-line blocking).
+            let candidates = fetch_pending_jobs(&db, 20).await;
+            if candidates.is_empty() {
+                poll_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                continue;
+            }
+
+            let mut runnable: Option<(PendingJob, Vec<&'static str>)> = None;
+            let mut unavailable: Option<(&'static str, u64)> = None;
+            let mut progressed = false;
+
+            for candidate in candidates {
+                match JobScheduler::plan_analyzers(&candidate, &system_state, &registry) {
+                    ScheduleDecision::RunAnalyzers { analyzers, .. } if !analyzers.is_empty() => {
+                        runnable = Some((candidate, analyzers));
+                        break;
+                    }
+                    ScheduleDecision::RunAnalyzers { .. } => {
+                        // Empty plan. Distinguish "nothing left to do" (complete
+                        // the job — e.g. idempotent ai_caption) from "work
+                        // exists but resources are unavailable" (leave pending).
+                        if registry
+                            .wants(&candidate.photo_record(), pipeline_for(&candidate.job_type))
+                        {
+                            unavailable = Some(("resources_unavailable", 15));
+                        } else if complete_pending_job(&db, candidate.job_id).await {
+                            info!(
+                                "[Scheduler] Job {} has no outstanding work; marking completed",
+                                candidate.job_id
+                            );
+                            worker.completed.fetch_add(1, Ordering::Relaxed);
+                            progressed = true;
+                        }
+                    }
+                    ScheduleDecision::Throttle { reason, sleep_secs } => {
+                        unavailable = Some((reason, sleep_secs));
+                    }
+                }
+            }
+
+            let (job, analyzers) = match runnable {
+                Some(pair) => pair,
                 None => {
-                    poll_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    // Only throttle when every candidate in the batch is
+                    // unrunnable; completing no-work jobs means there may be
+                    // more work queued beyond this batch.
+                    if !progressed {
+                        if let Some((reason, secs)) = unavailable {
+                            info!("[Scheduler] Throttling ({}), sleeping {}s", reason, secs);
+                            sleep(Duration::from_secs(secs)).await;
+                        }
+                    }
                     continue;
                 }
             };
 
-            // Decide which analyzers to run for this job
-            let decision = JobScheduler::plan_analyzers(&job, &system_state, &registry);
+            let photo_id = job.photo_id;
 
-            match decision {
-                ScheduleDecision::RunAnalyzers { photo_id, analyzers } => {
-                    let _ = sqlx::query(
-                        "UPDATE background_jobs SET status = 'processing', attempt_count = attempt_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-                    )
-                    .bind(job.job_id)
-                    .execute(&db)
-                    .await;
-
-                    worker.currently_processing.store(true, Ordering::Relaxed);
-                    info!(
-                        "[Scheduler] Running [{}] on photo_id={}",
-                        analyzers.join(", "), photo_id
-                    );
-
-                    let (stage_names, results) = run_analyzers(
-                        &ml_client, &db, &worker, &registry,
-                        &job, &analyzers,
-                    ).await;
-
-                    update_job_status(&db, job.job_id, &stage_names, &results).await;
-
-                    if results.iter().all(|s| *s) {
-                        worker.completed.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        worker.failed.fetch_add(1, Ordering::Relaxed);
-                    }
-                    worker.currently_processing.store(false, Ordering::Relaxed);
-                }
-                ScheduleDecision::Throttle { reason, sleep_secs } => {
-                    info!("[Scheduler] Throttling ({}), sleeping {}s", reason, sleep_secs);
-                    sleep(Duration::from_secs(sleep_secs)).await;
-                }
+            // Claim atomically: another worker or loop iteration may have taken
+            // the job between the SELECT and now.
+            if !claim_pending_job(&db, job.job_id).await {
+                warn!(
+                    "[Scheduler] Job {} was claimed before we could start it; skipping",
+                    job.job_id
+                );
+                continue;
             }
+
+            // Pre-flight check: If the source media file does not exist on disk
+            // (e.g. unmounted USB drive or deleted file), fail immediately instead of
+            // running 5 heavy analyzers and retrying up to 5 times in an endless loop.
+            if !std::path::Path::new(&job.photo_path).exists() {
+                warn!(
+                    "[Scheduler] Media file not found on disk: {}. Marking job {} as failed (no retries).",
+                    job.photo_path, job.job_id
+                );
+                let _ = sqlx::query(
+                    "UPDATE background_jobs SET status = 'failed', last_error = 'File not found on disk', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                )
+                .bind(job.job_id)
+                .execute(&db)
+                .await;
+                worker.failed.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+
+            // One downscaled working copy shared by every analyzer for
+            // stills; videos route to the extracted representative frame.
+            let mut working_copy: Option<std::path::PathBuf> = None;
+            let effective_path = if job.is_video {
+                match scheduler
+                    .resolve_media_image_path(job.photo_id, &job.photo_path, true)
+                    .await
+                {
+                    Some(p) => p,
+                    None => {
+                        warn!(
+                            "[Scheduler] Could not resolve or generate frame thumbnail for video job {} (photo_id={}). Marking completed.",
+                            job.job_id, job.photo_id
+                        );
+                        let _ = sqlx::query(
+                            "UPDATE photos SET ocr_attempted_at = datetime('now') WHERE id = ?",
+                        )
+                        .bind(job.photo_id)
+                        .execute(&db)
+                        .await;
+
+                        let _ = sqlx::query(
+                            "UPDATE background_jobs SET status = 'completed', last_error = 'No video thumbnail available', next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                        )
+                        .bind(job.job_id)
+                        .execute(&db)
+                        .await;
+                        worker.completed.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
+            } else {
+                match scheduler
+                    .create_working_copy(job.photo_id, &job.photo_path)
+                    .await
+                {
+                    Some(path) => {
+                        let path_str = path.to_string_lossy().to_string();
+                        working_copy = Some(path);
+                        path_str
+                    }
+                    None => job.photo_path.clone(),
+                }
+            };
+
+            worker.currently_processing.store(true, Ordering::Relaxed);
+            info!(
+                "[Scheduler] Running [{}] on photo_id={}",
+                analyzers.join(", "),
+                photo_id
+            );
+
+            let (stage_names, results) = run_analyzers(
+                &ml_client,
+                &db,
+                &worker,
+                &registry,
+                &job,
+                &analyzers,
+                &effective_path,
+            )
+            .await;
+
+            if let Some(path) = working_copy.take() {
+                let _ = tokio::fs::remove_file(&path).await;
+            }
+
+            update_job_status(&db, job.job_id, &stage_names, &results).await;
+
+            if results.iter().all(|s| *s) {
+                worker.completed.fetch_add(1, Ordering::Relaxed);
+            } else {
+                worker.failed.fetch_add(1, Ordering::Relaxed);
+            }
+            worker.currently_processing.store(false, Ordering::Relaxed);
         }
     });
 }
@@ -768,12 +1043,30 @@ pub fn spawn_worker_loop(
 pub(crate) struct PendingJob {
     job_id: i64,
     photo_id: i64,
+    job_type: String,
     photo_path: String,
+    is_video: bool,
     has_embedding: bool,
     has_faces: bool,
     has_summary: bool,
     has_ocr: bool,
     ocr_attempted: bool,
+}
+
+impl PendingJob {
+    /// Snapshot of the photo columns the analyzer gates read.
+    fn photo_record(&self) -> PhotoRecord {
+        PhotoRecord {
+            id: self.photo_id,
+            path: self.photo_path.clone(),
+            is_video: self.is_video,
+            has_embedding: self.has_embedding,
+            has_faces: self.has_faces,
+            has_summary: self.has_summary,
+            has_ocr: self.has_ocr,
+            ocr_attempted: self.ocr_attempted,
+        }
+    }
 }
 
 /// reset_interrupted_jobs - Updates reset interrupted jobs.
@@ -786,15 +1079,26 @@ async fn reset_interrupted_jobs(db: &DbPool) {
     info!("[Scheduler] Reset interrupted jobs to pending.");
 }
 
-/// fetch_pending_job - Retrieves pending job.
-async fn fetch_pending_job(db: &DbPool) -> Option<PendingJob> {
-    let row = sqlx::query(
+/// Fetches up to `limit` pending jobs in scheduling order.
+///
+/// The worker plans several candidates per poll so that one job whose analyzers
+/// are throttled cannot block runnable jobs behind it (head-of-line blocking).
+async fn fetch_pending_jobs(db: &DbPool, limit: i64) -> Vec<PendingJob> {
+    let rows = sqlx::query(
         r#"
         SELECT
             j.id AS job_id,
             j.photo_id,
+            j.job_type,
             j.attempt_count,
             p.path AS photo_path,
+            CASE
+                WHEN p.file_type = 'video' OR p.mime_type LIKE 'video/%'
+                     OR p.path LIKE '%.mp4' OR p.path LIKE '%.mov' OR p.path LIKE '%.mkv'
+                     OR p.path LIKE '%.webm' OR p.path LIKE '%.m4v' OR p.path LIKE '%.avi'
+                     OR p.path LIKE '%.3gp' THEN 1
+                ELSE 0
+            END AS is_video,
             CASE WHEN p.embedding IS NOT NULL AND p.embedding != '' THEN 1 ELSE 0 END AS has_embedding,
             CASE WHEN EXISTS (SELECT 1 FROM faces WHERE photo_id = p.id) THEN 1 ELSE 0 END AS has_faces,
             CASE WHEN p.ai_summary IS NOT NULL AND p.ai_summary != '' THEN 1 ELSE 0 END AS has_summary,
@@ -803,25 +1107,78 @@ async fn fetch_pending_job(db: &DbPool) -> Option<PendingJob> {
         FROM background_jobs j
         JOIN photos p ON p.id = j.photo_id
         WHERE j.status = 'pending'
-          AND j.job_type = 'sequential_analysis'
-        ORDER BY COALESCE(j.priority, 0) DESC, j.created_at ASC
-        LIMIT 1
+          AND j.job_type IN ('sequential_analysis', 'ai_caption')
+          -- Backoff gate: retries park in next_attempt_at (created_at is
+          -- immutable); without this they'd re-run immediately and burn attempts.
+          AND COALESCE(j.next_attempt_at, j.created_at) <= datetime('now')
+        ORDER BY COALESCE(j.priority, 0) DESC, COALESCE(j.next_attempt_at, j.created_at) ASC
+        LIMIT ?
         "#
     )
-    .fetch_optional(db)
+    .bind(limit)
+    .fetch_all(db)
     .await
-    .ok()??;
+    .unwrap_or_default();
 
-    Some(PendingJob {
-        job_id: row.get("job_id"),
-        photo_id: row.get("photo_id"),
-        photo_path: row.get("photo_path"),
-        has_embedding: row.get::<i64, _>("has_embedding") == 1,
-        has_faces: row.get::<i64, _>("has_faces") == 1,
-        has_summary: row.get::<i64, _>("has_summary") == 1,
-        has_ocr: row.get::<i64, _>("has_ocr") == 1,
-        ocr_attempted: row.get::<i64, _>("ocr_attempted") == 1,
-    })
+    rows.into_iter()
+        .map(|row| PendingJob {
+            job_id: row.get("job_id"),
+            photo_id: row.get("photo_id"),
+            job_type: row.get("job_type"),
+            photo_path: row.get("photo_path"),
+            is_video: row.get::<i64, _>("is_video") == 1,
+            has_embedding: row.get::<i64, _>("has_embedding") == 1,
+            has_faces: row.get::<i64, _>("has_faces") == 1,
+            has_summary: row.get::<i64, _>("has_summary") == 1,
+            has_ocr: row.get::<i64, _>("has_ocr") == 1,
+            ocr_attempted: row.get::<i64, _>("ocr_attempted") == 1,
+        })
+        .collect()
+}
+
+/// fetch_pending_job - Retrieves the next pending job (first candidate).
+///
+/// Kept as a thin wrapper so existing callers/tests keep working; the worker
+/// loop itself uses `fetch_pending_jobs`.
+#[allow(dead_code)]
+async fn fetch_pending_job(db: &DbPool) -> Option<PendingJob> {
+    fetch_pending_jobs(db, 1).await.into_iter().next()
+}
+
+/// Atomically completes a still-pending job that has no outstanding work.
+/// Returns `false` when another worker already claimed it (or the write failed).
+async fn complete_pending_job(db: &DbPool, job_id: i64) -> bool {
+    match sqlx::query(
+        "UPDATE background_jobs SET status = 'completed', current_stage = NULL, stage_progress = NULL, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'"
+    )
+    .bind(job_id)
+    .execute(db)
+    .await
+    {
+        Ok(result) => result.rows_affected() == 1,
+        Err(e) => {
+            warn!("[Scheduler] Failed to complete no-work job {}: {}", job_id, e);
+            false
+        }
+    }
+}
+
+/// Atomically claims a pending job. Returns `false` when the job is no longer
+/// pending (another worker claimed it, or it was cancelled/completed).
+async fn claim_pending_job(db: &DbPool, job_id: i64) -> bool {
+    match sqlx::query(
+        "UPDATE background_jobs SET status = 'processing', attempt_count = attempt_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'"
+    )
+    .bind(job_id)
+    .execute(db)
+    .await
+    {
+        Ok(result) => result.rows_affected() == 1,
+        Err(e) => {
+            warn!("[Scheduler] Failed to claim job {}: {}", job_id, e);
+            false
+        }
+    }
 }
 
 /// Run only the allowed analyzers. Each runs independently via the trait.
@@ -832,38 +1189,69 @@ async fn run_analyzers(
     registry: &AnalyzerRegistry,
     job: &PendingJob,
     allowed: &[&str],
+    effective_media_path: &str,
 ) -> (Vec<String>, Vec<bool>) {
-    let photo = PhotoRecord {
-        id: job.photo_id,
-        path: job.photo_path.clone(),
-        has_embedding: job.has_embedding,
-        has_faces: job.has_faces,
-        has_summary: job.has_summary,
-        has_ocr: job.has_ocr,
-        ocr_attempted: job.ocr_attempted,
-    };
+    let mut photo = job.photo_record();
 
     let mut stage_names = Vec::with_capacity(allowed.len());
     let mut results = Vec::with_capacity(allowed.len());
 
     for &stage_name in allowed {
         if worker.is_stage_paused(stage_name) {
-            info!("[Scheduler] Skipping stage '{}' on photo {} (stage paused)", stage_name, job.photo_id);
+            info!(
+                "[Scheduler] Skipping stage '{}' on photo {} (stage paused)",
+                stage_name, job.photo_id
+            );
             continue;
         }
 
-        update_stage(db, job.photo_id, stage_name).await;
-
         // Find the analyzer by name in the registry
         let analyzer = registry.analyzers.iter().find(|a| a.name() == stage_name);
+        let will_run = matches!(analyzer, Some(a) if a.should_run(&photo));
+
+        // `current_stage` is progress telemetry for the activity UI. A stage that
+        // gates itself out executes nothing, so recording it would cost a commit
+        // per skipped analyzer without telling the user anything true.
+        if will_run {
+            update_stage(db, job.job_id, stage_name).await;
+        }
 
         let ok = match analyzer {
-            Some(a) if a.should_run(&photo) => {
-                a.execute(ml_client, db, worker, job.photo_id, &job.photo_path).await
+            Some(a) if will_run => {
+                a.execute(ml_client, db, worker, job.photo_id, effective_media_path)
+                    .await
             }
             Some(_) => true, // should_run returned false, skip (success)
-            None => true,    // unknown analyzer, skip
+            None => {
+                // A typo in a pipeline constant used to disable the stage
+                // silently; surface it and fail the job so it can be retried
+                // once the pipeline is fixed.
+                warn!(
+                    "[Scheduler] Unknown analyzer stage '{}' for job {} (photo_id={})",
+                    stage_name, job.job_id, job.photo_id
+                );
+                false
+            }
         };
+
+        // `should_run` gates are evaluated against a snapshot taken before the
+        // job started. Vision (priority 100) may have just written `ai_summary`,
+        // in which case Florence-2 (90) would still see `has_summary == false`
+        // and re-caption the photo only for its COALESCE write to be discarded.
+        // Refresh the one flag that later analyzers gate on.
+        if ok && stage_name == "vision" && !photo.has_summary {
+            photo.has_summary = sqlx::query_scalar::<_, i64>(
+                "SELECT CASE WHEN ai_summary IS NOT NULL AND ai_summary != '' THEN 1 ELSE 0 END \
+                 FROM photos WHERE id = ?",
+            )
+            .bind(job.photo_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|v| v == 1)
+            .unwrap_or(false);
+        }
 
         stage_names.push(stage_name.to_string());
         results.push(ok);
@@ -872,13 +1260,13 @@ async fn run_analyzers(
     (stage_names, results)
 }
 
-/// update_stage - Updates update stage.
-async fn update_stage(db: &DbPool, photo_id: i64, stage: &str) {
+/// update_stage - Updates the current stage of a specific job.
+async fn update_stage(db: &DbPool, job_id: i64, stage: &str) {
     let _ = sqlx::query(
-        "UPDATE background_jobs SET current_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE photo_id = ? AND status = 'processing'"
+        "UPDATE background_jobs SET current_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'processing'"
     )
     .bind(stage)
-    .bind(photo_id)
+    .bind(job_id)
     .execute(db)
     .await;
 }
@@ -894,18 +1282,19 @@ async fn update_job_status(
 
     if all_ok {
         let _ = sqlx::query(
-            "UPDATE background_jobs SET status = 'completed', current_stage = NULL, stage_progress = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+            "UPDATE background_jobs SET status = 'completed', current_stage = NULL, stage_progress = NULL, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
         )
         .bind(job_id)
         .execute(db)
         .await;
     } else {
         // Check attempt count for retry logic
-        let attempt: i64 = sqlx::query_scalar("SELECT attempt_count FROM background_jobs WHERE id = ?")
-            .bind(job_id)
-            .fetch_one(db)
-            .await
-            .unwrap_or(0);
+        let attempt: i64 =
+            sqlx::query_scalar("SELECT attempt_count FROM background_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(db)
+                .await
+                .unwrap_or(0);
 
         if attempt >= MAX_RETRIES as i64 {
             let failed_stages: Vec<&str> = stage_results
@@ -916,7 +1305,7 @@ async fn update_job_status(
                 .collect();
             let err_msg = format!("Failed: {}", failed_stages.join(", "));
             let _ = sqlx::query(
-                "UPDATE background_jobs SET status = 'failed', last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                "UPDATE background_jobs SET status = 'failed', last_error = ?, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
             )
             .bind(&err_msg)
             .bind(job_id)
@@ -927,8 +1316,9 @@ async fn update_job_status(
                 BASE_RETRY_DELAY_SECS * 2u64.pow(attempt as u32),
                 MAX_RETRY_DELAY_SECS,
             );
+            // Park the retry in `next_attempt_at`; `created_at` stays immutable.
             let _ = sqlx::query(
-                "UPDATE background_jobs SET status = 'pending', last_error = 'Partial failure', current_stage = NULL, stage_progress = NULL, created_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                "UPDATE background_jobs SET status = 'pending', last_error = 'Partial failure', current_stage = NULL, stage_progress = NULL, next_attempt_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?"
             )
             .bind(format!("+{} seconds", delay))
             .bind(job_id)
@@ -984,7 +1374,7 @@ pub async fn enqueue_missing_ocr_jobs(db: &DbPool) {
           AND j.id IS NULL
         ORDER BY p.date_taken ASC
         LIMIT 500
-        "#
+        "#,
     )
     .fetch_all(db)
     .await
@@ -1001,8 +1391,52 @@ pub async fn enqueue_missing_ocr_jobs(db: &DbPool) {
     }
 
     if count > 0 {
-        info!("[Scheduler] Enqueued {} photos for OCR after rapid_ocr download", count);
+        info!(
+            "[Scheduler] Enqueued {} photos for OCR after rapid_ocr download",
+            count
+        );
     }
+}
+
+/// Enqueue on-demand AI captioning (`ai_caption` jobs) for the given photos.
+///
+/// Already-captioned photos and photos with a caption job still in flight are
+/// skipped, so the Utilities tool is safe to re-run.
+pub async fn enqueue_ai_caption_jobs(db: &DbPool, photo_ids: &[i64]) -> u64 {
+    let mut enqueued = 0u64;
+    for &photo_id in photo_ids {
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO background_jobs (photo_id, job_type, title, status, priority)
+            SELECT ?, 'ai_caption', 'AI Caption & Tags', 'pending', 100
+            WHERE NOT EXISTS (
+                SELECT 1 FROM background_jobs
+                WHERE photo_id = ? AND job_type = 'ai_caption'
+                  AND status IN ('pending', 'processing')
+            )
+              AND EXISTS (
+                SELECT 1 FROM photos
+                WHERE id = ? AND (ai_summary IS NULL OR ai_summary = '')
+            )
+            "#,
+        )
+        .bind(photo_id)
+        .bind(photo_id)
+        .bind(photo_id)
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
+        .unwrap_or(0);
+        enqueued += inserted;
+    }
+
+    if enqueued > 0 {
+        info!(
+            "[Scheduler] Enqueued {} photo(s) for on-demand AI captioning",
+            enqueued
+        );
+    }
+    enqueued
 }
 
 /// Boost background job priority for all photos in an album.
@@ -1014,41 +1448,18 @@ pub async fn prioritize_album(db: &DbPool, album_id: i64) -> Result<u64, sqlx::E
         WHERE photo_id IN (
             SELECT photo_id FROM photo_albums WHERE album_id = ?
         ) AND status IN ('pending', 'processing')
-        "#
+        "#,
     )
     .bind(album_id)
     .execute(db)
     .await?
     .rows_affected();
 
-    info!("[Scheduler] Boosted priority (+100) for {} jobs in album {}", rows, album_id);
+    info!(
+        "[Scheduler] Boosted priority (+100) for {} jobs in album {}",
+        rows, album_id
+    );
     Ok(rows)
-}
-
-/// Automatically generates / enqueues a proxy video if video height > 1080 or fps > 30.
-#[allow(dead_code)]
-pub async fn enqueue_video_proxy_if_needed(db: &DbPool, photo_id: i64, height: Option<i64>, fps: Option<f64>) {
-    let is_large = height.map(|h| h > 1080).unwrap_or(false) || fps.map(|f| f > 30.0).unwrap_or(false);
-    if !is_large {
-        return;
-    }
-    let exists: bool = sqlx::query_scalar(
-        "SELECT COUNT(*) > 0 FROM background_jobs WHERE photo_id = ? AND job_type = 'video_proxy' AND status IN ('pending', 'processing', 'completed')"
-    )
-    .bind(photo_id)
-    .fetch_one(db)
-    .await
-    .unwrap_or(false);
-
-    if !exists {
-        let _ = sqlx::query(
-            "INSERT INTO background_jobs (photo_id, job_type, title, status, priority) VALUES (?, 'video_proxy', 'Generate Fast Editing Proxy', 'pending', 50)"
-        )
-        .bind(photo_id)
-        .execute(db)
-        .await;
-        info!("[Scheduler] Enqueued proxy generation for photo_id={}", photo_id);
-    }
 }
 
 #[cfg(test)]
@@ -1067,5 +1478,446 @@ mod tests {
         // CPU usage should be a realistic percentage [0.0, 100.0]
         assert!(state.cpu_usage >= 0.0 && state.cpu_usage <= 100.0);
         assert!(state.disk_total_gb >= 0.0);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_pending_job_gates_delayed_retries() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = sqlx::query(
+            "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio) \
+             VALUES (?, 'test.jpg', '/tmp/prism-worker-backoff-test.jpg', 100, 100, 1.0)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+
+        // A fresh pending job must be fetched.
+        let fresh_id = sqlx::query(
+            "INSERT INTO background_jobs (photo_id, job_type, status) \
+             VALUES (?, 'sequential_analysis', 'pending')",
+        )
+        .bind(photo_id)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        let job = fetch_pending_job(&pool)
+            .await
+            .expect("fresh job should be fetched");
+        assert_eq!(job.job_id, fresh_id);
+
+        // A retry parked in the future with higher priority must stay invisible
+        // until its backoff elapses, even when it is the only candidate left.
+        // Backoff lives in `next_attempt_at`; `created_at` is immutable.
+        sqlx::query(
+            "INSERT INTO background_jobs (photo_id, job_type, status, priority, next_attempt_at) \
+             VALUES (?, 'sequential_analysis', 'pending', 100, datetime('now', '+600 seconds'))",
+        )
+        .bind(photo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE background_jobs SET status = 'completed' WHERE id = ?")
+            .bind(fresh_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            fetch_pending_job(&pool).await.is_none(),
+            "delayed retry must not be picked before its backoff elapses"
+        );
+        assert!(
+            fetch_pending_jobs(&pool, 20).await.is_empty(),
+            "delayed retry must not appear in a candidate batch either"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_atomic_claim_succeeds_only_once() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+
+        let job_id = sqlx::query(
+            "INSERT INTO background_jobs (photo_id, job_type, status) \
+             VALUES (?, 'sequential_analysis', 'pending')",
+        )
+        .bind(photo_id)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+
+        assert!(
+            claim_pending_job(&pool, job_id).await,
+            "first claim must win"
+        );
+        assert!(
+            !claim_pending_job(&pool, job_id).await,
+            "second claim must lose the race"
+        );
+
+        let (status, attempts): (String, i64) =
+            sqlx::query_as("SELECT status, attempt_count FROM background_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "processing");
+        assert_eq!(attempts, 1, "a losing claim must not bump attempt_count");
+    }
+
+    #[tokio::test]
+    async fn test_update_job_status_backoff_preserves_created_at() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+
+        let job_id = sqlx::query(
+            "INSERT INTO background_jobs (photo_id, job_type, status) \
+             VALUES (?, 'sequential_analysis', 'pending')",
+        )
+        .bind(photo_id)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        assert!(claim_pending_job(&pool, job_id).await);
+
+        let created_before: String =
+            sqlx::query_scalar("SELECT created_at FROM background_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        update_job_status(&pool, job_id, &["siglip".to_string()], &[false]).await;
+
+        let (status, next, created_after): (String, Option<String>, String) = sqlx::query_as(
+            "SELECT status, next_attempt_at, created_at FROM background_jobs WHERE id = ?",
+        )
+        .bind(job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "pending");
+        assert_eq!(
+            created_after, created_before,
+            "created_at must stay immutable"
+        );
+        assert!(next.is_some(), "retry must be parked in next_attempt_at");
+
+        // While parked the job is invisible; once the timestamp passes it is
+        // fetchable again.
+        assert!(fetch_pending_job(&pool).await.is_none());
+        sqlx::query("UPDATE background_jobs SET next_attempt_at = datetime('now', '-1 seconds') WHERE id = ?")
+            .bind(job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            fetch_pending_job(&pool).await.map(|j| j.job_id),
+            Some(job_id)
+        );
+
+        // Completion clears the backoff marker.
+        update_job_status(&pool, job_id, &[], &[]).await;
+        let next_after: Option<String> =
+            sqlx::query_scalar("SELECT next_attempt_at FROM background_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(next_after.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_update_stage_keys_on_job_id_not_photo_id() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+
+        let mut job_ids = Vec::new();
+        for _ in 0..2 {
+            let id = sqlx::query(
+                "INSERT INTO background_jobs (photo_id, job_type, status) \
+                 VALUES (?, 'sequential_analysis', 'processing')",
+            )
+            .bind(photo_id)
+            .execute(&pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+            job_ids.push(id);
+        }
+
+        update_stage(&pool, job_ids[0], "siglip").await;
+
+        let first: Option<String> =
+            sqlx::query_scalar("SELECT current_stage FROM background_jobs WHERE id = ?")
+                .bind(job_ids[0])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let second: Option<String> =
+            sqlx::query_scalar("SELECT current_stage FROM background_jobs WHERE id = ?")
+                .bind(job_ids[1])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(first.as_deref(), Some("siglip"));
+        assert_eq!(
+            second, None,
+            "sibling job for the same photo must be untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_manual_retry_clears_next_attempt_at() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+
+        let job_id = sqlx::query(
+            "INSERT INTO background_jobs (photo_id, job_type, status, attempt_count, next_attempt_at) \
+             VALUES (?, 'sequential_analysis', 'failed', 5, datetime('now', '+600 seconds'))",
+        )
+        .bind(photo_id)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+
+        // Mirrors `routes/jobs.rs::retry_job` (which cannot know about the new
+        // column); the DB trigger must clear the parked backoff.
+        sqlx::query(
+            "UPDATE background_jobs SET status = 'pending', attempt_count = 0, last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        )
+        .bind(job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let next: Option<String> =
+            sqlx::query_scalar("SELECT next_attempt_at FROM background_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(next.is_none(), "manual retry must un-park the job");
+        assert_eq!(
+            fetch_pending_job(&pool).await.map(|j| j.job_id),
+            Some(job_id),
+            "manually retried job must be runnable immediately"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_stage_fails_instead_of_silently_succeeding() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let registry = AnalyzerRegistry::new();
+        let worker = WorkerState::new(&registry.names());
+        let ml_client = MlClient::new(crate::services::llm_client::LlmClient::new(
+            crate::services::llm_server::LlmServer::new(std::env::temp_dir(), "cpu".to_string()),
+        ));
+
+        let job = PendingJob {
+            job_id: 1,
+            photo_id: 1,
+            job_type: "sequential_analysis".to_string(),
+            photo_path: "/tmp/does-not-matter.jpg".to_string(),
+            is_video: false,
+            has_embedding: false,
+            has_faces: false,
+            has_summary: false,
+            has_ocr: false,
+            ocr_attempted: false,
+        };
+
+        let (stages, results) = run_analyzers(
+            &ml_client,
+            &pool,
+            &worker,
+            &registry,
+            &job,
+            &["not_a_real_stage"],
+            &job.photo_path,
+        )
+        .await;
+
+        assert_eq!(stages, vec!["not_a_real_stage".to_string()]);
+        assert_eq!(results, vec![false]);
+    }
+
+    #[tokio::test]
+    async fn test_plan_distinguishes_no_work_from_unavailable_resources() {
+        let registry = AnalyzerRegistry::new();
+
+        let mut job = PendingJob {
+            job_id: 1,
+            photo_id: 1,
+            job_type: AI_CAPTION_JOB.to_string(),
+            photo_path: "/tmp/does-not-matter.jpg".to_string(),
+            is_video: false,
+            has_embedding: false,
+            has_faces: false,
+            has_summary: true,
+            has_ocr: false,
+            ocr_attempted: false,
+        };
+
+        // Nothing left to caption: empty plan (job should be completed).
+        match JobScheduler::plan_analyzers(&job, &SystemState::default(), &registry) {
+            ScheduleDecision::RunAnalyzers { analyzers, .. } => assert!(analyzers.is_empty()),
+            other => panic!("expected an empty RunAnalyzers, got {:?}", other),
+        }
+        assert!(!registry.wants(&job.photo_record(), pipeline_for(&job.job_type)));
+
+        // Work exists (no summary) but the GPU is busy: throttle, not "no work".
+        job.has_summary = false;
+        let busy = SystemState {
+            gpu_busy: true,
+            cpu_usage: 0.0,
+            ..SystemState::default()
+        };
+        assert!(registry.wants(&job.photo_record(), pipeline_for(&job.job_type)));
+        assert!(matches!(
+            JobScheduler::plan_analyzers(&job, &busy, &registry),
+            ScheduleDecision::Throttle { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_sequential_job_skips_caption_stages() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+
+        enqueue_photo(&pool, photo_id).await;
+        let job = fetch_pending_job(&pool)
+            .await
+            .expect("job should be fetched");
+        assert_eq!(job.job_type, "sequential_analysis");
+
+        let registry = AnalyzerRegistry::new();
+        match JobScheduler::plan_analyzers(&job, &SystemState::default(), &registry) {
+            ScheduleDecision::RunAnalyzers { analyzers, .. } => {
+                assert!(analyzers.contains(&"siglip"));
+                assert!(analyzers.contains(&"face"));
+                assert!(analyzers.contains(&"ocr_bbox"));
+                assert!(
+                    !analyzers.contains(&"vision") && !analyzers.contains(&"florence2"),
+                    "caption stages must not run as part of the default pipeline, got {:?}",
+                    analyzers
+                );
+            }
+            other => panic!("expected RunAnalyzers, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_ai_caption_job_runs_only_caption_stages() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+
+        assert_eq!(enqueue_ai_caption_jobs(&pool, &[photo_id]).await, 1);
+        // Re-running the tool must not stack duplicate jobs for the same photo.
+        assert_eq!(enqueue_ai_caption_jobs(&pool, &[photo_id]).await, 0);
+
+        let job = fetch_pending_job(&pool)
+            .await
+            .expect("caption job should be fetched");
+        assert_eq!(job.job_type, "ai_caption");
+
+        let registry = AnalyzerRegistry::new();
+        match JobScheduler::plan_analyzers(&job, &SystemState::default(), &registry) {
+            ScheduleDecision::RunAnalyzers { analyzers, .. } => {
+                assert!(analyzers.contains(&"vision"));
+                assert!(
+                    !analyzers.contains(&"siglip")
+                        && !analyzers.contains(&"face")
+                        && !analyzers.contains(&"ocr_bbox"),
+                    "caption job must not rerun the default pipeline, got {:?}",
+                    analyzers
+                );
+            }
+            other => panic!("expected RunAnalyzers, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_captioned_photo_is_not_requeued_for_captioning() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+        sqlx::query("UPDATE photos SET ai_summary = 'A dog on a beach' WHERE id = ?")
+            .bind(photo_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(enqueue_ai_caption_jobs(&pool, &[photo_id]).await, 0);
+    }
+
+    async fn insert_test_photo(db: &DbPool) -> i64 {
+        sqlx::query(
+            "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio) \
+             VALUES (?, 'test.jpg', '/tmp/prism-worker-caption-test.jpg', 100, 100, 1.0)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .execute(db)
+        .await
+        .unwrap()
+        .last_insert_rowid()
+    }
+
+    #[tokio::test]
+    async fn test_resolve_media_image_path_still_photo() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let scheduler =
+            JobScheduler::new(temp_dir.path().to_path_buf(), temp_dir.path().to_path_buf());
+        let res = scheduler
+            .resolve_media_image_path(100, "/tmp/test.jpg", false)
+            .await;
+        assert_eq!(res, Some("/tmp/test.jpg".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_media_image_path_video_with_existing_thumb() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let thumb_path = temp_dir.path().join("200_thumb.jpg");
+        std::fs::write(&thumb_path, b"fake jpeg bytes").unwrap();
+
+        let scheduler =
+            JobScheduler::new(temp_dir.path().to_path_buf(), temp_dir.path().to_path_buf());
+        let res = scheduler
+            .resolve_media_image_path(200, "/path/to/video.mp4", true)
+            .await;
+        assert_eq!(res, Some(thumb_path.to_string_lossy().to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_media_image_path_video_missing_source() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let scheduler =
+            JobScheduler::new(temp_dir.path().to_path_buf(), temp_dir.path().to_path_buf());
+        let res = scheduler
+            .resolve_media_image_path(300, "/nonexistent/video.mp4", true)
+            .await;
+        assert!(res.is_none());
     }
 }

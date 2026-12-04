@@ -162,21 +162,36 @@ export function useBulkActions({
 
   /**
    * handleBulkFavorite - Handles bulk favorite.
+   *
+   * `ids` lets callers target specific photos (e.g. the inline heart on a
+   * grid item) instead of the whole selection; it defaults to `selectedIds`.
    */
-  const handleBulkFavorite = useCallback(async () => {
-    const idsArray = Array.from(selectedIds);
+  const handleBulkFavorite = useCallback(async (ids?: Set<string>) => {
+    const targetIds = ids && ids.size > 0 ? ids : selectedIds;
+    const idsArray = Array.from(targetIds);
+    if (idsArray.length === 0) return;
+
+    // Look up every candidate photo, not just the selected ones: inline calls
+    // target photos that may not be part of the current selection.
+    const photoById = new Map<string, Photo>();
+    for (const p of photos) {
+      photoById.set(String(p.id), p);
+    }
+
     /**
      * allFavorited - Performs all favorited.
      */
     const allFavorited = idsArray.every(id => {
-      const p = selectedPhotoMap.get(id);
+      const p = photoById.get(id) ?? selectedPhotoMap.get(id);
       return p?.isFavorite || p?.is_favorite;
     });
     const targetFavorite = !allFavorited;
 
     // Save original states
     const originalStates = new Map<string, { isFavorite: boolean; is_favorite: boolean }>();
-    for (const [id, p] of selectedPhotoMap) {
+    for (const id of idsArray) {
+      const p = photoById.get(id) ?? selectedPhotoMap.get(id);
+      if (!p) continue;
       originalStates.set(id, {
         isFavorite: p.isFavorite,
         is_favorite: p.is_favorite ?? p.isFavorite
@@ -185,7 +200,7 @@ export function useBulkActions({
 
     // Optimistically update
     setPhotos(prev => prev.map(p =>
-      selectedIds.has(String(p.id)) ? { ...p, isFavorite: targetFavorite, is_favorite: targetFavorite } : p
+      targetIds.has(String(p.id)) ? { ...p, isFavorite: targetFavorite, is_favorite: targetFavorite } : p
     ));
 
     // Call API in chunks of 6
@@ -213,7 +228,7 @@ export function useBulkActions({
         return p;
       }));
     }
-  }, [selectedPhotoMap, setPhotos, selectedIds]);
+  }, [photos, selectedPhotoMap, setPhotos, selectedIds]);
 
   /**
    * handleBulkLockToggle - Handles bulk lock toggle.

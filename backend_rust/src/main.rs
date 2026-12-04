@@ -16,22 +16,51 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::config::Config;
 use crate::db::init_db;
+use crate::services::lan_beacon::LanBeaconService;
 use crate::services::llm_client::LlmClient;
 use crate::services::llm_server::LlmServer;
 use crate::services::ml_client::MlClient;
-use crate::services::telemetry::TelemetryService;
 use crate::services::model_manager::ModelManager;
 use crate::services::packs::PackManager;
-use crate::services::lan_beacon::LanBeaconService;
 use crate::services::plugins::PluginManager;
+use crate::services::telemetry::TelemetryService;
 use crate::services::vector_index;
-use crate::services::worker::{WorkerState, JobScheduler, AnalyzerRegistry, spawn_worker_loop};
+use crate::services::worker::{spawn_worker_loop, AnalyzerRegistry, JobScheduler, WorkerState};
+
+static NEXT_STATE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Identifies one `AppState` to the per-database caches (API-key settings,
+/// loopback trust, login buckets). `Arc::as_ptr` looks equivalent and is not: a
+/// freed state's address is handed to the next one, so an instance can inherit
+/// another's answers — which is exactly what a parallel test run does.
+pub fn next_state_id() -> u64 {
+    NEXT_STATE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One in-flight thumbnail generation slot per (photo_id, max_dim).
+pub type ThumbGenerationLock = Arc<tokio::sync::Mutex<()>>;
 
 pub struct AppState {
+    pub state_id: u64,
     pub config: Config,
     pub db: db::DbPool,
+    /// Short-lived cache of derived per-stage counts for the jobs status
+    /// endpoint, scoped to this database so tests and multi-pool setups stay
+    /// isolated.
+    pub background_counts_cache: parking_lot::Mutex<
+        Option<(
+            std::time::Instant,
+            routes::utilities::BackgroundDerivedCounts,
+        )>,
+    >,
     /// Auto-generated master key for the encrypted settings vault (AES-256-GCM).
     pub vault_key: parking_lot::RwLock<[u8; 32]>,
+    /// Coalesces concurrent on-demand thumbnail generations. Keyed by
+    /// (photo_id, max_dim); each miss costs a full decode of the original, so
+    /// duplicate requests (lightbox + prefetch + grid races) must wait on the
+    /// winner instead of repeating the work.
+    pub thumb_inflight:
+        parking_lot::Mutex<std::collections::HashMap<(i64, u32), ThumbGenerationLock>>,
     pub ml_client: MlClient,
     pub telemetry: TelemetryService,
     pub worker: Arc<WorkerState>,
@@ -55,7 +84,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let mut config = Config::from_env();
-    info!("Starting Prism Rust Backend on {}:{}", config.host, config.port);
+    info!(
+        "Starting Prism Rust Backend on {}:{}",
+        config.host, config.port
+    );
 
     // Ensure required working directories exist (uploads, thumbnails, map_cache) so the
     // server can start cleanly on a fresh checkout.
@@ -89,14 +121,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     services::app_config::apply_overrides(&advanced, &mut config);
 
     // Migrate any legacy plaintext api_key_value into the encrypted vault
-    if let Ok(Some(legacy_key)) = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM settings WHERE key = 'api_key_value'"
-    )
-    .fetch_optional(&db_pool)
-    .await
+    if let Ok(Some(legacy_key)) =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'api_key_value'")
+            .fetch_optional(&db_pool)
+            .await
     {
         if !legacy_key.trim().is_empty() {
-            let _ = services::secrets::set_secret(&db_pool, &vault_key, "api_key", legacy_key.trim()).await;
+            let _ =
+                services::secrets::set_secret(&db_pool, &vault_key, "api_key", legacy_key.trim())
+                    .await;
             info!("Migrated legacy plaintext API key to AES-256-GCM encrypted vault");
         }
         let _ = sqlx::query("DELETE FROM settings WHERE key = 'api_key_value'")
@@ -130,7 +163,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&config.map_cache_dir).ok();
 
     // Initialize HNSW vector index for fast semantic search
-    let vector_index_instance = vector_index::init_global(db_pool.clone(), config.models_dir.clone());
+    let vector_index_instance =
+        vector_index::init_global(db_pool.clone(), config.models_dir.clone());
     vector_index_instance.init().await;
 
     let llm_server = LlmServer::new(config.models_dir.clone(), config.gpu_mode.clone());
@@ -139,28 +173,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let registry = Arc::new(AnalyzerRegistry::new());
     let analyzer_names = registry.names();
     let worker = WorkerState::new(&analyzer_names);
-    let scheduler = JobScheduler::new(config.upload_dir.clone());
+    let scheduler = JobScheduler::new(config.upload_dir.clone(), config.thumbnails_dir.clone());
 
-    telemetry.log_event("system", None, "startup", Some("main"), Some("server_start"), None, Some("ok"), None).await.ok();
+    telemetry
+        .log_event(
+            "system",
+            None,
+            "startup",
+            Some("main"),
+            Some("server_start"),
+            None,
+            Some("ok"),
+            None,
+        )
+        .await
+        .ok();
 
     // Restore telemetry settings from DB (survive restarts)
     {
-        use crate::routes::{set_telemetry_enabled, set_telemetry_sample_rate, set_telemetry_response_logging};
+        use crate::routes::{
+            set_telemetry_enabled, set_telemetry_response_logging, set_telemetry_sample_rate,
+        };
         if let Ok(Some(val)) = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'telemetry_enabled'"
-        ).fetch_optional(&db_pool).await {
+            "SELECT value FROM settings WHERE key = 'telemetry_enabled'",
+        )
+        .fetch_optional(&db_pool)
+        .await
+        {
             set_telemetry_enabled(val == "true");
         }
         if let Ok(Some(val)) = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'telemetry_sample_rate'"
-        ).fetch_optional(&db_pool).await {
+            "SELECT value FROM settings WHERE key = 'telemetry_sample_rate'",
+        )
+        .fetch_optional(&db_pool)
+        .await
+        {
             if let Ok(rate) = val.parse::<u64>() {
                 set_telemetry_sample_rate(rate.min(1000));
             }
         }
         if let Ok(Some(val)) = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'telemetry_response_logging'"
-        ).fetch_optional(&db_pool).await {
+            "SELECT value FROM settings WHERE key = 'telemetry_response_logging'",
+        )
+        .fetch_optional(&db_pool)
+        .await
+        {
             set_telemetry_response_logging(val == "true");
         }
     }
@@ -175,17 +232,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let mut model_manager_instance = ModelManager::new(config.models_dir.clone());
-    let pack_manager = Arc::new(PackManager::new(config.packs_dir.clone(), config.models_dir.clone()));
+    let pack_manager = Arc::new(PackManager::new(
+        config.packs_dir.clone(),
+        config.models_dir.clone(),
+    ));
     pack_manager.refresh().await;
     let pack_models = pack_manager.to_model_definitions().await;
     model_manager_instance.register_dynamic(pack_models);
 
     // Restore persisted license acknowledgments
     if let Ok(rows) = sqlx::query_as::<_, (String, String)>(
-        "SELECT key, value FROM settings WHERE key LIKE 'pack_ack_%' AND value = 'true'"
+        "SELECT key, value FROM settings WHERE key LIKE 'pack_ack_%' AND value = 'true'",
     )
     .fetch_all(&db_pool)
-    .await {
+    .await
+    {
         for (key, _) in rows {
             if let Some(model_id) = key.strip_prefix("pack_ack_") {
                 pack_manager.acknowledge_license(model_id);
@@ -207,9 +268,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     lan_beacon.start();
 
     let state = Arc::new(AppState {
+        state_id: next_state_id(),
         config: config.clone(),
         db: db_pool,
+        background_counts_cache: parking_lot::Mutex::new(None),
         vault_key: parking_lot::RwLock::new(vault_key),
+        thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
         ml_client,
         telemetry,
         worker,
@@ -224,6 +288,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Spawn the watch-folder indexer: startup + periodic scan of watched
     // folders and live FS-event imports (notify crate).
     crate::services::watcher::spawn_watcher(Arc::clone(&state));
+    // Sessions are revoked through the database, so nothing on the request path
+    // ever deletes a dead one; this does.
+    crate::services::auth::spawn_session_sweeper(state.db.clone());
+    tokio::spawn(crate::services::thumbnail::repair_exif_orientations_once(
+        state.db.clone(),
+        state.config.thumbnails_dir.clone(),
+    ));
 
     let app = routes::create_router(state);
 
@@ -231,13 +302,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("Prism Rust Backend listening on http://{}", addr);
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("Shutting down; stopping llama-server if running");
-            llm_server.stop().await;
-        })
-        .await?;
+    // ConnectInfo gives the credential gate the real peer address, which is how
+    // loopback trust is decided. Without it every client looks local.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        info!("Shutting down; stopping llama-server if running");
+        llm_server.stop().await;
+    })
+    .await?;
 
     Ok(())
 }
@@ -259,9 +335,17 @@ fn scan_and_recover(dir: &std::path::Path) {
                     if let Some(restored_str) = path_str.strip_suffix(".prism_backup") {
                         let restored_path = std::path::PathBuf::from(restored_str);
                         if let Err(e) = std::fs::rename(&path, &restored_path) {
-                            tracing::warn!("Failed to restore backup file {:?} to {:?}: {}", path, restored_path, e);
+                            tracing::warn!(
+                                "Failed to restore backup file {:?} to {:?}: {}",
+                                path,
+                                restored_path,
+                                e
+                            );
                         } else {
-                            info!("Restored interrupted operation backup: {:?} -> {:?}", path, restored_path);
+                            info!(
+                                "Restored interrupted operation backup: {:?} -> {:?}",
+                                path, restored_path
+                            );
                         }
 
                         // Remove associated backup lock files if present
@@ -273,7 +357,11 @@ fn scan_and_recover(dir: &std::path::Path) {
                         for lock_path in &lock_candidates {
                             if lock_path.exists() {
                                 if let Err(e) = std::fs::remove_file(lock_path) {
-                                    tracing::warn!("Failed to remove backup lock file {:?}: {}", lock_path, e);
+                                    tracing::warn!(
+                                        "Failed to remove backup lock file {:?}: {}",
+                                        lock_path,
+                                        e
+                                    );
                                 } else {
                                     info!("Removed backup lock file: {:?}", lock_path);
                                 }
@@ -298,4 +386,3 @@ pub fn recover_interrupted_operations(config: &Config) {
     scan_and_recover(std::path::Path::new(&config.upload_dir));
     scan_and_recover(std::path::Path::new(&config.thumbnails_dir));
 }
-

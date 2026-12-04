@@ -1,9 +1,5 @@
-use axum::{
-    extract::State,
-    http::StatusCode,
-    response::Json,
-};
 use aes_gcm::aead::{rand_core::RngCore, OsRng};
+use axum::{extract::State, http::StatusCode, response::Json};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,24 +20,27 @@ pub struct VaultStatusResponse {
 pub async fn get_vault_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<VaultStatusResponse>, (StatusCode, String)> {
-    let init_row: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_initialized'")
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let init_row: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_initialized'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let is_initialized = init_row.as_deref() == Some("true");
     let is_unlocked = get_vault().is_unlocked();
 
-    let escrow_row: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_escrow_enabled'")
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None);
+    let escrow_row: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_escrow_enabled'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
     let escrow_enabled = escrow_row.as_deref() == Some("true");
 
-    let locked_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_locked = 1 AND is_trash = 0")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+    let locked_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_locked = 1 AND is_trash = 0")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
 
     Ok(Json(VaultStatusResponse {
         is_initialized,
@@ -64,7 +63,10 @@ pub async fn setup_vault(
     Json(payload): Json<VaultSetupRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if payload.password.trim().len() < 6 {
-        return Err((StatusCode::BAD_REQUEST, "Password must be at least 6 characters".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Password must be at least 6 characters".into(),
+        ));
     }
 
     // Generate salt
@@ -86,7 +88,8 @@ pub async fn setup_vault(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     // Option 3: Generate emergency kit document & wrapped key
-    let (armored_token, emergency_doc, wrapped_recovery) = VaultManager::generate_emergency_kit(&master_key);
+    let (armored_token, emergency_doc, wrapped_recovery) =
+        VaultManager::generate_emergency_kit(&master_key);
 
     // Option 2: OS Keyring Escrow token
     let (escrow_token, wrapped_escrow) = if payload.enable_os_escrow {
@@ -97,32 +100,62 @@ pub async fn setup_vault(
     };
 
     // Save configuration in settings
-    let mut tx = state.db.begin().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_initialized', 'true')")
-        .execute(&mut *tx).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_initialized', 'true')",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_salt', ?)")
         .bind(&salt_b64)
-        .execute(&mut *tx).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_wrapped_key', ?)")
         .bind(&wrapped_with_pw)
-        .execute(&mut *tx).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_recovery_wrapped_key', ?)")
-        .bind(&wrapped_recovery)
-        .execute(&mut *tx).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_recovery_wrapped_key', ?)",
+    )
+    .bind(&wrapped_recovery)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     if let Some(wrp) = &wrapped_escrow {
-        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_enabled', 'true')")
-            .execute(&mut *tx).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_wrapped_key', ?)")
-            .bind(wrp)
-            .execute(&mut *tx).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_enabled', 'true')",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_wrapped_key', ?)",
+        )
+        .bind(wrp)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     } else {
-        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_enabled', 'false')")
-            .execute(&mut *tx).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_enabled', 'false')",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
 
-    tx.commit().await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     // Auto-unlock vault
     get_vault().unlock_with_key(master_key);
@@ -145,35 +178,49 @@ pub async fn unlock_vault(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<VaultUnlockRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let salt_b64: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_salt'")
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .ok_or((StatusCode::BAD_REQUEST, "Vault not initialized".into()))?;
+    let salt_b64: String =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_salt'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((StatusCode::BAD_REQUEST, "Vault not initialized".into()))?;
 
-    let wrapped_b64: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_wrapped_key'")
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .ok_or((StatusCode::BAD_REQUEST, "Vault not initialized".into()))?;
+    let wrapped_b64: String =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_wrapped_key'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((StatusCode::BAD_REQUEST, "Vault not initialized".into()))?;
 
-    let salt = BASE64.decode(salt_b64).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Corrupt salt".into()))?;
+    let salt = BASE64
+        .decode(salt_b64)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Corrupt salt".into()))?;
     let pw_key = VaultManager::derive_key(&payload.password, &salt)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let wrapped = BASE64.decode(wrapped_b64).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Corrupt wrapped key".into()))?;
+    let wrapped = BASE64.decode(wrapped_b64).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Corrupt wrapped key".into(),
+        )
+    })?;
     let master_key_vec = VaultManager::decrypt_bytes(&wrapped, &pw_key)
         .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid master password".into()))?;
 
     if master_key_vec.len() != 32 {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Invalid key material".into()));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Invalid key material".into(),
+        ));
     }
 
     let mut master_key = [0u8; 32];
     master_key.copy_from_slice(&master_key_vec);
     get_vault().unlock_with_key(master_key);
 
-    Ok(Json(json!({ "status": "success", "message": "Vault unlocked" })))
+    Ok(Json(
+        json!({ "status": "success", "message": "Vault unlocked" }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -186,31 +233,52 @@ pub async fn recover_vault(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<VaultRecoveryRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let wrapped_b64: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_recovery_wrapped_key'")
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .ok_or((StatusCode::BAD_REQUEST, "Vault recovery not initialized".into()))?;
+    let wrapped_b64: String =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_recovery_wrapped_key'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((
+                StatusCode::BAD_REQUEST,
+                "Vault recovery not initialized".into(),
+            ))?;
 
     // Token format: PRISM-RECOVERY-XXXX-... or raw hex
-    let hex_part = payload.recovery_token
+    let hex_part = payload
+        .recovery_token
         .trim()
         .trim_start_matches("PRISM-RECOVERY-")
         .replace('-', "");
 
-    let recovery_bytes = from_hex(&hex_part)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid recovery token format: {}", e)))?;
+    let recovery_bytes = from_hex(&hex_part).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid recovery token format: {}", e),
+        )
+    })?;
 
     if recovery_bytes.len() != 32 {
-        return Err((StatusCode::BAD_REQUEST, "Recovery token must represent 32 bytes".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Recovery token must represent 32 bytes".into(),
+        ));
     }
 
     let mut recovery_raw = [0u8; 32];
     recovery_raw.copy_from_slice(&recovery_bytes);
 
-    let wrapped = BASE64.decode(wrapped_b64).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Corrupt wrapped key".into()))?;
-    let master_key_vec = VaultManager::decrypt_bytes(&wrapped, &recovery_raw)
-        .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid recovery token or corrupted backup".into()))?;
+    let wrapped = BASE64.decode(wrapped_b64).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Corrupt wrapped key".into(),
+        )
+    })?;
+    let master_key_vec = VaultManager::decrypt_bytes(&wrapped, &recovery_raw).map_err(|_| {
+        (
+            StatusCode::UNAUTHORIZED,
+            "Invalid recovery token or corrupted backup".into(),
+        )
+    })?;
 
     let mut master_key = [0u8; 32];
     master_key.copy_from_slice(&master_key_vec);
@@ -232,27 +300,44 @@ pub async fn unlock_vault_escrow(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<VaultEscrowUnlockRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let wrapped_b64: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_escrow_wrapped_key'")
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .ok_or((StatusCode::BAD_REQUEST, "OS Keyring Escrow not enabled".into()))?;
+    let wrapped_b64: String =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_escrow_wrapped_key'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((
+                StatusCode::BAD_REQUEST,
+                "OS Keyring Escrow not enabled".into(),
+            ))?;
 
-    let hex_part = payload.escrow_token
+    let hex_part = payload
+        .escrow_token
         .trim()
         .trim_start_matches("PRISM-OS-ESCROW-");
 
-    let escrow_bytes = from_hex(hex_part)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid escrow token: {}", e)))?;
+    let escrow_bytes = from_hex(hex_part).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid escrow token: {}", e),
+        )
+    })?;
 
     if escrow_bytes.len() != 32 {
-        return Err((StatusCode::BAD_REQUEST, "Escrow token must represent 32 bytes".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Escrow token must represent 32 bytes".into(),
+        ));
     }
 
     let mut escrow_raw = [0u8; 32];
     escrow_raw.copy_from_slice(&escrow_bytes);
 
-    let wrapped = BASE64.decode(wrapped_b64).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Corrupt escrow key".into()))?;
+    let wrapped = BASE64.decode(wrapped_b64).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Corrupt escrow key".into(),
+        )
+    })?;
     let master_key_vec = VaultManager::decrypt_bytes(&wrapped, &escrow_raw)
         .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid OS escrow key".into()))?;
 

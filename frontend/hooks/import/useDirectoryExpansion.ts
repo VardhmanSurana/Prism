@@ -36,9 +36,14 @@ export const useDirectoryExpansion = ({ onImportProgress }: UseDirectoryExpansio
                headers: { 'Content-Type': 'application/json' },
                body: JSON.stringify({ file_path: paths[i] }),
            });
-           const data = await res.json();
-           if (data.files && data.files.length > 0) {
-               allFiles.push(...data.files);
+           if (res.ok) {
+               const data = await res.json();
+               if (Array.isArray(data.files) && data.files.length > 0) {
+                   allFiles.push(...data.files);
+               }
+           } else {
+               const errText = await res.text().catch(() => '');
+               console.error(`Failed to expand directory ${paths[i]}: ${res.status} ${errText}`);
            }
        } catch (e) {
            console.error('Failed to expand directory:', paths[i], e);

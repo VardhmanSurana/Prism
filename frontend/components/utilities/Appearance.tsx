@@ -1,34 +1,43 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Palette,
-  Check,
-  Sliders,
-  Grid,
+  Bike,
   Calendar,
-  Layers,
-  RotateCcw,
-  Sparkles,
-  Map,
+  Check,
   Compass,
-  Eye,
-  SlidersHorizontal,
-  CheckCircle2,
-  ChevronDown,
+  Globe,
+  Grid,
   LayoutGrid,
-  Film,
-  Zap,
+  Layers,
+  Moon,
+  Mountain,
+  Palette,
+  RotateCcw,
+  Sun,
 } from 'lucide-react';
-import { useGalleryLayout, ImageGrouping } from '../../hooks/useGalleryLayout';
+import {
+  useGalleryLayout,
+  migrateLegacyDensity,
+  type ImageGrouping,
+  type PhotoDensity,
+} from '../../hooks/useGalleryLayout';
 import { useTelemetry } from '../../hooks/useTelemetry';
+import { API_BASE } from '../../constants';
+import { MAP_STYLES } from '../MapView/constants';
+import {
+  ACCENT_DEFINITIONS,
+  DEFAULT_ACCENT,
+  getAccentDefinition,
+  getStoredAccent,
+  persistAccent,
+  type AccentTone,
+} from '../../lib/accent';
 
-export type ColorTheme = 'dark' | 'light' | 'system';
-export type AccentTone = 'gold' | 'gray' | 'emerald' | 'indigo';
+export type { AccentTone } from '../../lib/accent';
 export type InterfaceDensity = 'compact' | 'standard' | 'spacious';
-export type ThumbnailQuality = '320px' | '640px' | '1280px';
-export type MediaSortOrder = 'date_desc' | 'date_asc' | 'date_added' | 'camera_model' | 'rating';
-export type GridAspectRatio = 'uncropped' | 'square' | 'classic';
-export type MapStyle = 'monochrome' | 'satellite' | 'topographic';
+
+const SAVED_LABEL = 'Saved on this device';
+const getMapStyleEndpoint = () => `${API_BASE}/api/v1/settings/map-style`;
+const DEFAULT_MAP_STYLE = 'dark';
 
 const SAMPLE_IMAGES = [
   { id: 'nature', url: '/sample_images/nature.png', label: 'Nature' },
@@ -42,101 +51,189 @@ const IMAGE_GROUPING_OPTIONS: { value: ImageGrouping; label: string; description
   { value: 'years', label: 'Years Grouping', description: 'High-level annual view for multi-year libraries', icon: <Layers size={16} /> },
 ];
 
+const DENSITY_OPTIONS: { value: InterfaceDensity; store: PhotoDensity; label: string }[] = [
+  { value: 'compact', store: 'compact', label: 'Compact' },
+  { value: 'standard', store: 'default', label: 'Standard' },
+  { value: 'spacious', store: 'relaxed', label: 'Spacious' },
+];
+
+const MAP_STYLE_META: Record<string, { description: string; icon: React.ElementType }> = {
+  dark: { description: 'Dark vector tiles tuned for low-light studio editing.', icon: Moon },
+  light: { description: 'Standard street map for daylight reference.', icon: Sun },
+  satellite: { description: 'Aerial imagery with terrain relief and elevation.', icon: Globe },
+  topo: { description: 'Contour lines and hypsometric terrain shading.', icon: Mountain },
+  cycle: { description: 'Street detail optimized for cycling routes.', icon: Bike },
+};
+
+/** Keys written by the previous placeholder UI; they are no longer read anywhere. */
+const DEAD_SETTING_KEYS = [
+  'prism_theme',
+  'prism_language',
+  'prism_density',
+  'prism_preview_quality',
+  'prism_sort_order',
+  'prism_aspect_ratio',
+  'prism_burst_grouping',
+  'prism_auto_advance',
+  'prism_playhead_snapping',
+  'prism_kinetic_scrolling',
+  'prism_map_style',
+  'prism_location_fuzzing',
+] as const;
+
+/** normalizeMapStyleId - Maps unknown backend ids onto a style the map can render. */
+function normalizeMapStyleId(id: string): string {
+  if (MAP_STYLES.some((style) => style.id === id)) return id;
+  if (id === 'positron') return 'light';
+  return DEFAULT_MAP_STYLE;
+}
+
+function clearLegacySettingKeys(): void {
+  DEAD_SETTING_KEYS.forEach((key) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore blocked storage; these keys have no consumers.
+    }
+  });
+}
+
 export const Appearance: React.FC = () => {
   const { settings, setImageGrouping, setCornerRadius, setPhotoDensity } = useGalleryLayout();
   const { logAction } = useTelemetry();
 
-  // 1. Theme & Visuals
-  const [theme, setTheme] = useState<ColorTheme>(() => (localStorage.getItem('prism_theme') as ColorTheme) || 'dark');
-  const [language, setLanguage] = useState<string>(() => localStorage.getItem('prism_language') || 'en-US');
-  const [accent, setAccent] = useState<AccentTone>(() => (localStorage.getItem('prism_accent') as AccentTone) || 'gray');
+  // Accent tone
+  const [accent, setAccent] = useState<AccentTone>(() => getStoredAccent());
 
-  // 2. Layout & Density
-  const [density, setDensity] = useState<InterfaceDensity>(() => (localStorage.getItem('prism_density') as InterfaceDensity) || 'standard');
-  const [previewQuality, setPreviewQuality] = useState<ThumbnailQuality>(() => (localStorage.getItem('prism_preview_quality') as ThumbnailQuality) || '640px');
-  const [sortOrder, setSortOrder] = useState<MediaSortOrder>(() => (localStorage.getItem('prism_sort_order') as MediaSortOrder) || 'date_desc');
-  const [aspectRatio, setAspectRatio] = useState<GridAspectRatio>(() => (localStorage.getItem('prism_aspect_ratio') as GridAspectRatio) || 'uncropped');
-
-  // 3. Behavior & Interaction
-  const [groupBurst, setGroupBurst] = useState<boolean>(() => localStorage.getItem('prism_burst_grouping') !== 'false');
-  const [autoAdvance, setAutoAdvance] = useState<boolean>(() => localStorage.getItem('prism_auto_advance') !== 'false');
-  const [playheadSnapping, setPlayheadSnapping] = useState<boolean>(() => localStorage.getItem('prism_playhead_snapping') !== 'false');
-  const [kineticScrolling, setKineticScrolling] = useState<boolean>(() => localStorage.getItem('prism_kinetic_scrolling') !== 'false');
-
-  // 4. Map & Geography
-  const [mapStyle, setMapStyle] = useState<MapStyle>(() => (localStorage.getItem('prism_map_style') as MapStyle) || 'monochrome');
-  const [locationPrivacy, setLocationPrivacy] = useState<boolean>(() => localStorage.getItem('prism_location_fuzzing') === 'true');
+  // Map style mirrors the backend setting used by MapView.
+  const [mapStyleId, setMapStyleId] = useState<string>(DEFAULT_MAP_STYLE);
+  const [mapStyleLoading, setMapStyleLoading] = useState<boolean>(true);
 
   // Corner radius sample state
-  const [selectedSample, setSelectedSample] = useState('/sample_images/nature.png');
+  const [selectedSample, setSelectedSample] = useState(SAMPLE_IMAGES[0].url);
   const [prevRadius, setPrevRadius] = useState(settings.cornerRadius > 0 ? settings.cornerRadius : 8);
 
-  // Status feedback toast
-  const [saveStatus, setSaveStatus] = useState<string>('All changes saved locally to config.json');
-  const [isResetting, setIsResetting] = useState<boolean>(false);
+  // Stable baseline plus a transient confirmation message.
+  const [saveStatus, setSaveStatus] = useState<string>(SAVED_LABEL);
+  const saveTimer = useRef<number | null>(null);
 
-  const notifySaved = (msg: string = 'All changes saved locally to config.json') => {
-    setSaveStatus(msg);
-    setTimeout(() => {
-      setSaveStatus('All changes saved locally to config.json');
-    }, 2500);
+  const notifySaved = useCallback((message: string = SAVED_LABEL) => {
+    setSaveStatus(message);
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+    }
+    saveTimer.current = window.setTimeout(() => {
+      setSaveStatus(SAVED_LABEL);
+      saveTimer.current = null;
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+      }
+    };
+  }, []);
+
+  // Pull late legacy density writes (for example from onboarding) into the store.
+  useEffect(() => {
+    migrateLegacyDensity();
+    clearLegacySettingKeys();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadMapStyle = async () => {
+      try {
+        const response = await fetch(getMapStyleEndpoint());
+        if (!response.ok) return;
+        const data = await response.json() as { map_style?: string };
+        if (!cancelled && data.map_style) {
+          setMapStyleId(normalizeMapStyleId(data.map_style));
+        }
+      } catch {
+        // Keep the local default when the backend is unavailable.
+      } finally {
+        if (!cancelled) setMapStyleLoading(false);
+      }
+    };
+
+    loadMapStyle();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const saveMapStyle = useCallback(async (styleId: string) => {
+    const response = await fetch(getMapStyleEndpoint(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ map_style: styleId }),
+    });
+    if (!response.ok) {
+      throw new Error(`Map style save failed (${response.status})`);
+    }
+  }, []);
+
+  const handleAccentChange = (tone: AccentTone) => {
+    setAccent(tone);
+    persistAccent(tone);
+    logAction('Appearance', 'accent_tone', { value: tone });
+    notifySaved('Accent updated');
   };
 
-  // Sync state changes with persistence
-  const updateSetting = <T,>(key: string, val: T, setter: (v: T) => void, logTag: string) => {
-    setter(val);
-    localStorage.setItem(key, String(val));
-    logAction('Appearance', logTag, { value: String(val) });
-    notifySaved();
+  const densityValue: InterfaceDensity = settings.photoDensity === 'compact'
+    ? 'compact'
+    : settings.photoDensity === 'relaxed'
+      ? 'spacious'
+      : 'standard';
+
+  const handleDensityChange = (option: (typeof DENSITY_OPTIONS)[number]) => {
+    setPhotoDensity(option.store);
+    try {
+      localStorage.removeItem('prism_density');
+    } catch {
+      // The store already holds the canonical value.
+    }
+    logAction('Appearance', 'interface_density', { value: option.store });
+    notifySaved('Gallery density updated');
   };
 
-  // Reset to Factory Defaults
-  const handleResetDefaults = () => {
-    setIsResetting(true);
-    setTimeout(() => {
-      // Theme
-      setTheme('dark');
-      localStorage.setItem('prism_theme', 'dark');
-      setLanguage('en-US');
-      localStorage.setItem('prism_language', 'en-US');
-      setAccent('gray');
-      localStorage.setItem('prism_accent', 'gray');
-
-      // Layout
-      setDensity('standard');
-      localStorage.setItem('prism_density', 'standard');
-      setPhotoDensity('default');
-      setPreviewQuality('640px');
-      localStorage.setItem('prism_preview_quality', '640px');
-      setSortOrder('date_desc');
-      localStorage.setItem('prism_sort_order', 'date_desc');
-      setAspectRatio('uncropped');
-      localStorage.setItem('prism_aspect_ratio', 'uncropped');
-
-      // Behavior
-      setGroupBurst(true);
-      localStorage.setItem('prism_burst_grouping', 'true');
-      setAutoAdvance(true);
-      localStorage.setItem('prism_auto_advance', 'true');
-      setPlayheadSnapping(true);
-      localStorage.setItem('prism_playhead_snapping', 'true');
-      setKineticScrolling(true);
-      localStorage.setItem('prism_kinetic_scrolling', 'true');
-
-      // Map
-      setMapStyle('monochrome');
-      localStorage.setItem('prism_map_style', 'monochrome');
-      setLocationPrivacy(false);
-      localStorage.setItem('prism_location_fuzzing', 'false');
-
-      // Gallery
-      setImageGrouping('none');
-      setCornerRadius(0);
-
-      setIsResetting(false);
-      notifySaved('Defaults restored & written to config.json');
-    }, 500);
+  const handleMapStyleChange = async (styleId: string) => {
+    setMapStyleId(styleId);
+    logAction('Appearance', 'map_style', { value: styleId });
+    try {
+      await saveMapStyle(styleId);
+      notifySaved('Map style saved');
+    } catch {
+      notifySaved('Map style could not be saved');
+    }
   };
+
+  const handleResetDefaults = async () => {
+    setAccent(DEFAULT_ACCENT);
+    persistAccent(DEFAULT_ACCENT);
+
+    setPhotoDensity('default');
+    setImageGrouping('none');
+    setCornerRadius(0);
+    setPrevRadius(8);
+
+    setMapStyleId(DEFAULT_MAP_STYLE);
+    clearLegacySettingKeys();
+
+    logAction('Appearance', 'reset_defaults');
+    try {
+      await saveMapStyle(DEFAULT_MAP_STYLE);
+      notifySaved('Defaults restored');
+    } catch {
+      notifySaved('Defaults restored locally; map style not synced');
+    }
+  };
+
+  const accentDefinition = getAccentDefinition(accent);
 
   return (
     <div className="relative min-h-screen bg-[#151312] text-[#e7e1df] p-4 sm:p-8 select-none overflow-x-hidden">
@@ -161,7 +258,7 @@ export const Appearance: React.FC = () => {
                 Appearance &amp; Personalization
               </h1>
               <p className="text-xs sm:text-sm text-[#a8a29e] font-light leading-relaxed">
-                Configure visual density, color themes, display typography, and timeline navigation behaviors across your local studio workspace.
+                Tune the accent tint, gallery density, grouping, roundness, and map cartography across your local studio workspace.
               </p>
             </div>
 
@@ -169,12 +266,11 @@ export const Appearance: React.FC = () => {
               <button
                 type="button"
                 onClick={handleResetDefaults}
-                disabled={isResetting}
                 className="group inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#211f1e] hover:bg-[#2c2928] text-[#e7e1df] border border-white/5 transition-all active:scale-95 shadow-sm text-xs font-mono"
-                title="Revert all settings to factory configuration"
+                title="Restore accent, gallery layout, and map style defaults"
               >
-                <RotateCcw size={14} className={`text-[#a8a29e] transition-transform ${isResetting ? 'animate-spin' : 'group-hover:-rotate-45'}`} />
-                <span>{isResetting ? 'Reverting...' : 'Reset to Defaults'}</span>
+                <RotateCcw size={14} className="text-[#a8a29e] transition-transform group-hover:-rotate-45" />
+                <span>Reset to Defaults</span>
               </button>
               <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#998f8a]">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse" />
@@ -186,177 +282,62 @@ export const Appearance: React.FC = () => {
 
         {/* Settings Sections */}
         <div className="space-y-6">
-          {/* ═══════════ SECTION 1: THEME & VISUALS ═══════════ */}
+          {/* ═══════════ SECTION 1: ACCENT & VISUALS ═══════════ */}
           <section className="bg-[#1d1b1a] rounded-2xl p-6 sm:p-8 space-y-6 border border-white/5 shadow-sm">
             <div className="flex items-center justify-between pb-1 border-b border-white/[0.04]">
               <div className="flex items-center gap-2.5">
                 <div className="w-7 h-7 rounded-full bg-[#211f1e] flex items-center justify-center text-[#c6c6c7]">
                   <Palette size={16} />
                 </div>
-                <h2 className="font-serif text-xl text-[#e7e1df]">Theme &amp; Visuals</h2>
+                <h2 className="font-serif text-xl text-[#e7e1df]">Accent &amp; Visuals</h2>
               </div>
               <span className="font-mono text-[10px] uppercase tracking-wider text-[#998f8a]">
                 01 // Chromatics
               </span>
             </div>
 
-            <div className="space-y-4">
-              {/* Setting 1: Color Theme */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-lg">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Color Theme</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Select the baseline chromatic surface. Prism renders in hardware-accelerated dark obsidian with high dynamic range color contrast.
-                  </p>
+            <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
+              <div className="space-y-1 max-w-lg">
+                <div className="flex items-center gap-2">
+                  <span className="font-serif text-base text-[#e7e1df]">Accent Tone</span>
+                  <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
+                    Applies instantly
+                  </span>
                 </div>
-
-                <div className="inline-flex p-1 bg-[#100e0d] rounded-full gap-1 self-start md:self-center border border-white/5">
-                  <button
-                    type="button"
-                    onClick={() => updateSetting('prism_theme', 'dark', setTheme, 'color_theme')}
-                    className={`px-4 py-1.5 rounded-full font-mono text-xs flex items-center gap-2 transition-all ${
-                      theme === 'dark'
-                        ? 'bg-[#3b3937] text-[#e7e1df] shadow-sm font-medium'
-                        : 'text-[#998f8a] hover:text-[#e7e1df]'
-                    }`}
-                  >
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#e7e1df]" />
-                    <span>Obsidian Dark</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateSetting('prism_theme', 'light', setTheme, 'color_theme')}
-                    className={`px-4 py-1.5 rounded-full font-mono text-xs flex items-center gap-2 transition-all ${
-                      theme === 'light'
-                        ? 'bg-[#3b3937] text-[#e7e1df] shadow-sm font-medium'
-                        : 'text-[#998f8a] hover:text-[#e7e1df]'
-                    }`}
-                  >
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#998f8a]" />
-                    <span>Quiet Light</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateSetting('prism_theme', 'system', setTheme, 'color_theme')}
-                    className={`px-4 py-1.5 rounded-full font-mono text-xs flex items-center gap-2 transition-all ${
-                      theme === 'system'
-                        ? 'bg-[#3b3937] text-[#e7e1df] shadow-sm font-medium'
-                        : 'text-[#998f8a] hover:text-[#e7e1df]'
-                    }`}
-                  >
-                    <SlidersHorizontal size={12} />
-                    <span>System Sync</span>
-                  </button>
-                </div>
+                <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
+                  Highlight tint applied to active states, selection rings, and editor controls across Prism. Every tone stays readable on the dark basalt surfaces.
+                </p>
               </div>
 
-              {/* Setting 2: App Language */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-lg">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">App Language</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#998f8a]">
-                      Default Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Interface language for system menus, tooltips, and contextual AI metadata tags.
-                  </p>
+              <div className="flex flex-col items-start md:items-end gap-2 self-start md:self-center">
+                <div className="flex items-center gap-2 bg-[#100e0d] p-1.5 rounded-full border border-white/5">
+                  {ACCENT_DEFINITIONS.map((tone) => {
+                    const isActive = accent === tone.id;
+                    return (
+                      <button
+                        key={tone.id}
+                        type="button"
+                        onClick={() => handleAccentChange(tone.id)}
+                        title={tone.label}
+                        aria-label={tone.label}
+                        aria-pressed={isActive}
+                        className={`w-9 h-9 rounded-full flex items-center justify-center transition-transform hover:scale-105 border ${
+                          isActive ? 'bg-[#3b3937] border-white/40 shadow-sm' : 'border-transparent'
+                        }`}
+                      >
+                        <span
+                          className="w-6 h-6 rounded-full flex items-center justify-center"
+                          style={{ backgroundColor: tone.hex }}
+                        >
+                          {isActive && <Check size={12} className="text-[#100e0d] stroke-[3]" />}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-
-                <div className="relative w-full md:w-64">
-                  <select
-                    value={language}
-                    onChange={(e) => updateSetting('prism_language', e.target.value, setLanguage, 'app_language')}
-                    className="w-full appearance-none bg-[#100e0d] text-[#e7e1df] font-mono text-xs px-4 py-2.5 rounded-full border border-white/5 focus:outline-none focus:border-white/20 cursor-pointer transition-all"
-                  >
-                    <option value="en-US">English (US) — Primary</option>
-                    <option value="fr-FR">Français</option>
-                    <option value="de-DE">Deutsch</option>
-                    <option value="ja-JP">日本語</option>
-                    <option value="es-ES">Español</option>
-                  </select>
-                  <ChevronDown size={14} className="pointer-events-none absolute right-3.5 top-3 text-[#998f8a]" />
-                </div>
-              </div>
-
-              {/* Setting 3: Accent Tone & Vibrancy */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-lg">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Accent Tone &amp; Vibrancy</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Subtle luminous highlight tint applied to active states, scrubber needles, and selection boundaries.
-                  </p>
-                </div>
-
-                {/* Swatch Selector */}
-                <div className="flex items-center gap-2 self-start md:self-center bg-[#100e0d] p-1.5 rounded-full border border-white/5">
-                  {/* Prism Gold / Amber */}
-                  <button
-                    type="button"
-                    onClick={() => updateSetting('prism_accent', 'gold', setAccent, 'accent_tone')}
-                    title="Prism Amber Gold"
-                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform hover:scale-105 ${
-                      accent === 'gold' ? 'bg-[#3b3937] shadow-sm ring-1 ring-amber-400/50' : ''
-                    }`}
-                  >
-                    <span className="w-5 h-5 rounded-full bg-amber-400 flex items-center justify-center">
-                      {accent === 'gold' && <Check size={11} className="text-[#100e0d] stroke-[3]" />}
-                    </span>
-                  </button>
-
-                  {/* Warm Luminous Gray */}
-                  <button
-                    type="button"
-                    onClick={() => updateSetting('prism_accent', 'gray', setAccent, 'accent_tone')}
-                    title="Warm Luminous Gray"
-                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform hover:scale-105 ${
-                      accent === 'gray' ? 'bg-[#3b3937] shadow-sm ring-1 ring-white/50' : ''
-                    }`}
-                  >
-                    <span className="w-5 h-5 rounded-full bg-[#c6c6c7] flex items-center justify-center">
-                      {accent === 'gray' && <Check size={11} className="text-[#100e0d] stroke-[3]" />}
-                    </span>
-                  </button>
-
-                  {/* Emerald Sage */}
-                  <button
-                    type="button"
-                    onClick={() => updateSetting('prism_accent', 'emerald', setAccent, 'accent_tone')}
-                    title="Emerald Sage"
-                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform hover:scale-105 ${
-                      accent === 'emerald' ? 'bg-[#3b3937] shadow-sm ring-1 ring-emerald-500/50' : ''
-                    }`}
-                  >
-                    <span className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center">
-                      {accent === 'emerald' && <Check size={11} className="text-[#100e0d] stroke-[3]" />}
-                    </span>
-                  </button>
-
-                  {/* Indigo Blue */}
-                  <button
-                    type="button"
-                    onClick={() => updateSetting('prism_accent', 'indigo', setAccent, 'accent_tone')}
-                    title="Indigo Blue"
-                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform hover:scale-105 ${
-                      accent === 'indigo' ? 'bg-[#3b3937] shadow-sm ring-1 ring-indigo-400/50' : ''
-                    }`}
-                  >
-                    <span className="w-5 h-5 rounded-full bg-indigo-400 flex items-center justify-center">
-                      {accent === 'indigo' && <Check size={11} className="text-[#100e0d] stroke-[3]" />}
-                    </span>
-                  </button>
-                </div>
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+                  {accentDefinition.label}
+                </span>
               </div>
             </div>
           </section>
@@ -376,142 +357,46 @@ export const Appearance: React.FC = () => {
             </div>
 
             <div className="space-y-4">
-              {/* Setting 1: Interface Density */}
+              {/* Interface Density */}
               <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
                 <div className="space-y-1 max-w-lg">
                   <div className="flex items-center gap-2">
                     <span className="font-serif text-base text-[#e7e1df]">Interface Density</span>
                     <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
+                      Gallery
                     </span>
                   </div>
                   <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Controls spacing margins, padding, and information compactness across the gallery grid and inspector sidebars.
+                    Controls row height and spacing in the photo grid. Compact fits more photos per screen; Spacious gives each frame more breathing room.
                   </p>
                 </div>
 
                 <div className="inline-flex p-1 bg-[#100e0d] rounded-full gap-1 self-start md:self-center border border-white/5">
-                  {(['compact', 'standard', 'spacious'] as const).map((d) => (
+                  {DENSITY_OPTIONS.map((option) => (
                     <button
-                      key={d}
+                      key={option.value}
                       type="button"
-                      onClick={() => {
-                        updateSetting('prism_density', d, setDensity, 'interface_density');
-                        setPhotoDensity(d === 'compact' ? 'compact' : d === 'spacious' ? 'relaxed' : 'default');
-                      }}
-                      className={`px-3 py-1.5 rounded-full font-mono text-xs transition-all ${
-                        density === d
+                      onClick={() => handleDensityChange(option)}
+                      aria-pressed={densityValue === option.value}
+                      className={`px-4 py-1.5 rounded-full font-mono text-xs transition-all ${
+                        densityValue === option.value
                           ? 'bg-[#3b3937] text-[#e7e1df] shadow-sm font-medium'
                           : 'text-[#998f8a] hover:text-[#e7e1df]'
                       }`}
                     >
-                      {d === 'compact' ? 'Compact (Dense)' : d === 'standard' ? 'Standard Editorial' : 'Spacious / Monograph'}
+                      {option.label}
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* Setting 2: Thumbnail Preview Quality */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-lg">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Thumbnail Preview Quality</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#998f8a]">
-                      Default Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Local WebP mipmap resolution rendered on disk cache. High quality consumes additional NVMe headroom.
-                  </p>
-                </div>
-
-                <div className="inline-flex p-1 bg-[#100e0d] rounded-full gap-1 self-start md:self-center border border-white/5">
-                  {(['320px', '640px', '1280px'] as const).map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      onClick={() => updateSetting('prism_preview_quality', q, setPreviewQuality, 'preview_quality')}
-                      className={`px-3 py-1.5 rounded-full font-mono text-xs transition-all ${
-                        previewQuality === q
-                          ? 'bg-[#3b3937] text-[#e7e1df] shadow-sm font-medium'
-                          : 'text-[#998f8a] hover:text-[#e7e1df]'
-                      }`}
-                    >
-                      {q === '320px' ? 'Performance (320px)' : q === '640px' ? 'Balanced (640px Retina)' : 'Master RAW (1280px HiDPI)'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Setting 3: Default Media Sort Order */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-lg">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Default Media Sort Order</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Initial sequencing algorithm applied when opening the global timeline or uncurated media collections.
-                  </p>
-                </div>
-
-                <div className="relative w-full md:w-64">
-                  <select
-                    value={sortOrder}
-                    onChange={(e) => updateSetting('prism_sort_order', e.target.value as MediaSortOrder, setSortOrder, 'media_sort_order')}
-                    className="w-full appearance-none bg-[#100e0d] text-[#e7e1df] font-mono text-xs px-4 py-2.5 rounded-full border border-white/5 focus:outline-none focus:border-white/20 cursor-pointer transition-all"
-                  >
-                    <option value="date_desc">Date Captured (Newest First)</option>
-                    <option value="date_asc">Date Captured (Oldest First)</option>
-                    <option value="date_added">Date Ingested / Added</option>
-                    <option value="camera_model">Camera Model &amp; Shutter Count</option>
-                    <option value="rating">Editorial Star Rating</option>
-                  </select>
-                  <ChevronDown size={14} className="pointer-events-none absolute right-3.5 top-3 text-[#998f8a]" />
-                </div>
-              </div>
-
-              {/* Setting 4: Gallery Grid Aspect Ratio */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-lg">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Gallery Grid Aspect Ratio</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#998f8a]">
-                      Default Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Display crops for the primary photo grid. Uncropped preserves original camera sensor framing.
-                  </p>
-                </div>
-
-                <div className="inline-flex p-1 bg-[#100e0d] rounded-full gap-1 self-start md:self-center border border-white/5">
-                  {(['uncropped', 'square', 'classic'] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => updateSetting('prism_aspect_ratio', r, setAspectRatio, 'aspect_ratio')}
-                      className={`px-3 py-1.5 rounded-full font-mono text-xs transition-all ${
-                        aspectRatio === r
-                          ? 'bg-[#3b3937] text-[#e7e1df] shadow-sm font-medium'
-                          : 'text-[#998f8a] hover:text-[#e7e1df]'
-                      }`}
-                    >
-                      {r === 'uncropped' ? 'Original Uncropped' : r === 'square' ? 'Square 1:1' : 'Classic 3:2'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Setting 5: Image View Mode Grouping */}
+              {/* Gallery Grouping */}
               <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 space-y-4 hover:border-white/10 transition-colors">
                 <div className="space-y-1 max-w-lg">
                   <div className="flex items-center gap-2">
                     <span className="font-serif text-base text-[#e7e1df]">Gallery Grouping Hierarchy</span>
                     <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
+                      Gallery
                     </span>
                   </div>
                   <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
@@ -529,8 +414,9 @@ export const Appearance: React.FC = () => {
                         onClick={() => {
                           logAction('Appearance', 'image_grouping', { value: opt.value });
                           setImageGrouping(opt.value);
-                          notifySaved();
+                          notifySaved('Gallery grouping updated');
                         }}
+                        aria-pressed={isActive}
                         className={`p-3.5 rounded-xl text-left border transition-all flex flex-col justify-between ${
                           isActive
                             ? 'bg-[#2c2928] border-white/20 text-[#f5f0ed] shadow-md'
@@ -553,14 +439,14 @@ export const Appearance: React.FC = () => {
                 </div>
               </div>
 
-              {/* Setting 6: Custom Corner Roundness Studio */}
+              {/* Corner Roundness */}
               <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 space-y-4 hover:border-white/10 transition-colors">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="font-serif text-base text-[#e7e1df]">Corner Roundness Studio</span>
                       <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                        Live Engine
+                        Live preview
                       </span>
                     </div>
                     <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
@@ -574,10 +460,12 @@ export const Appearance: React.FC = () => {
                     </span>
                     <button
                       type="button"
+                      aria-label="Toggle rounded corners"
+                      aria-pressed={settings.cornerRadius > 0}
                       onClick={() => {
                         const next = settings.cornerRadius > 0 ? 0 : prevRadius;
                         setCornerRadius(next);
-                        notifySaved();
+                        notifySaved('Corner radius updated');
                       }}
                       className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out border border-white/10 ${
                         settings.cornerRadius > 0 ? 'bg-[#c6c6c7]' : 'bg-[#100e0d]'
@@ -592,7 +480,6 @@ export const Appearance: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Real-time Visual Preview Tile */}
                 <div className="flex flex-col sm:flex-row items-center gap-5 p-4 rounded-xl bg-[#100e0d] border border-white/5">
                   <div className="flex flex-col items-center gap-2 shrink-0">
                     <img
@@ -632,11 +519,12 @@ export const Appearance: React.FC = () => {
                       min={0}
                       max={32}
                       value={settings.cornerRadius}
+                      aria-label="Corner radius"
                       onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setCornerRadius(val);
-                        if (val > 0) setPrevRadius(val);
-                        notifySaved();
+                        const value = Number(e.target.value);
+                        setCornerRadius(value);
+                        if (value > 0) setPrevRadius(value);
+                        notifySaved('Corner radius updated');
                       }}
                       className="w-full h-2 appearance-none bg-[#211f1e] rounded-full outline-none [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#e7e1df] [&::-webkit-slider-thumb]:shadow-md cursor-pointer border border-white/5"
                     />
@@ -652,139 +540,7 @@ export const Appearance: React.FC = () => {
             </div>
           </section>
 
-          {/* ═══════════ SECTION 3: BEHAVIOR & INTERACTION ═══════════ */}
-          <section className="bg-[#1d1b1a] rounded-2xl p-6 sm:p-8 space-y-6 border border-white/5 shadow-sm">
-            <div className="flex items-center justify-between pb-1 border-b border-white/[0.04]">
-              <div className="flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-full bg-[#211f1e] flex items-center justify-center text-[#c6c6c7]">
-                  <Zap size={16} />
-                </div>
-                <h2 className="font-serif text-xl text-[#e7e1df]">Behavior &amp; Interaction</h2>
-              </div>
-              <span className="font-mono text-[10px] uppercase tracking-wider text-[#998f8a]">
-                03 // Workflow Ergonomics
-              </span>
-            </div>
-
-            <div className="space-y-4">
-              {/* Setting 1: Group Burst Sequences */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-xl">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Group Burst Sequences</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Automatically stack high-speed continuous shutter captures into a single master exposure tile with a frame count badge.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => updateSetting('prism_burst_grouping', !groupBurst, setGroupBurst, 'burst_grouping')}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out border border-white/10 ${
-                    groupBurst ? 'bg-[#c6c6c7]' : 'bg-[#100e0d]'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[#100e0d] shadow-md transition duration-200 ease-in-out mt-0.5 ml-0.5 ${
-                      groupBurst ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {/* Setting 2: Auto-Advance on Pick / Reject */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-xl">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Auto-Advance on Pick / Reject</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#100e0d] font-mono text-[10px] tracking-wider text-[#998f8a] uppercase border border-white/5">
-                      Keybind: P / X
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Immediately jump to the next photo in sequence after flagging (P), unflagging (U), or rejecting (X) during rapid culling.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => updateSetting('prism_auto_advance', !autoAdvance, setAutoAdvance, 'auto_advance')}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out border border-white/10 ${
-                    autoAdvance ? 'bg-[#c6c6c7]' : 'bg-[#100e0d]'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[#100e0d] shadow-md transition duration-200 ease-in-out mt-0.5 ml-0.5 ${
-                      autoAdvance ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {/* Setting 3: Timeline Playhead Snapping */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-xl">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Timeline Playhead Snapping</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#998f8a]">
-                      Default Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Magnetic snapping of the video playhead and scrubber needle to keyframes, audio waveform peaks, and clip cut points.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => updateSetting('prism_playhead_snapping', !playheadSnapping, setPlayheadSnapping, 'playhead_snapping')}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out border border-white/10 ${
-                    playheadSnapping ? 'bg-[#c6c6c7]' : 'bg-[#100e0d]'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[#100e0d] shadow-md transition duration-200 ease-in-out mt-0.5 ml-0.5 ${
-                      playheadSnapping ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {/* Setting 4: Smooth Kinetic Scrolling */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-xl">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Smooth Kinetic Scrolling</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#998f8a]">
-                      Default Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Hardware-accelerated inertia dampening when navigating multi-thousand photo chronologies.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => updateSetting('prism_kinetic_scrolling', !kineticScrolling, setKineticScrolling, 'kinetic_scrolling')}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out border border-white/10 ${
-                    kineticScrolling ? 'bg-[#c6c6c7]' : 'bg-[#100e0d]'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[#100e0d] shadow-md transition duration-200 ease-in-out mt-0.5 ml-0.5 ${
-                      kineticScrolling ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-            </div>
-          </section>
-
-          {/* ═══════════ SECTION 4: MAP & GEOGRAPHY ═══════════ */}
+          {/* ═══════════ SECTION 3: MAP & GEOGRAPHY ═══════════ */}
           <section className="bg-[#1d1b1a] rounded-2xl p-6 sm:p-8 space-y-6 border border-white/5 shadow-sm">
             <div className="flex items-center justify-between pb-1 border-b border-white/[0.04]">
               <div className="flex items-center gap-2.5">
@@ -794,143 +550,64 @@ export const Appearance: React.FC = () => {
                 <h2 className="font-serif text-xl text-[#e7e1df]">Map &amp; Geography</h2>
               </div>
               <span className="font-mono text-[10px] uppercase tracking-wider text-[#998f8a]">
-                04 // Spatial Cartography
+                03 // Spatial Cartography
               </span>
             </div>
 
-            <div className="space-y-4">
-              {/* Setting 1: Map Style (3 Cards) */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 space-y-4 hover:border-white/10 transition-colors">
+            <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 space-y-4 hover:border-white/10 transition-colors">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="font-serif text-base text-[#e7e1df]">Map Style</span>
                     <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
+                      Synced to backend
                     </span>
                   </div>
                   <p className="text-xs text-[#a8a29e] font-light leading-relaxed max-w-2xl">
-                    Base cartographic tile provider for geographic photo clusters, EXIF location inspector, and expedition routes.
+                    Base tile provider for the map view. This is the same setting exposed by the map&apos;s layer menu, stored by the local backend.
                   </p>
                 </div>
-
-                {/* 3 Visual Map Cards Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {/* Card 1: Dark Vector Monochrome */}
-                  <div
-                    onClick={() => updateSetting('prism_map_style', 'monochrome', setMapStyle, 'map_style')}
-                    className={`cursor-pointer group relative rounded-xl bg-[#100e0d] overflow-hidden p-3 transition-all border ${
-                      mapStyle === 'monochrome'
-                        ? 'border-white/40 bg-[#3b3937]/30 ring-1 ring-white/20'
-                        : 'border-white/5 hover:border-white/20'
-                    }`}
-                  >
-                    <div className="relative h-28 w-full rounded-lg overflow-hidden bg-[#211f1e] flex items-center justify-center">
-                      <svg className="w-full h-full text-[#4d4541]/40" fill="none" viewBox="0 0 300 120">
-                        <path d="M0 30 C 50 60, 100 20, 180 80 C 220 110, 260 40, 300 60" stroke="currentColor" strokeWidth="2" opacity="0.4" />
-                        <path d="M0 70 C 80 40, 140 100, 200 40 C 240 10, 280 80, 300 90" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 3" opacity="0.3" />
-                        <circle cx="180" cy="80" r="4" className="fill-[#c6c6c7]" />
-                        <circle cx="90" cy="35" r="3" className="fill-[#998f8a]" />
-                        <circle cx="240" cy="30" r="3" className="fill-[#998f8a]" />
-                      </svg>
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#100e0d] via-transparent to-transparent" />
-                      {mapStyle === 'monochrome' && (
-                        <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-[#c6c6c7] text-[#100e0d] flex items-center justify-center">
-                          <Check size={12} strokeWidth={3} />
-                        </span>
-                      )}
-                    </div>
-                    <div className="pt-2 px-1">
-                      <div className="font-serif text-sm text-[#e7e1df]">Dark Vector Monochrome</div>
-                      <div className="text-[11px] text-[#78716c] font-light mt-0.5">Vector lines optimized for dark room studio editing.</div>
-                    </div>
-                  </div>
-
-                  {/* Card 2: Satellite High-Res */}
-                  <div
-                    onClick={() => updateSetting('prism_map_style', 'satellite', setMapStyle, 'map_style')}
-                    className={`cursor-pointer group relative rounded-xl bg-[#100e0d] overflow-hidden p-3 transition-all border ${
-                      mapStyle === 'satellite'
-                        ? 'border-white/40 bg-[#3b3937]/30 ring-1 ring-white/20'
-                        : 'border-white/5 hover:border-white/20'
-                    }`}
-                  >
-                    <div className="relative h-28 w-full rounded-lg overflow-hidden bg-[#211f1e] flex items-center justify-center">
-                      <img
-                        className="w-full h-full object-cover filter contrast-125 opacity-70 group-hover:opacity-90 transition-opacity"
-                        src="https://lh3.googleusercontent.com/aida-public/AB6AXuAL4pDBu0fNnNOBHGkCdzsxwTY-olmuGiEGPeXrGe-yEzLCmXw_UCq_OQYs9y4pjQ5eVeUDcS8yfiqJ6TdF8zW8u84oR0CvSzlvY8dE_9Zmhr6F32SgwmMiC9FV04nLxX_J5yU8kEq1fGerUwbgeYXcNkeTZdeV-JEczJ4RoXalnTw78D56G6tXtWAlz8X1mWu5s0-ZSRHQi58Ryb0XcOa2UHksbVVSRiwmZ8W_GzgUo0NzHBzJrgx0Bg"
-                        alt="High-resolution aerial satellite imagery"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#100e0d] via-transparent to-transparent" />
-                      {mapStyle === 'satellite' && (
-                        <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-[#c6c6c7] text-[#100e0d] flex items-center justify-center">
-                          <Check size={12} strokeWidth={3} />
-                        </span>
-                      )}
-                    </div>
-                    <div className="pt-2 px-1">
-                      <div className="font-serif text-sm text-[#e7e1df]">Satellite High-Res</div>
-                      <div className="text-[11px] text-[#78716c] font-light mt-0.5">Multi-spectral satellite imagery with elevation relief.</div>
-                    </div>
-                  </div>
-
-                  {/* Card 3: Topographic Terrain */}
-                  <div
-                    onClick={() => updateSetting('prism_map_style', 'topographic', setMapStyle, 'map_style')}
-                    className={`cursor-pointer group relative rounded-xl bg-[#100e0d] overflow-hidden p-3 transition-all border ${
-                      mapStyle === 'topographic'
-                        ? 'border-white/40 bg-[#3b3937]/30 ring-1 ring-white/20'
-                        : 'border-white/5 hover:border-white/20'
-                    }`}
-                  >
-                    <div className="relative h-28 w-full rounded-lg overflow-hidden bg-[#211f1e] flex items-center justify-center">
-                      <svg className="w-full h-full text-[#4d4541]/40" fill="none" viewBox="0 0 300 120">
-                        <ellipse cx="150" cy="60" rx="120" ry="45" stroke="currentColor" strokeWidth="1" />
-                        <ellipse cx="150" cy="60" rx="90" ry="32" stroke="currentColor" strokeWidth="1" />
-                        <ellipse cx="150" cy="60" rx="60" ry="20" stroke="currentColor" strokeWidth="1" />
-                        <ellipse cx="150" cy="60" rx="30" ry="10" stroke="currentColor" strokeWidth="1" />
-                        <circle cx="150" cy="60" r="2" className="fill-[#998f8a]" />
-                      </svg>
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#100e0d] via-transparent to-transparent" />
-                      {mapStyle === 'topographic' && (
-                        <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-[#c6c6c7] text-[#100e0d] flex items-center justify-center">
-                          <Check size={12} strokeWidth={3} />
-                        </span>
-                      )}
-                    </div>
-                    <div className="pt-2 px-1">
-                      <div className="font-serif text-sm text-[#e7e1df]">Topographic Terrain</div>
-                      <div className="text-[11px] text-[#78716c] font-light mt-0.5">Hypsometric contour lines and mountain peak elevations.</div>
-                    </div>
-                  </div>
-                </div>
+                {mapStyleLoading && (
+                  <span className="font-mono text-[10px] text-[#78716c] shrink-0">
+                    Loading saved style...
+                  </span>
+                )}
               </div>
 
-              {/* Setting 2: Location Privacy & Geo-Fuzzing */}
-              <div className="bg-[#211f1e] p-5 rounded-xl border border-white/5 flex items-center justify-between gap-4 hover:border-white/10 transition-colors">
-                <div className="space-y-1 max-w-xl">
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-base text-[#e7e1df]">Location Privacy &amp; Geo-Fuzzing</span>
-                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[#373433] text-[#d0c4be]">
-                      User Layer
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#a8a29e] font-light leading-relaxed">
-                    Obfuscate precise GPS coordinates by 100m when sharing or exporting photos outside the local vault.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => updateSetting('prism_location_fuzzing', !locationPrivacy, setLocationPrivacy, 'location_fuzzing')}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out border border-white/10 ${
-                    locationPrivacy ? 'bg-[#c6c6c7]' : 'bg-[#100e0d]'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[#100e0d] shadow-md transition duration-200 ease-in-out mt-0.5 ml-0.5 ${
-                      locationPrivacy ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {MAP_STYLES.map((style) => {
+                  const meta = MAP_STYLE_META[style.id] ?? {
+                    description: 'Additional map layer.',
+                    icon: Layers,
+                  };
+                  const StyleIcon = meta.icon;
+                  const isActive = mapStyleId === style.id;
+
+                  return (
+                    <button
+                      key={style.id}
+                      type="button"
+                      onClick={() => { void handleMapStyleChange(style.id); }}
+                      aria-pressed={isActive}
+                      className={`p-3.5 rounded-xl text-left border transition-all flex flex-col gap-2 ${
+                        isActive
+                          ? 'bg-[#2c2928] border-white/20 text-[#f5f0ed] shadow-md'
+                          : 'bg-[#100e0d] border-white/5 text-[#998f8a] hover:border-white/10 hover:text-[#e7e1df]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <StyleIcon size={15} className={isActive ? 'text-[#e5a93c]' : 'text-[#78716c]'} />
+                          <span className="text-xs font-medium font-serif truncate">{style.name}</span>
+                        </div>
+                        {isActive && <Check size={12} className="text-emerald-400 shrink-0" />}
+                      </div>
+                      <span className="text-[11px] text-[#78716c] font-light leading-normal">
+                        {meta.description}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>

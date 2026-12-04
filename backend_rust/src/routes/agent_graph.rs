@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::models::{Photo, PHOTO_LIST_COLUMNS};
-use crate::services::agent_search::{dot_product_simd, fetch_blobs, filtered_knn, SearchTools};
+use crate::services::agent_search::{fetch_blobs, rank_blobs_knn, SearchTools};
 use crate::services::cluster::{hubs_for_ids, photo_node_id};
 use crate::AppState;
 
@@ -266,16 +266,18 @@ pub async fn expand(
     // universe U (§3.5 step 2) — seeds are only the entry point. ──
     let mut hubs = hubs_for_ids(&state, &universe).await;
 
-    // ── 4. Similarity edges: one `filtered_knn` call per seed, k =
+    // ── 4. Similarity edges: rank against universe blobs per seed, k =
     // min(8, max_nodes/len(seeds)); sims averaged then re-ranked when the
-    // cluster carries more than one seed (§3.5 step 3). Seeds never score
+    // cluster carries more than one seed (§3.5 step 3). Universe blobs are
+    // fetched ONCE to avoid N+1 query overhead. Seeds never score
     // against themselves — derivation (§3.3) already owns those edges.
     let per_seed_k = (max_nodes / seeds.len()).clamp(1, 8);
     let seed_blobs = fetch_blobs(&state.db, &seeds).await;
+    let universe_blobs = fetch_blobs(&state.db, &universe).await;
     let mut sum: BTreeMap<i64, (f32, usize)> = BTreeMap::new();
     let mut best_source: BTreeMap<i64, (i64, f32)> = BTreeMap::new();
     for (seed_id, blob) in &seed_blobs {
-        let results = filtered_knn(&state.db, Some(blob), &universe, per_seed_k).await;
+        let results = rank_blobs_knn(&universe_blobs, blob, per_seed_k);
         for (target, sim) in results {
             if seed_set.contains(&target) {
                 continue;
@@ -398,19 +400,11 @@ pub async fn expand(
         .map(|id| (*id, Some(1.0))) // seeds first, ahead of any scored photo
         .collect();
     if let Some(centroid) = &centroid {
-        let blobs = fetch_blobs(&state.db, &universe).await;
-        let mut scored: Vec<(i64, f32)> = blobs
-            .iter()
-            .filter(|(id, blob)| !seed_set.contains(id) && blob.len() == centroid.len())
-            .map(|(id, blob)| (*id, dot_product_simd(centroid, blob)))
-            .filter(|(_, sim)| *sim > crate::services::agent_search::KNN_SIM_FLOOR)
-            .collect();
-        scored.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        pack_candidates.extend(scored.iter().map(|(id, sim)| (*id, Some(*sim))));
+        let scored = rank_blobs_knn(&universe_blobs, centroid, universe_blobs.len())
+            .into_iter()
+            .filter(|(id, _)| !seed_set.contains(id))
+            .collect::<Vec<_>>();
+        pack_candidates.extend(scored.into_iter().map(|(id, sim)| (id, Some(sim))));
     }
     // Hub-connected photos without embeddings (never sim-rankable) still
     // belong to the story: pack them last, id ascending, so the legibility

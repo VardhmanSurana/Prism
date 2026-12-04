@@ -57,7 +57,9 @@ pub fn is_loaded() -> bool {
 }
 
 pub fn unload() -> bool {
-    OCR.write().map(|mut opt| opt.take().is_some()).unwrap_or(false)
+    OCR.write()
+        .map(|mut opt| opt.take().is_some())
+        .unwrap_or(false)
 }
 
 const DET_MODEL_PATHS: &[&str] = &[
@@ -78,17 +80,20 @@ const DICT_PATHS: &[&str] = &[
 // PP-OCRv4 recognition uses index 0 as CTC blank.
 const CTC_BLANK: usize = 0;
 
-
 /// Load the PP-OCRv4 character dictionary.
 /// Convention: index 0 = CTC blank, 1..=6623 = keys from ppocr_keys_v1.txt, 6624 = space.
 /// Total classes = 6625 (matches ch_PP-OCRv4_rec_infer.onnx).
 fn load_dict() -> Result<Vec<String>, String> {
-    let path = DICT_PATHS.iter().find(|p| Path::new(p).exists()).copied().ok_or_else(|| {
-        format!(
-            "OCR dict not found (expected at {}). Download PP-OCRv4 from Model Manager.",
-            DICT_PATHS[0]
-        )
-    })?;
+    let path = DICT_PATHS
+        .iter()
+        .find(|p| Path::new(p).exists())
+        .copied()
+        .ok_or_else(|| {
+            format!(
+                "OCR dict not found (expected at {}). Download PP-OCRv4 from Model Manager.",
+                DICT_PATHS[0]
+            )
+        })?;
 
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read OCR dict {}: {}", path, e))?;
@@ -100,7 +105,11 @@ fn load_dict() -> Result<Vec<String>, String> {
     }
     chars.push(" ".to_string()); // index 6624 = space
 
-    info!("[OcrEngine] Loaded {} characters from {}", chars.len(), path);
+    info!(
+        "[OcrEngine] Loaded {} characters from {}",
+        chars.len(),
+        path
+    );
     Ok(chars)
 }
 
@@ -138,10 +147,7 @@ fn get_sessions() -> Result<Arc<OcrSessions>, String> {
         .iter()
         .find(|p| Path::new(p).exists())
         .copied();
-    let dict_path = DICT_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-        .copied();
+    let dict_path = DICT_PATHS.iter().find(|p| Path::new(p).exists()).copied();
 
     let (det, rec, _dict) = match (det_path, rec_path, dict_path) {
         (Some(d), Some(r), Some(k)) => (d, r, k),
@@ -149,7 +155,8 @@ fn get_sessions() -> Result<Arc<OcrSessions>, String> {
             return Err(format!(
                 "OCR unavailable: download the PP-OCRv4 models first \
                  (Model Manager → 'RapidOCR / PP-OCRv4', which also includes ppocr_keys_v1.txt). \
-                 Expected at {}", DET_MODEL_PATHS[0]
+                 Expected at {}",
+                DET_MODEL_PATHS[0]
             ));
         }
     };
@@ -327,108 +334,109 @@ fn det_postprocess(
     let min_area = 50; // minimum pixel area in heatmap space
 
     // Helper to split a potentially multi-line connected component using horizontal projection (row density).
-    let mut split_multiline = |root: usize, bx1: u32, by1: u32, bx2: u32, by2: u32| -> Vec<(u32, u32, u32, u32, u32)> {
-        let box_h = by2.saturating_sub(by1) + 1;
+    let mut split_multiline =
+        |root: usize, bx1: u32, by1: u32, bx2: u32, by2: u32| -> Vec<(u32, u32, u32, u32, u32)> {
+            let box_h = by2.saturating_sub(by1) + 1;
 
-        // PP-OCR text lines in the heatmap are usually 8-20px tall.
-        // Only attempt line splitting if the region is tall enough to contain multiple lines.
-        if box_h < 26 {
-            let mut area = 0u32;
+            // PP-OCR text lines in the heatmap are usually 8-20px tall.
+            // Only attempt line splitting if the region is tall enough to contain multiple lines.
+            if box_h < 26 {
+                let mut area = 0u32;
+                for y in by1..=by2 {
+                    let row_offset = y as usize * heat_w;
+                    for x in bx1..=bx2 {
+                        let idx = row_offset + x as usize;
+                        if binary[idx] == 1 && find(&mut parent, idx) == root {
+                            area += 1;
+                        }
+                    }
+                }
+                return vec![(bx1, by1, bx2, by2, area)];
+            }
+
+            // Compute row density (horizontal projection)
+            let mut row_counts = vec![0u32; box_h as usize];
             for y in by1..=by2 {
+                let r = (y - by1) as usize;
                 let row_offset = y as usize * heat_w;
                 for x in bx1..=bx2 {
                     let idx = row_offset + x as usize;
                     if binary[idx] == 1 && find(&mut parent, idx) == root {
-                        area += 1;
+                        row_counts[r] += 1;
                     }
                 }
             }
-            return vec![(bx1, by1, bx2, by2, area)];
-        }
 
-        // Compute row density (horizontal projection)
-        let mut row_counts = vec![0u32; box_h as usize];
-        for y in by1..=by2 {
-            let r = (y - by1) as usize;
-            let row_offset = y as usize * heat_w;
-            for x in bx1..=bx2 {
-                let idx = row_offset + x as usize;
-                if binary[idx] == 1 && find(&mut parent, idx) == root {
-                    row_counts[r] += 1;
+            let max_count = *row_counts.iter().max().unwrap_or(&0);
+            if max_count == 0 {
+                return Vec::new();
+            }
+
+            // Valley threshold: rows with < 15% of peak row density are considered inter-line spaces
+            let valley_threshold = ((max_count as f32 * 0.15).ceil() as u32).max(1);
+
+            let mut segments = Vec::new();
+            let mut seg_start: Option<usize> = None;
+
+            for (r, &c) in row_counts.iter().enumerate() {
+                if c >= valley_threshold {
+                    if seg_start.is_none() {
+                        seg_start = Some(r);
+                    }
+                } else if let Some(start) = seg_start {
+                    let seg_h = r - start;
+                    if seg_h >= 6 {
+                        segments.push((start, r - 1));
+                    }
+                    seg_start = None;
                 }
             }
-        }
-
-        let max_count = *row_counts.iter().max().unwrap_or(&0);
-        if max_count == 0 {
-            return Vec::new();
-        }
-
-        // Valley threshold: rows with < 15% of peak row density are considered inter-line spaces
-        let valley_threshold = ((max_count as f32 * 0.15).ceil() as u32).max(1);
-
-        let mut segments = Vec::new();
-        let mut seg_start: Option<usize> = None;
-
-        for (r, &c) in row_counts.iter().enumerate() {
-            if c >= valley_threshold {
-                if seg_start.is_none() {
-                    seg_start = Some(r);
-                }
-            } else if let Some(start) = seg_start {
-                let seg_h = r - start;
+            if let Some(start) = seg_start {
+                let seg_h = row_counts.len() - start;
                 if seg_h >= 6 {
-                    segments.push((start, r - 1));
+                    segments.push((start, row_counts.len() - 1));
                 }
-                seg_start = None;
             }
-        }
-        if let Some(start) = seg_start {
-            let seg_h = row_counts.len() - start;
-            if seg_h >= 6 {
-                segments.push((start, row_counts.len() - 1));
+
+            // If no valley split was found, return single box
+            if segments.len() <= 1 {
+                let area: u32 = row_counts.iter().sum();
+                return vec![(bx1, by1, bx2, by2, area)];
             }
-        }
 
-        // If no valley split was found, return single box
-        if segments.len() <= 1 {
-            let area: u32 = row_counts.iter().sum();
-            return vec![(bx1, by1, bx2, by2, area)];
-        }
+            // Build sub-boxes for each segment
+            let mut result = Vec::new();
+            for (r_start, r_end) in segments {
+                let sub_y1 = by1 + r_start as u32;
+                let sub_y2 = by1 + r_end as u32;
+                let mut sub_min_x = u32::MAX;
+                let mut sub_max_x = 0u32;
+                let mut sub_area = 0u32;
 
-        // Build sub-boxes for each segment
-        let mut result = Vec::new();
-        for (r_start, r_end) in segments {
-            let sub_y1 = by1 + r_start as u32;
-            let sub_y2 = by1 + r_end as u32;
-            let mut sub_min_x = u32::MAX;
-            let mut sub_max_x = 0u32;
-            let mut sub_area = 0u32;
-
-            for y in sub_y1..=sub_y2 {
-                let row_offset = y as usize * heat_w;
-                for x in bx1..=bx2 {
-                    let idx = row_offset + x as usize;
-                    if binary[idx] == 1 && find(&mut parent, idx) == root {
-                        sub_min_x = sub_min_x.min(x);
-                        sub_max_x = sub_max_x.max(x);
-                        sub_area += 1;
+                for y in sub_y1..=sub_y2 {
+                    let row_offset = y as usize * heat_w;
+                    for x in bx1..=bx2 {
+                        let idx = row_offset + x as usize;
+                        if binary[idx] == 1 && find(&mut parent, idx) == root {
+                            sub_min_x = sub_min_x.min(x);
+                            sub_max_x = sub_max_x.max(x);
+                            sub_area += 1;
+                        }
                     }
                 }
+
+                if sub_area >= 20 && sub_min_x <= sub_max_x {
+                    result.push((sub_min_x, sub_y1, sub_max_x, sub_y2, sub_area));
+                }
             }
 
-            if sub_area >= 20 && sub_min_x <= sub_max_x {
-                result.push((sub_min_x, sub_y1, sub_max_x, sub_y2, sub_area));
+            if result.is_empty() {
+                let area: u32 = row_counts.iter().sum();
+                vec![(bx1, by1, bx2, by2, area)]
+            } else {
+                result
             }
-        }
-
-        if result.is_empty() {
-            let area: u32 = row_counts.iter().sum();
-            vec![(bx1, by1, bx2, by2, area)]
-        } else {
-            result
-        }
-    };
+        };
 
     let mut boxes = Vec::new();
     for root in 0..n {
@@ -449,7 +457,9 @@ fn det_postprocess(
             let perimeter = 2.0 * (bw + bh);
             let unclip_ratio = 1.6f32;
             let dist = if perimeter > 0.0 {
-                (sub_area as f32 * unclip_ratio / perimeter).max(1.5).min(bh * 0.6)
+                (sub_area as f32 * unclip_ratio / perimeter)
+                    .max(1.5)
+                    .min(bh * 0.6)
             } else {
                 2.0
             };
@@ -530,7 +540,12 @@ fn rec_preprocess(
 /// In PP-OCRv4, inter-word spaces often have CTC blank as argmax, with space (class 6624)
 /// as the runner-up with 3-30% probability, while intra-word gaps have ~0.0% space probability.
 /// We track the maximum space probability in the blank gap between characters.
-fn ctc_decode(logits: &[f32], num_classes: usize, timesteps: usize, dict: &[String]) -> (String, f32) {
+fn ctc_decode(
+    logits: &[f32],
+    num_classes: usize,
+    timesteps: usize,
+    dict: &[String],
+) -> (String, f32) {
     let mut result = String::new();
     let mut conf_sum: f32 = 0.0;
     let mut conf_count: u32 = 0;
@@ -550,7 +565,11 @@ fn ctc_decode(logits: &[f32], num_classes: usize, timesteps: usize, dict: &[Stri
             .unwrap_or((0, &0.0));
 
         let confidence = *best_val;
-        let space_prob = if space_idx < num_classes { slice[space_idx] } else { 0.0 };
+        let space_prob = if space_idx < num_classes {
+            slice[space_idx]
+        } else {
+            0.0
+        };
 
         if best_idx == CTC_BLANK {
             if space_prob > max_space_prob {
@@ -624,7 +643,15 @@ pub fn recognize(photo_path: &str) -> Result<OcrResult, String> {
         scaled_w as usize
     };
 
-    let boxes = det_postprocess(&det_heatmap.1, heat_h, heat_w, orig_w_f, orig_h_f, scaled_w, scaled_h);
+    let boxes = det_postprocess(
+        &det_heatmap.1,
+        heat_h,
+        heat_w,
+        orig_w_f,
+        orig_h_f,
+        scaled_w,
+        scaled_h,
+    );
 
     if boxes.is_empty() {
         return Ok(OcrResult {
@@ -640,8 +667,7 @@ pub fn recognize(photo_path: &str) -> Result<OcrResult, String> {
         let (rec_input, _actual_width) =
             rec_preprocess(&mut img, det_box.x1, det_box.y1, det_box.x2, det_box.y2)?;
 
-        let rec_tensor =
-            ort::value::Value::from_array(rec_input).map_err(|e| e.to_string())?;
+        let rec_tensor = ort::value::Value::from_array(rec_input).map_err(|e| e.to_string())?;
 
         let rec_output = {
             let mut guard = sessions.rec.session.lock().unwrap();
@@ -687,7 +713,11 @@ pub fn recognize(photo_path: &str) -> Result<OcrResult, String> {
         });
     }
 
-    let full_text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+    let full_text = lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
 
     info!(
         "[OcrEngine] Extracted {} lines from {} ({}x{})",
@@ -762,7 +792,13 @@ mod tests {
         eprintln!("Full text:\n{}", res.full_text);
         eprintln!("Extracted {} bounding boxes:", res.lines.len());
         for (i, line) in res.lines.iter().enumerate() {
-            eprintln!("  Box #{}: {:?} (conf: {:.2}) at bbox: {:?}", i + 1, line.text, line.confidence, line.bbox);
+            eprintln!(
+                "  Box #{}: {:?} (conf: {:.2}) at bbox: {:?}",
+                i + 1,
+                line.text,
+                line.confidence,
+                line.bbox
+            );
         }
         assert!(res.full_text.contains("NANO BANANA"));
         assert!(res.full_text.contains("POCKET FRUIT CO"));

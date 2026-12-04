@@ -44,10 +44,15 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
     };
   }, [zoomScale, offset.x, offset.y, isDragging, useKenBurns]);
 
+  // Photos without a stored `url` used to fall back to `local://path` here —
+  // the full original as a "thumbnail", double-fetching what the high-res
+  // loader was already downloading under a different cache key. The 2048
+  // endpoint shares the server-side cache and loads in milliseconds.
+  const fallbackThumb = `/api/v1/photos/${photo.uuid || photo.id}/thumbnail?size=2048${photo.hash ? `&h=${photo.hash}` : ''}`;
   const thumbSrc = resolveUrl(
     (currentHighResUrl && currentHighResUrl.startsWith('blob:'))
       ? currentHighResUrl
-      : (photo.url || `local://${photo.path}`)
+      : (photo.url || fallbackThumb)
   );
 
   if (useKenBurns) {

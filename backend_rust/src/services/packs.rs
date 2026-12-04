@@ -1,8 +1,8 @@
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tracing::{error, info, warn};
 
 use crate::services::model_manager::{ModelDefinition, ModelFileDef};
@@ -18,14 +18,24 @@ pub struct PackInputDef {
     #[serde(default = "default_mean")]
     pub mean: [f32; 3], // [R, G, B]
     #[serde(default = "default_std")]
-    pub std: [f32; 3],  // [R, G, B]
+    pub std: [f32; 3], // [R, G, B]
 }
 
-fn default_input_name() -> String { "input.1".to_string() }
-fn default_input_size() -> [u32; 2] { [1024, 1024] }
-fn default_layout() -> String { "NCHW".to_string() }
-fn default_mean() -> [f32; 3] { [0.485, 0.456, 0.406] }
-fn default_std() -> [f32; 3] { [0.229, 0.224, 0.225] }
+fn default_input_name() -> String {
+    "input.1".to_string()
+}
+fn default_input_size() -> [u32; 2] {
+    [1024, 1024]
+}
+fn default_layout() -> String {
+    "NCHW".to_string()
+}
+fn default_mean() -> [f32; 3] {
+    [0.485, 0.456, 0.406]
+}
+fn default_std() -> [f32; 3] {
+    [0.229, 0.224, 0.225]
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PackOutputDef {
@@ -39,8 +49,12 @@ pub struct PackOutputDef {
     pub output_name: Option<String>,
 }
 
-fn default_postprocess() -> String { "sigmoid".to_string() }
-fn default_license() -> String { "Apache-2.0".to_string() }
+fn default_postprocess() -> String {
+    "sigmoid".to_string()
+}
+fn default_license() -> String {
+    "Apache-2.0".to_string()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PackModelDef {
@@ -160,7 +174,10 @@ impl PackManager {
 
     pub fn ensure_seed_packs(&self) {
         if let Err(e) = std::fs::create_dir_all(&self.packs_dir) {
-            error!("[PackManager] Failed to create packs directory {:?}: {}", self.packs_dir, e);
+            error!(
+                "[PackManager] Failed to create packs directory {:?}: {}",
+                self.packs_dir, e
+            );
             return;
         }
 
@@ -169,7 +186,10 @@ impl PackManager {
 
         if !manifest_file.exists() {
             if let Err(e) = std::fs::create_dir_all(&bg_removal_pack_dir) {
-                error!("[PackManager] Failed to create seed pack directory {:?}: {}", bg_removal_pack_dir, e);
+                error!(
+                    "[PackManager] Failed to create seed pack directory {:?}: {}",
+                    bg_removal_pack_dir, e
+                );
                 return;
             }
 
@@ -179,7 +199,10 @@ impl PackManager {
                     if let Err(e) = std::fs::write(&manifest_file, json_str) {
                         error!("[PackManager] Failed to write seed pack.json: {}", e);
                     } else {
-                        info!("[PackManager] Initialized default seed pack at {:?}", manifest_file);
+                        info!(
+                            "[PackManager] Initialized default seed pack at {:?}",
+                            manifest_file
+                        );
                     }
                 }
                 Err(e) => error!("[PackManager] Failed to serialize seed manifest: {}", e),
@@ -214,7 +237,10 @@ impl PackManager {
                 if updated {
                     if let Ok(json_str) = serde_json::to_string_pretty(&manifest) {
                         let _ = std::fs::write(&manifest_file, json_str);
-                        info!("[PackManager] Updated seed pack manifest with missing models at {:?}", manifest_file);
+                        info!(
+                            "[PackManager] Updated seed pack manifest with missing models at {:?}",
+                            manifest_file
+                        );
                     }
                 }
             }
@@ -334,12 +360,20 @@ impl PackManager {
                         match std::fs::read_to_string(&manifest_path) {
                             Ok(content) => match serde_json::from_str::<PackManifest>(&content) {
                                 Ok(manifest) => {
-                                    info!("[PackManager] Loaded pack '{}' v{}", manifest.id, manifest.version);
+                                    info!(
+                                        "[PackManager] Loaded pack '{}' v{}",
+                                        manifest.id, manifest.version
+                                    );
                                     loaded.push(manifest);
                                 }
-                                Err(e) => warn!("[PackManager] Invalid manifest in {:?}: {}", manifest_path, e),
+                                Err(e) => warn!(
+                                    "[PackManager] Invalid manifest in {:?}: {}",
+                                    manifest_path, e
+                                ),
                             },
-                            Err(e) => warn!("[PackManager] Could not read {:?}: {}", manifest_path, e),
+                            Err(e) => {
+                                warn!("[PackManager] Could not read {:?}: {}", manifest_path, e)
+                            }
                         }
                     }
                 }
@@ -364,7 +398,10 @@ impl PackManager {
 
             for m in &pack.models {
                 let model_path = pack_dir.join(&m.file);
-                let plugin_path1 = std::path::Path::new("plugins").join(&pack.id).join("models").join(&m.file);
+                let plugin_path1 = std::path::Path::new("plugins")
+                    .join(&pack.id)
+                    .join("models")
+                    .join(&m.file);
                 let plugin_path2 = std::path::Path::new("plugins").join(&pack.id).join(&m.file);
                 let alt_path = self.models_dir.join("matting").join(&m.file);
                 let alt_path2 = self.models_dir.join("packs").join(&pack.id).join(&m.file);
@@ -385,7 +422,9 @@ impl PackManager {
 
                 let exists = effective_path.exists();
                 let disk_size = if exists {
-                    std::fs::metadata(&effective_path).map(|m| m.len()).unwrap_or(0)
+                    std::fs::metadata(&effective_path)
+                        .map(|m| m.len())
+                        .unwrap_or(0)
                 } else {
                     0
                 };
@@ -399,7 +438,9 @@ impl PackManager {
                     name: m.name.clone(),
                     description: m.description.clone(),
                     is_installed,
-                    is_verified: is_installed && (expected_size == 0 || (disk_size as i64 - expected_size as i64).abs() < 50_000_000),
+                    is_verified: is_installed
+                        && (expected_size == 0
+                            || (disk_size as i64 - expected_size as i64).abs() < 50_000_000),
                     file_path: effective_path.to_string_lossy().to_string(),
                     disk_size_bytes: disk_size,
                     expected_size_bytes: expected_size,
@@ -438,20 +479,21 @@ impl PackManager {
                         id: m.id.clone(),
                         name: m.name.clone(),
                         category: format!("Capability Pack: {}", pack.name),
-                        description: m.description.clone().unwrap_or_else(|| format!("{} model weights", m.name)),
+                        description: m
+                            .description
+                            .clone()
+                            .unwrap_or_else(|| format!("{} model weights", m.name)),
                         total_size_bytes: dl.size_bytes,
                         desktop_only: false,
                         license: Some(m.license.clone()),
                         gated: m.gated,
                         ack_required: m.ack_required,
-                        files: vec![
-                            ModelFileDef {
-                                url: dl.url.clone(),
-                                rel_path: format!("packs/{}/{}", pack_id, m.file),
-                                expected_size_bytes: dl.size_bytes,
-                                sha256: dl.sha256.clone(),
-                            }
-                        ],
+                        files: vec![ModelFileDef {
+                            url: dl.url.clone(),
+                            rel_path: format!("packs/{}/{}", pack_id, m.file),
+                            expected_size_bytes: dl.size_bytes,
+                            sha256: dl.sha256.clone(),
+                        }],
                     });
                 }
             }
@@ -467,7 +509,10 @@ impl PackManager {
                 if m.id == model_id {
                     let pack_dir = self.packs_dir.join(&pack.id);
                     let primary_path = pack_dir.join(&m.file);
-                    let plugin_path1 = std::path::Path::new("plugins").join(&pack.id).join("models").join(&m.file);
+                    let plugin_path1 = std::path::Path::new("plugins")
+                        .join(&pack.id)
+                        .join("models")
+                        .join(&m.file);
                     let plugin_path2 = std::path::Path::new("plugins").join(&pack.id).join(&m.file);
                     let alt_path = self.models_dir.join("matting").join(&m.file);
                     let alt_path2 = self.models_dir.join("packs").join(&pack.id).join(&m.file);
@@ -494,11 +539,15 @@ impl PackManager {
     }
 
     pub fn acknowledge_license(&self, model_id: &str) {
-        self.acknowledged_licenses.write().unwrap().insert(model_id.to_string());
+        self.acknowledged_licenses
+            .write()
+            .unwrap()
+            .insert(model_id.to_string());
     }
 
     pub async fn verify_model_file(&self, model_id: &str) -> Result<(bool, String), String> {
-        let (_, model_def, path) = self.get_model_def(model_id)
+        let (_, model_def, path) = self
+            .get_model_def(model_id)
             .ok_or_else(|| format!("Model '{}' not found in any capability pack", model_id))?;
 
         if !path.exists() {
@@ -522,11 +571,20 @@ impl PackManager {
                 if computed_hash.eq_ignore_ascii_case(expected_hash) {
                     return Ok((true, format!("Verified valid (SHA256: {})", computed_hash)));
                 } else {
-                    return Ok((false, format!("Checksum mismatch. Expected: {}, Got: {}", expected_hash, computed_hash)));
+                    return Ok((
+                        false,
+                        format!(
+                            "Checksum mismatch. Expected: {}, Got: {}",
+                            expected_hash, computed_hash
+                        ),
+                    ));
                 }
             }
         }
 
-        Ok((true, format!("File present ({} MB)", meta.len() / (1024 * 1024))))
+        Ok((
+            true,
+            format!("File present ({} MB)", meta.len() / (1024 * 1024)),
+        ))
     }
 }

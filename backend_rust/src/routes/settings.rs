@@ -13,19 +13,22 @@ use std::time::Duration;
 use tokio_stream::wrappers::IntervalStream;
 use tokio_stream::{Stream, StreamExt};
 
-use crate::AppState;
 use super::{
     get_telemetry_enabled, get_telemetry_response_logging, get_telemetry_sample_rate,
     set_telemetry_enabled, set_telemetry_response_logging, set_telemetry_sample_rate,
 };
+use crate::AppState;
 
 /// get_advanced_settings - Retrieves advanced app configuration with masked secrets.
-pub async fn get_advanced_settings(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
+pub async fn get_advanced_settings(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, StatusCode> {
     let config = crate::services::app_config::load(&state.db).await;
     let master_key = *state.vault_key.read();
 
     let api_key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key").await;
-    let agent_key = crate::services::secrets::get_secret(&state.db, &master_key, "agent_api_key").await;
+    let agent_key =
+        crate::services::secrets::get_secret(&state.db, &master_key, "agent_api_key").await;
 
     Ok(Json(json!({
         "config": config,
@@ -55,14 +58,22 @@ pub async fn save_advanced_settings(
 ) -> Result<Json<Value>, StatusCode> {
     let master_key = *state.vault_key.read();
 
-    crate::services::app_config::save(&state.db, &payload.config)
+    let mut cfg = payload.config.clone();
+    cfg.thumb_format = crate::services::thumbnail::ThumbFormat::from_str(&cfg.thumb_format)
+        .as_str()
+        .to_string();
+
+    crate::services::app_config::save(&state.db, &cfg)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    crate::services::thumbnail::set_runtime_thumb_format(&cfg.thumb_format);
 
     if let Some(value) = payload.api_key.clone() {
         if value.is_empty() {
             let _ = sqlx::query("DELETE FROM settings WHERE key = 'secret_api_key'")
-                .execute(&state.db).await;
+                .execute(&state.db)
+                .await;
         } else {
             crate::services::secrets::set_secret(&state.db, &master_key, "api_key", &value)
                 .await
@@ -72,7 +83,8 @@ pub async fn save_advanced_settings(
     if let Some(value) = payload.agent_api_key.clone() {
         if value.is_empty() {
             let _ = sqlx::query("DELETE FROM settings WHERE key = 'secret_agent_api_key'")
-                .execute(&state.db).await;
+                .execute(&state.db)
+                .await;
         } else {
             crate::services::secrets::set_secret(&state.db, &master_key, "agent_api_key", &value)
                 .await
@@ -119,12 +131,11 @@ pub async fn get_general_settings(State(state): State<Arc<AppState>>) -> Json<Va
         "port": state.config.port
     });
 
-    let stored: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM settings WHERE key = 'general_settings'"
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'general_settings'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
     if let Some(json_str) = stored {
         if let Ok(mut val) = serde_json::from_str::<Value>(&json_str) {
@@ -146,7 +157,7 @@ pub async fn save_general_settings(
     let json_str = serde_json::to_string(&payload).unwrap_or_default();
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ('general_settings', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(&json_str)
     .execute(&state.db)
@@ -157,12 +168,11 @@ pub async fn save_general_settings(
 
 /// get_map_style - Retrieves get map style.
 pub async fn get_map_style(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let stored: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM settings WHERE key = 'map_style'"
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'map_style'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
     let style = stored.unwrap_or_else(|| "dark".to_string());
     Json(json!({ "map_style": style }))
@@ -180,7 +190,7 @@ pub async fn save_map_style(
 ) -> Json<Value> {
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ('map_style', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(&payload.map_style)
     .execute(&state.db)
@@ -198,19 +208,17 @@ pub async fn get_folders_settings(State(state): State<Arc<AppState>>) -> Json<Va
     let default_watched = json!([format!("{}/Pictures", home)]);
     let default_excluded: Vec<String> = vec![];
 
-    let watched_str: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM settings WHERE key = 'watched_folders'"
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let watched_str: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'watched_folders'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
-    let excluded_str: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM settings WHERE key = 'excluded_folders'"
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let excluded_str: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'excluded_folders'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
     let watched = watched_str
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -244,7 +252,7 @@ pub async fn save_folders_settings(
 
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ('watched_folders', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(&watched_json)
     .execute(&state.db)
@@ -253,7 +261,7 @@ pub async fn save_folders_settings(
 
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ('excluded_folders', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(&excluded_json)
     .execute(&state.db)
@@ -271,25 +279,94 @@ pub async fn save_folders_settings(
 pub async fn reset_library(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    // A trigram index that has drifted from `photos` makes the first DELETE
+    // below fail with SQLITE_CORRUPT (the FTS delete trigger cannot remove
+    // terms the index does not hold), which would abort the entire reset. Bring
+    // the index back in sync first; this is a no-op when the two agree.
+    crate::db::heal_search_index(&state.db).await;
+
+    // All DELETEs run in one transaction: a partial reset would leave dangling
+    // rows (e.g. albums whose photos are already gone).
+    let mut tx = state.db.begin().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to begin reset transaction: {}", e),
+        )
+    })?;
+
     let deleted_photos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos")
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await
-        .unwrap_or(0);
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to count photos: {}", e),
+            )
+        })?;
 
-    sqlx::query("DELETE FROM photo_albums").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM photo_people").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM pending_faces").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM photos").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM albums").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM people").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM faces").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM events").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM video_projects").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM agent_messages").execute(&state.db).await.ok();
-    sqlx::query("DELETE FROM agent_sessions").execute(&state.db).await.ok();
+    for statement in [
+        "DELETE FROM photo_albums",
+        "DELETE FROM photo_people",
+        "DELETE FROM pending_faces",
+        "DELETE FROM photos",
+        "DELETE FROM albums",
+        "DELETE FROM people",
+        "DELETE FROM faces",
+        "DELETE FROM events",
+        "DELETE FROM video_projects",
+        "DELETE FROM agent_messages",
+        "DELETE FROM agent_sessions",
+        "DELETE FROM background_jobs",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "Failed to execute `{}` during library reset: {}",
+                        statement, e
+                    ),
+                )
+            })?;
+    }
 
-    // Reclaim freed disk space from SQLite file
-    sqlx::query("VACUUM").execute(&state.db).await.ok();
+    tx.commit().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to commit library reset: {}", e),
+        )
+    })?;
+
+    // Forget the watched folders once the catalog is gone. Leaving them
+    // registered would have the indexer re-import everything within one rescan
+    // (and at every startup), silently undoing the reset; a scan already in
+    // flight stops at its next slice, because it re-reads this configuration as
+    // it goes. A failure here cannot be reported as a failed reset — the
+    // library is already wiped.
+    if let Err(e) = crate::services::watcher::clear_watch_config(&state.db).await {
+        tracing::warn!("reset-library: failed to clear watch folders: {}", e);
+    }
+
+    // Reclaim freed disk space from SQLite file (VACUUM cannot run inside a
+    // transaction, so it runs after commit).
+    sqlx::query("VACUUM")
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Library reset committed but VACUUM failed: {}", e),
+            )
+        })?;
+
+    // Drop persisted vectors and rebuild the in-memory index so deleted photos
+    // cannot resurface in semantic search after a restart.
+    crate::services::vector_index::clear_persisted_index(&state.config.models_dir);
+    if let Some(index) = crate::services::vector_index::get_vector_index() {
+        index.rebuild_from_db().await;
+    }
 
     // Wipe thumbnail cache directory completely
     if state.config.thumbnails_dir.exists() {
@@ -299,7 +376,6 @@ pub async fn reset_library(
 
     // Reset background AI worker queue & progress counters
     state.worker.reset();
-    let _ = sqlx::query("DELETE FROM background_jobs").execute(&state.db).await;
 
     Ok(Json(json!({
         "status": "success",
@@ -336,7 +412,15 @@ pub async fn clear_cache(
 pub async fn vacuum_db(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    sqlx::query("VACUUM").execute(&state.db).await.ok();
+    sqlx::query("VACUUM")
+        .execute(&state.db)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("VACUUM failed: {e}"),
+            )
+        })?;
     Ok(Json(json!({
         "status": "success",
         "message": "Database vacuum completed successfully."
@@ -372,7 +456,10 @@ pub async fn purge_folder(
 
     let raw = payload.folder_path.trim();
     if raw.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "folder_path is required".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "folder_path is required".to_string(),
+        ));
     }
 
     // `~` expansion + best-effort canonicalization for stable prefix matching.
@@ -481,22 +568,18 @@ pub async fn request_watcher_rescan() -> Json<Value> {
 }
 
 /// get_locked_folder_status - Retrieves get locked folder status.
-pub async fn get_locked_folder_status(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn get_locked_folder_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let has_passcode: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'locked_folder_passcode_hash')"
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'locked_folder_passcode_hash')",
     )
     .fetch_one(&state.db)
     .await
     .unwrap_or(false);
 
-    let locked_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM photos WHERE is_locked = 1"
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let locked_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_locked = 1")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
 
     Json(json!({
         "is_configured": has_passcode,
@@ -506,19 +589,15 @@ pub async fn get_locked_folder_status(
     }))
 }
 
-
 /// get_sync_settings - Retrieves get sync settings.
 pub async fn get_sync_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let stored: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM settings WHERE key = 'sync_enabled'"
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'sync_enabled'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
-    let is_enabled = stored
-        .map(|v| v == "true")
-        .unwrap_or(true);
+    let is_enabled = stored.map(|v| v == "true").unwrap_or(true);
 
     Json(json!({
         "is_enabled": is_enabled,
@@ -531,12 +610,15 @@ pub async fn save_sync_settings(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<Value>,
 ) -> Json<Value> {
-    let is_enabled = payload.get("is_enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let is_enabled = payload
+        .get("is_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let value_str = if is_enabled { "true" } else { "false" };
 
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ('sync_enabled', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(value_str)
     .execute(&state.db)
@@ -577,7 +659,7 @@ pub async fn save_telemetry_settings(
         let val = if enabled { "true" } else { "false" };
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ('telemetry_enabled', ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(val)
         .execute(&state.db)
@@ -591,7 +673,7 @@ pub async fn save_telemetry_settings(
         set_telemetry_sample_rate(clamped);
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ('telemetry_sample_rate', ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(clamped.to_string())
         .execute(&state.db)
@@ -604,7 +686,7 @@ pub async fn save_telemetry_settings(
         let val = if resp_logging { "true" } else { "false" };
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ('telemetry_response_logging', ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(val)
         .execute(&state.db)
@@ -655,7 +737,7 @@ pub async fn save_onboarding_settings(
     if payload.completed.unwrap_or(false) {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ('onboarding_completed', 'true')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind("true")
         .execute(&state.db)
@@ -667,7 +749,7 @@ pub async fn save_onboarding_settings(
     if let Some(ref mode) = payload.storage_mode {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ('onboarding_storage_mode', ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(mode)
         .execute(&state.db)
@@ -677,7 +759,7 @@ pub async fn save_onboarding_settings(
     if let Some(ref profile) = payload.ai_profile {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ('onboarding_ai_profile', ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(profile)
         .execute(&state.db)
@@ -687,7 +769,7 @@ pub async fn save_onboarding_settings(
     if let Some(ref p) = payload.preset {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES ('onboarding_preset', ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(p)
         .execute(&state.db)
@@ -705,16 +787,15 @@ pub async fn save_onboarding_settings(
 }
 
 /// trigger_face_sync - Performs trigger face sync.
-pub async fn trigger_face_sync(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn trigger_face_sync(State(state): State<Arc<AppState>>) -> Json<Value> {
     let db = state.db.clone();
 
     tokio::spawn(async move {
-        let photos: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM photos WHERE is_trash = 0 LIMIT 100")
-            .fetch_all(&db)
-            .await
-            .unwrap_or_default();
+        let photos: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, path FROM photos WHERE is_trash = 0 LIMIT 100")
+                .fetch_all(&db)
+                .await
+                .unwrap_or_default();
 
         for (_photo_id, path) in photos {
             let _ = crate::services::face_engine::scan_faces(&path).await;
@@ -744,12 +825,13 @@ pub struct LockSessionRequest {
     pub action: String,
 }
 
-use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
 use argon2::Argon2;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
-
 
 const VAULT_MAX_FAILED_ATTEMPTS: usize = 5;
 const VAULT_LOCKOUT_WINDOW: Duration = Duration::from_secs(15 * 60); // 15 minutes
@@ -768,7 +850,6 @@ impl VaultRateLimiter {
         }
     }
 
-
     pub fn check_lockout(&mut self) -> Result<(), Duration> {
         let now = Instant::now();
         if let Some(until) = self.lockout_until {
@@ -784,7 +865,11 @@ impl VaultRateLimiter {
 
     pub fn record_failure(&mut self) {
         let now = Instant::now();
-        while self.failed_attempts.front().is_some_and(|t| now.duration_since(*t) > VAULT_LOCKOUT_WINDOW) {
+        while self
+            .failed_attempts
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > VAULT_LOCKOUT_WINDOW)
+        {
             self.failed_attempts.pop_front();
         }
         self.failed_attempts.push_back(now);
@@ -828,25 +913,36 @@ pub async fn setup_locked_folder(
     Json(payload): Json<LockedFolderSetupRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if payload.passcode.len() < 4 {
-        return Err((StatusCode::BAD_REQUEST, "Passcode must be at least 4 characters".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Passcode must be at least 4 characters".to_string(),
+        ));
     }
 
     let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'locked_folder_passcode_hash')"
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'locked_folder_passcode_hash')",
     )
     .fetch_one(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     if exists {
-        return Err((StatusCode::CONFLICT, "Locked folder already configured. Use change-passcode instead.".to_string()));
+        return Err((
+            StatusCode::CONFLICT,
+            "Locked folder already configured. Use change-passcode instead.".to_string(),
+        ));
     }
 
     let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
     let hash = argon2
         .hash_password(payload.passcode.as_bytes(), &salt)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Hashing failed: {}", e)))?
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Hashing failed: {}", e),
+            )
+        })?
         .to_string();
 
     sqlx::query("INSERT INTO settings (key, value) VALUES ('locked_folder_passcode_hash', ?)")
@@ -857,7 +953,9 @@ pub async fn setup_locked_folder(
 
     reset_vault_rate_limiter();
 
-    Ok(Json(json!({ "status": "success", "message": "Locked folder configured" })))
+    Ok(Json(
+        json!({ "status": "success", "message": "Locked folder configured" }),
+    ))
 }
 
 /// POST /api/v1/settings/locked-folder/verify — Verify locked folder passcode.
@@ -870,16 +968,18 @@ pub async fn verify_locked_folder(
         let secs = remaining.as_secs().max(1);
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
-            format!("Too many failed attempts. Vault is locked out. Try again in {} seconds.", secs),
+            format!(
+                "Too many failed attempts. Vault is locked out. Try again in {} seconds.",
+                secs
+            ),
         ));
     }
 
-    let stored_hash: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM settings WHERE key = 'locked_folder_passcode_hash'"
-    )
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let stored_hash: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'locked_folder_passcode_hash'")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let Some(stored) = stored_hash else {
         return Ok(Json(json!({ "status": "success", "verified": false })));
@@ -895,7 +995,7 @@ pub async fn verify_locked_folder(
             .is_ok();
     } else {
         // Legacy unsalted SHA-256 backward compatibility
-        use sha2::{Sha256, Digest};
+        use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(payload.passcode.as_bytes());
         let sha256_hex = format!("{:x}", hasher.finalize());
@@ -912,12 +1012,16 @@ pub async fn verify_locked_folder(
         // Transparent in-place migration to Argon2id
         if needs_migration {
             let salt = SaltString::generate(&mut OsRng);
-            if let Ok(new_hash) = Argon2::default().hash_password(payload.passcode.as_bytes(), &salt) {
+            if let Ok(new_hash) =
+                Argon2::default().hash_password(payload.passcode.as_bytes(), &salt)
+            {
                 let new_hash_str = new_hash.to_string();
-                let _ = sqlx::query("UPDATE settings SET value = ? WHERE key = 'locked_folder_passcode_hash'")
-                    .bind(&new_hash_str)
-                    .execute(&state.db)
-                    .await;
+                let _ = sqlx::query(
+                    "UPDATE settings SET value = ? WHERE key = 'locked_folder_passcode_hash'",
+                )
+                .bind(&new_hash_str)
+                .execute(&state.db)
+                .await;
                 tracing::info!("Transparently upgraded locked folder passcode to Argon2id");
             }
         }
@@ -928,7 +1032,6 @@ pub async fn verify_locked_folder(
         Ok(Json(json!({ "status": "success", "verified": false })))
     }
 }
-
 
 /// POST /api/v1/settings/locked-folder/lock-session — Start/end lock session.
 pub async fn lock_session(
@@ -946,9 +1049,14 @@ pub async fn lock_session(
             sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('locked_folder_session_active', '0')")
                 .execute(&state.db).await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            Ok(Json(json!({ "status": "success", "session_active": false })))
+            Ok(Json(
+                json!({ "status": "success", "session_active": false }),
+            ))
         }
-        _ => Err((StatusCode::BAD_REQUEST, format!("Unknown action: {}", payload.action))),
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            format!("Unknown action: {}", payload.action),
+        )),
     }
 }
 
@@ -962,18 +1070,22 @@ pub struct SecuritySettingsRequest {
 
 /// get_security_settings - Retrieves security settings with masked API key from encrypted vault.
 pub async fn get_security_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let enabled_setting: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'api_key_enabled'")
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None);
+    let enabled_setting: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'api_key_enabled'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
     let master_key = *state.vault_key.read();
-    let current_key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key").await
+    let current_key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key")
+        .await
         .or_else(|| state.config.api_key.clone());
 
     let is_enabled = enabled_setting.map(|v| v == "true").unwrap_or(false);
 
-    let masked = current_key.as_ref().map(|k| crate::services::secrets::mask(k));
+    let masked = current_key
+        .as_ref()
+        .map(|k| crate::services::secrets::mask(k));
 
     Json(json!({
         "enabled": is_enabled,
@@ -984,9 +1096,12 @@ pub async fn get_security_settings(State(state): State<Arc<AppState>>) -> Json<V
 }
 
 /// reveal_api_key - Decrypts and returns the full current API key for local user inspection/clipboard.
-pub async fn reveal_api_key(State(state): State<Arc<AppState>>) -> Result<Json<Value>, (StatusCode, String)> {
+pub async fn reveal_api_key(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
     let master_key = *state.vault_key.read();
-    let key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key").await
+    let key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key")
+        .await
         .or_else(|| state.config.api_key.clone())
         .ok_or_else(|| (StatusCode::NOT_FOUND, "No API key configured".to_string()))?;
 
@@ -1016,16 +1131,22 @@ pub async fn save_security_settings(
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             // Delete legacy plaintext key if any
-            let _ = sqlx::query("DELETE FROM settings WHERE key = 'api_key_value'").execute(&state.db).await;
+            let _ = sqlx::query("DELETE FROM settings WHERE key = 'api_key_value'")
+                .execute(&state.db)
+                .await;
         }
     }
 
     crate::routes::invalidate_api_key_cache();
-    Ok(Json(json!({ "status": "success", "enabled": payload.enabled, "vault_encrypted": true })))
+    Ok(Json(
+        json!({ "status": "success", "enabled": payload.enabled, "vault_encrypted": true }),
+    ))
 }
 
 /// generate_api_key - Generates a new cryptographically secure API key and stores it encrypted.
-pub async fn generate_api_key(State(state): State<Arc<AppState>>) -> Result<Json<Value>, (StatusCode, String)> {
+pub async fn generate_api_key(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
     let new_key = crate::services::secrets::generate_secure_api_key();
     let master_key = *state.vault_key.read();
 
@@ -1034,7 +1155,9 @@ pub async fn generate_api_key(State(state): State<Arc<AppState>>) -> Result<Json
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     // Delete legacy plaintext key if any
-    let _ = sqlx::query("DELETE FROM settings WHERE key = 'api_key_value'").execute(&state.db).await;
+    let _ = sqlx::query("DELETE FROM settings WHERE key = 'api_key_value'")
+        .execute(&state.db)
+        .await;
 
     sqlx::query("INSERT INTO settings (key, value) VALUES ('api_key_enabled', 'true') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
         .execute(&state.db)
@@ -1063,9 +1186,11 @@ pub struct CreateWebhookRequest {
 }
 
 /// list_webhooks - Retrieves list webhooks.
-pub async fn list_webhooks(State(state): State<Arc<AppState>>) -> Result<Json<Value>, (StatusCode, String)> {
+pub async fn list_webhooks(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
     let webhooks: Vec<Webhook> = sqlx::query_as::<_, Webhook>(
-        "SELECT id, url, events, secret, enabled, created_at FROM webhooks ORDER BY id DESC"
+        "SELECT id, url, events, secret, enabled, created_at FROM webhooks ORDER BY id DESC",
     )
     .fetch_all(&state.db)
     .await
@@ -1080,22 +1205,24 @@ pub async fn create_webhook(
     Json(payload): Json<CreateWebhookRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if payload.url.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Webhook URL cannot be empty".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Webhook URL cannot be empty".to_string(),
+        ));
     }
 
     let events = payload.events.unwrap_or_else(|| "*".to_string());
     let enabled = payload.enabled.unwrap_or(true);
 
-    let res = sqlx::query(
-        "INSERT INTO webhooks (url, events, secret, enabled) VALUES (?, ?, ?, ?)"
-    )
-    .bind(payload.url.trim())
-    .bind(events.trim())
-    .bind(payload.secret)
-    .bind(enabled)
-    .execute(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let res =
+        sqlx::query("INSERT INTO webhooks (url, events, secret, enabled) VALUES (?, ?, ?, ?)")
+            .bind(payload.url.trim())
+            .bind(events.trim())
+            .bind(payload.secret)
+            .bind(enabled)
+            .execute(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let id = res.last_insert_rowid();
 
@@ -1131,13 +1258,11 @@ pub async fn test_webhooks(State(state): State<Arc<AppState>>) -> Json<Value> {
             "message": "Prism webhook test ping event",
             "server": "rust-axum"
         }),
-    ).await;
+    )
+    .await;
 
     Json(json!({
         "status": "success",
         "message": "Test event dispatched to all configured webhooks."
     }))
 }
-
-
-

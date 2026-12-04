@@ -2,6 +2,8 @@ import React from 'react';
 import { Settings, Upload } from 'lucide-react';
 import type { ViewMode, SearchFilters, SortMode } from '@/types';
 import { SearchBar } from './SearchBar';
+import { NotificationsButton } from './NotificationsButton';
+import { AccountMenu } from './AccountMenu';
 import { ServerConnectionPill } from '../../network/ServerConnectionModal';
 
 interface MobileHeaderProps {
@@ -73,6 +75,10 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
         >
           <Settings size={18} />
         </button>
+
+        <NotificationsButton />
+
+        <AccountMenu onChangeView={onChangeView} compact />
       </div>
     </header>
   );

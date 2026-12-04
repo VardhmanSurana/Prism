@@ -6,10 +6,6 @@ import {
   ShieldCheck,
   AlertTriangle,
   Download,
-  Copy,
-  Check,
-  Eye,
-  EyeOff,
   RotateCcw,
   Cpu,
   Folder,
@@ -35,6 +31,7 @@ interface AdvancedConfig {
   updater_check_interval_minutes: number;
   updater_android_manifest_url?: string | null;
   updater_desktop_manifest_url?: string | null;
+  thumb_format?: 'jpeg' | 'webp';
 }
 
 interface AdvancedSettingsResponse {
@@ -63,7 +60,6 @@ const LAYER_BADGES = {
 export const AdvancedSettings: React.FC = () => {
   const [config, setConfig] = useState<AdvancedConfig | null>(null);
   const [masked, setMasked] = useState<AdvancedSettingsResponse['secrets'] | null>(null);
-  const [apiKeyInput, setApiKeyInput] = useState('');
   const [agentKeyInput, setAgentKeyInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ type: 'ok' | 'error' | 'info'; message: string } | null>(null);
@@ -73,12 +69,6 @@ export const AdvancedSettings: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-
-  // Security Key Reveal / Copy / Regenerate state
-  const [revealedKey, setRevealedKey] = useState<string | null>(null);
-  const [revealing, setRevealing] = useState(false);
-  const [copiedKey, setCopiedKey] = useState(false);
-  const [regenerating, setRegenerating] = useState(false);
 
   // Update check state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -132,14 +122,11 @@ export const AdvancedSettings: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           config,
-          api_key: apiKeyInput ? apiKeyInput : undefined,
           agent_api_key: agentKeyInput ? agentKeyInput : undefined,
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setApiKeyInput('');
       setAgentKeyInput('');
-      setRevealedKey(null);
       setStatus({ type: 'ok', message: 'Settings saved. Changes to storage directories or GPU mode apply after restart.' });
       await fetchSettings();
     } catch (e) {
@@ -147,67 +134,6 @@ export const AdvancedSettings: React.FC = () => {
       setStatus({ type: 'error', message: 'Failed to save settings.' });
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleRevealKey = async () => {
-    if (revealedKey) {
-      setRevealedKey(null);
-      return;
-    }
-    setRevealing(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/v1/settings/security/reveal`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setRevealedKey(data.api_key);
-    } catch (e) {
-      console.error('[AdvancedSettings] reveal key failed:', e);
-      setStatus({ type: 'error', message: 'Failed to reveal API key.' });
-    } finally {
-      setRevealing(false);
-    }
-  };
-
-  const handleCopyKey = async () => {
-    let keyToCopy = revealedKey;
-    if (!keyToCopy) {
-      try {
-        const res = await fetch(`${API_BASE}/api/v1/settings/security/reveal`);
-        if (res.ok) {
-          const data = await res.json();
-          keyToCopy = data.api_key;
-        }
-      } catch {
-        // fallback
-      }
-    }
-    if (keyToCopy) {
-      await navigator.clipboard.writeText(keyToCopy);
-      setCopiedKey(true);
-      setTimeout(() => setCopiedKey(false), 2500);
-    }
-  };
-
-  const handleRegenerateKey = async () => {
-    if (!window.confirm('Regenerate API key? Existing clients using the old key will need the new key.')) {
-      return;
-    }
-    setRegenerating(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/v1/settings/security/generate`, {
-        method: 'POST',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setRevealedKey(data.api_key);
-      setStatus({ type: 'ok', message: 'New API key generated and encrypted in vault.' });
-      await fetchSettings();
-    } catch (e) {
-      console.error('[AdvancedSettings] regenerate key failed:', e);
-      setStatus({ type: 'error', message: 'Failed to regenerate API key.' });
-    } finally {
-      setRegenerating(false);
     }
   };
 
@@ -320,7 +246,7 @@ export const AdvancedSettings: React.FC = () => {
   }
 
   return (
-    <div className="space-y-6 max-w-3xl pb-12">
+    <div className="space-y-6 w-full pb-12">
       {/* Top Header & Search Bar */}
       <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
         <div className="relative flex-1">
@@ -553,64 +479,6 @@ export const AdvancedSettings: React.FC = () => {
           All sensitive keys are automatically generated using hardware/OS entropy and encrypted at rest with AES-256-GCM. No .env file or manual configuration is required.
         </p>
 
-        {/* Backend API Key Management */}
-        <div className="space-y-2 pt-1 border-t border-[rgba(255,255,255,0.06)]">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
-              Auto-Generated API Key
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleRevealKey}
-                disabled={revealing}
-                className="inline-flex items-center gap-1 text-[11px] font-mono text-[#a8a29e] hover:text-[#e5a93c] transition"
-              >
-                {revealedKey ? <EyeOff size={13} /> : <Eye size={13} />}
-                {revealedKey ? 'Hide' : 'Reveal'}
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyKey}
-                className="inline-flex items-center gap-1 text-[11px] font-mono text-[#a8a29e] hover:text-[#e5a93c] transition"
-              >
-                {copiedKey ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
-                {copiedKey ? 'Copied' : 'Copy'}
-              </button>
-              <button
-                type="button"
-                onClick={handleRegenerateKey}
-                disabled={regenerating}
-                className="inline-flex items-center gap-1 text-[11px] font-mono text-[#a8a29e] hover:text-[#f87171] transition"
-              >
-                <RotateCcw size={13} className={regenerating ? 'animate-spin' : ''} />
-                Regenerate
-              </button>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex-1 bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 font-mono text-sm text-[#f5f0ed] select-all truncate">
-              {revealedKey || masked?.api_key_masked || '••••••••'}
-            </div>
-          </div>
-        </div>
-
-        {/* Optional custom override for API key */}
-        <label className="block space-y-1 pt-1">
-          <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
-            Custom API Key Override (optional — leave empty to keep auto-generated key)
-          </span>
-          <input
-            type="password"
-            autoComplete="off"
-            placeholder="Paste custom key to replace auto-generated key"
-            value={apiKeyInput}
-            onChange={(e) => setApiKeyInput(e.target.value)}
-            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
-          />
-        </label>
-
         {/* AI Agent Provider API Key */}
         <label className="block space-y-1 pt-1">
           <div className="flex items-center justify-between">
@@ -740,6 +608,22 @@ export const AdvancedSettings: React.FC = () => {
             <option value="rocm">AMD ROCm (Radeon GPU)</option>
             <option value="sycl">Intel SYCL (Intel Arc / Iris Xe)</option>
           </select>
+        </label>
+        <label className="block space-y-1">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+            Thumbnail Storage Format <span className="normal-case">(applies immediately to new thumbnails)</span>
+          </span>
+          <select
+            value={config.thumb_format ?? 'jpeg'}
+            onChange={(e) => update({ thumb_format: e.target.value as 'jpeg' | 'webp' })}
+            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+          >
+            <option value="jpeg">JPEG (Default — fastest encoding, best local speed)</option>
+            <option value="webp">WebP (Lossy — ~25–35% smaller files, slower encoding)</option>
+          </select>
+          <p className="text-[11px] text-[#78716c]">
+            Existing cached thumbnails stay untouched until cleared in Storage Cleanup.
+          </p>
         </label>
       </section>
 

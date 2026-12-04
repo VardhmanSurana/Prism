@@ -12,6 +12,8 @@ export interface ActionsSlice {
     photo: { id: number | string; path: string; filename?: string; duration?: number; width?: number; height?: number; fps?: number }
   ) => Promise<void>;
   setClipProxyPath: (clipId: string, proxyPath: string) => void;
+  setClipKeyer: (clipId: string, keyer: import('@/types/nle').ClipKeyer | null) => void;
+  setClipKeyerEnabled: (clipId: string, enabled: boolean) => void;
   linkClips: (clipIdA: string, clipIdB: string) => void;
   unlinkClip: (clipId: string) => void;
   generateSubtitles: (trackId: string, sourcePath: string) => Promise<void>;
@@ -124,6 +126,37 @@ export const createActionsSlice: StateCreator<NLEStore, [], [], ActionsSlice> = 
         ...t,
         clips: t.clips.map((c) => (c.id === clipId ? { ...c, proxyPath } : c)),
       })),
+    }));
+  },
+
+  setClipKeyer: (clipId, keyer) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => ({
+        ...t,
+        clips: t.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          if (!keyer) {
+            const { keyer: _removed, ...rest } = c;
+            return rest;
+          }
+          return { ...c, keyer };
+        }),
+      })),
+      isDirty: true,
+    }));
+  },
+
+  setClipKeyerEnabled: (clipId, enabled) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => ({
+        ...t,
+        clips: t.clips.map((c) =>
+          c.id === clipId && c.keyer
+            ? { ...c, keyer: { ...c.keyer, enabled } }
+            : c
+        ),
+      })),
+      isDirty: true,
     }));
   },
 

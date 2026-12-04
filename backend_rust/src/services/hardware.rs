@@ -30,7 +30,12 @@ fn read_total_ram_kb() -> Option<u64> {
     let content = std::fs::read_to_string("/proc/meminfo").ok()?;
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
-            let kb: u64 = rest.trim().trim_end_matches(" kB").replace(',', "").parse().ok()?;
+            let kb: u64 = rest
+                .trim()
+                .trim_end_matches(" kB")
+                .replace(',', "")
+                .parse()
+                .ok()?;
             return Some(kb);
         }
     }
@@ -106,6 +111,78 @@ pub fn detect(gpu_mode: &str) -> HardwareProfile {
     }
 }
 
+/// Resolve the requested GPU mode against detected hardware.
+pub fn resolve_gpu_mode(requested: &str) -> String {
+    let has_cuda = detect("cuda").vram_mb > 0 && cuda_libs_available(false);
+    resolve_mode(requested, has_cuda)
+}
+
+/// "auto" (and an unset GPU_MODE) picks CUDA only when an NVIDIA GPU is
+/// present. An explicit "cuda" without one degrades to CPU instead of
+/// letting downstream consumers launch GPU-flag processes that abort.
+pub(crate) fn resolve_mode(requested: &str, has_cuda: bool) -> String {
+    let mode = requested.trim().to_lowercase();
+    match mode.as_str() {
+        "" | "auto" | "cuda" => {
+            if has_cuda {
+                "cuda".to_string()
+            } else {
+                if mode == "cuda" {
+                    tracing::warn!(
+                        "[Hardware] GPU_MODE=cuda but no usable CUDA runtime was detected; using CPU"
+                    );
+                }
+                "cpu".to_string()
+            }
+        }
+        _ => mode,
+    }
+}
+
+/// Whether the CUDA user-space libraries a consumer needs can actually be
+/// loaded. nvidia-smi only proves a driver exists: ONNX Runtime's CUDA EP
+/// additionally dlopens cuDNN/cuBLAS and fails every Conv node without them,
+/// while llama.cpp needs cuBLAS. Missing libraries must demote to CPU up
+/// front instead of failing mid-inference.
+pub fn cuda_libs_available(cudnn: bool) -> bool {
+    let mut required: Vec<&str> = vec!["libcublas.so"];
+    if cudnn {
+        required.extend(["libcublasLt.so", "libcudnn.so"]);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+
+        // ORT resolves in-process against the normal loader path. The
+        // llama-server child gets /usr/local/cuda/lib64 prepended to its
+        // LD_LIBRARY_PATH, so a direct path probe is valid for it.
+        let extra_dirs: &[&str] = if cudnn {
+            &[]
+        } else {
+            &["/usr/local/cuda/lib64", "/opt/cuda/lib64"]
+        };
+
+        required.iter().all(|name| {
+            let mut candidates = vec![(*name).to_string()];
+            candidates.extend(extra_dirs.iter().map(|d| format!("{d}/{name}")));
+            candidates.iter().any(|path| {
+                let Ok(cpath) = CString::new(path.as_str()) else {
+                    return false;
+                };
+                // Handles are intentionally leaked: the process keeps the
+                // libraries resident for the entire run anyway.
+                unsafe { !libc::dlopen(cpath.as_ptr(), libc::RTLD_LAZY).is_null() }
+            })
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = required;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +198,17 @@ mod tests {
     #[test]
     fn cpu_mode_forces_cpu_backend() {
         assert_eq!(detect("cpu").backend, "cpu");
+    }
+
+    #[test]
+    fn resolve_mode_uses_cuda_only_when_present() {
+        assert_eq!(resolve_mode("", true), "cuda");
+        assert_eq!(resolve_mode("auto", true), "cuda");
+        assert_eq!(resolve_mode("AUTO", false), "cpu");
+        assert_eq!(resolve_mode("auto", false), "cpu");
+        assert_eq!(resolve_mode("cuda", false), "cpu");
+        assert_eq!(resolve_mode("cuda", true), "cuda");
+        assert_eq!(resolve_mode("cpu", true), "cpu");
+        assert_eq!(resolve_mode("vulkan", true), "vulkan");
     }
 }

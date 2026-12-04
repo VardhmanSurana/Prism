@@ -66,7 +66,7 @@
 │   [Backend Core Engine]                                                         │
 │   Rust 2021 Edition (Axum 0.7 + Tokio 1.38 Multithreaded)                       │
 │   Global Mimalloc Heap Allocator                                                │
-│   ├── Middleware: API Key Auth, Sliding Rate Limiter, Telemetry Layer           │
+│   ├── Middleware: Auth Gate, Sliding Rate Limiter, Telemetry Layer               │
 │   ├── Storage Engine: SQLite (SQLx 0.8, WAL Mode, Foreign Keys ON)              │
 │   ├── In-Process AI Engine: ONNX Runtime (ort 2.0-rc.13 + CUDA/CPU)             │
 │   ├── Scheduler: Hardware-Aware AI Worker & Multi-Stage DAG Pipeline            │
@@ -121,13 +121,26 @@ pub struct AppState {
 9. **Axum Router Assembly & Port Binding**: Stacks middleware layers, binds `TcpListener` to `0.0.0.0:8269`, and serves requests [VERIFY: backend_rust/src/main.rs:146-150].
 
 ### Middleware Pipeline
-Every request traversing Axum passes through a hardened middleware chain [VERIFY: backend_rust/src/routes/mod.rs:589-620]:
-- **DefaultBodyLimit**: Enforces a strict 1024 MB maximum body limit to support multi-gigabyte 4K/8K video uploads [VERIFY: backend_rust/src/routes/mod.rs:613].
-- **CorsLayer**: Permits desktop origin URLs (`tauri://localhost`, `http://tauri.localhost`, `http://localhost:3005`) and configurable custom origins via `ALLOWED_ORIGINS` [VERIFY: backend_rust/src/routes/mod.rs:377-398].
-- **TraceLayer**: Tower HTTP request tracing for structured diagnostic logs [VERIFY: backend_rust/src/routes/mod.rs:615].
-- **RateLimiter**: In-memory sliding-window rate limiter restricting expensive video export and AI inpainting routes to 20 requests per minute per IP [VERIFY: backend_rust/src/routes/mod.rs:319-346].
-- **TelemetryTrackingLayer**: Intercepts requests, measures response duration in milliseconds, logs 100% of 4xx/5xx HTTP errors, and samples successful requests at a 1-in-$N$ rate [VERIFY: backend_rust/src/routes/mod.rs:129-160].
-- **ApiKeyAuthLayer**: Validates the `X-API-Key` header against dynamic database configuration (`settings.api_key_value`), bypassing health checks and Swagger UI [VERIFY: backend_rust/src/routes/mod.rs:236-288].
+Every request traversing Axum passes through a hardened middleware chain. Layers are added
+innermost-first in `create_router`, so the request order below is outermost → innermost
+[VERIFY: backend_rust/src/routes/mod.rs:1241-1263]:
+- **TelemetryTrackingLayer**: Intercepts requests, measures response duration in milliseconds, logs 100% of 4xx/5xx HTTP errors, and samples successful requests at a 1-in-$N$ rate [VERIFY: backend_rust/src/routes/mod.rs:1262].
+- **RateLimiter**: In-memory sliding-window rate limiter restricting expensive video export and AI inpainting routes to 20 requests per minute per IP [VERIFY: backend_rust/src/routes/mod.rs:1261].
+- **Extension(AppState)**: Makes shared state reachable by handlers [VERIFY: backend_rust/src/routes/mod.rs:1260].
+- **TraceLayer**: Tower HTTP request tracing, built from `uri.path()` alone — the default span
+  formats the full URI, and media credentials arrive in `?auth_token=` [VERIFY: backend_rust/src/routes/mod.rs:1251-1259].
+- **CorsLayer**: Permits desktop origin URLs (`tauri://localhost`, `http://tauri.localhost`), loopback, and private-network (LAN) origins by default, plus configurable custom origins via `ALLOWED_ORIGINS`. No `allow_credentials()` — tokens travel in headers and query parameters, never cookies [VERIFY: backend_rust/src/routes/mod.rs:958-973].
+- **AuthGateLayer**: The single credential decision point. Resolves a `RequestPrincipal`
+  (`Loopback` / `Session` / `Media` / `ApiKey`) for every request, exempts public paths, and
+  answers `401` with an `X-Prism-Auth-Reason` header for a gated prefix with no credential.
+  Applies before the body limit so a headerless `OPTIONS` preflight is answered by CORS
+  [VERIFY: backend_rust/src/routes/mod.rs:913-945].
+- **DefaultBodyLimit**: Enforces a strict 1024 MB maximum body limit to support multi-gigabyte 4K/8K video uploads [VERIFY: backend_rust/src/routes/mod.rs:1242].
+
+`X-Forwarded-For` may only *remove* loopback trust, never grant it: a request that arrives from
+the loopback interface while naming another address is judged as that address, which is what stops
+a reverse proxy from making every browser the server itself
+[VERIFY: backend_rust/src/routes/mod.rs:660-690].
 
 ---
 
@@ -147,7 +160,7 @@ PRAGMA foreign_keys = ON;
 - **Foreign Keys ON**: Guarantees cascading deletes for photo metadata, faces, and album associations.
 
 ### Database Schema Entity Overview
-The database creates 19 core tables [VERIFY: backend_rust/src/db.rs:50-295]:
+The database creates these core tables [VERIFY: backend_rust/src/db.rs:50-330]:
 1. **`photos`**: Master entity containing filesystem paths, dimensions, aspect ratio, camera EXIF, perceptual hashes (`hash`, `phash`), blur score, generated AI fields (`embedding`, `ai_summary`, `auto_tags`, `ocr_text`, `ocr_bboxes`), culling metadata (`cull_status`, `rating`, `burst_group_id`), and disk availability tracking (`missing_since`, `last_verified`).
 2. **`albums`**: Logical user-created collections and smart albums (`screenshots`, `documents`, `places`).
 3. **`photo_albums`**: Junction table establishing many-to-many relationships between photos and albums.
@@ -165,8 +178,16 @@ The database creates 19 core tables [VERIFY: backend_rust/src/db.rs:50-295]:
 15. **`sync_peers`**: Paired LAN devices authorized for peer-to-peer differential synchronization.
 16. **`shares`**: Tokenized link sharing records with expiration timestamps, download quotas, and privacy toggles.
 17. **`webhooks`**: External webhook listener endpoints with secret keys.
-18. **`users`**: Administrative authentication table using Argon2 password hashes.
-19. **`library_backups`**: Atomic SQLite backup snapshot archive tracking backup timestamps, file paths, byte sizes, and quick_check integrity statuses.
+18. **`users`**: Sign-in accounts — `uuid`, unique `username` / `email`, Argon2id `password_hash`,
+    and `role` (`admin` / `user`). Read per request, so a role change applies to the next call
+    rather than being frozen into a token.
+19. **`auth_sessions`**: One row per signed-in device. `token_hash` is `lower(hex(sha256(raw)))`
+    of an opaque 32-byte token — the token itself is never stored — with `created_at`,
+    `last_seen_at`, `expires_at` (30-day sliding) and `absolute_max` (90-day cap) as unix seconds,
+    a nullable `revoked_at`, and `label` / `client_ip` / `user_agent` for the device list.
+    `user_id` cascades on delete; a sweeper spawned from `main.rs` drops rows expired or revoked
+    more than a day ago [VERIFY: backend_rust/src/services/auth.rs:35-47].
+20. **`library_backups`**: Atomic SQLite backup snapshot archive tracking backup timestamps, file paths, byte sizes, and quick_check integrity statuses.
 
 ---
 
@@ -256,6 +277,36 @@ All API routes are mounted under the `/api/v1` namespace [VERIFY: backend_rust/s
 | `/cull/purge-rejected` | `POST` | Atomically soft-delete all photos marked `cull_status = 'rejected'` to trash (`is_trash = 1`) | [VERIFY: backend_rust/src/routes/cull.rs:247] |
 | `/cull/undo-purge` | `POST` | Restore recently purged rejected photos within undo window | [VERIFY: backend_rust/src/routes/cull.rs:288] |
 
+### 5.8 Authentication & Sessions (`/auth/...`)
+Handlers live in `backend_rust/src/routes/auth.rs`; session and token primitives in
+`backend_rust/src/services/auth.rs`. `status`, `setup`, `login`, `logout`, and `recover-admin`
+are exempted from the gate by name; everything else here requires a credential, and writes
+require one that is not a read-only media token.
+
+| Route | Method | Purpose | Gate |
+|---|---|---|---|
+| `/auth/status` | `GET` | `has_users` / `needs_setup` / `auth_required` / `is_loopback` / `trusted` / `session` — the SPA's branch point | public |
+| `/auth/setup` | `POST` | First-run claim of the administrator while `users` is empty; single-winner transaction, loser gets `409` | public, rate limited |
+| `/auth/login` | `POST` | Argon2id verify in `spawn_blocking` → session token + media token | public, rate limited |
+| `/auth/logout` | `POST` | Revoke the calling session; idempotent `204` | public (self-authorising) |
+| `/auth/recover-admin` | `POST` | Reset an administrator password and revoke its sessions | loopback only |
+| `/auth/media-token` | `POST` | Mint `?auth_token=` for `<img>` / `<video>` / `EventSource` | session or loopback |
+| `/auth/session` | `GET` | Identity behind the credential used | gated |
+| `/auth/sessions` | `GET` | Live sessions for the account; all accounts for an admin | gated |
+| `/auth/sessions/:id` | `DELETE` | Revoke one session | gated, owner or admin |
+| `/auth/sessions/revoke-all` | `POST` | Sign out everywhere, keeping the caller's session | gated |
+| `/auth/password` | `POST` | Change password; revokes every other session | gated |
+| `/auth/users` | `GET`/`POST` | List or create accounts (replaces the old open `/register`) | admin |
+| `/auth/users/:id` | `DELETE` | Delete an account; sessions cascade | admin |
+| `/auth/settings` | `GET`/`POST` | Read or flip `auth_trust_loopback` | `POST` loopback only |
+
+### 5.9 Root-Level Media Routes
+
+Outside `/api/v1` but inside `GATED_PREFIXES`, so they need the same credentials: `/local`
+(arbitrary-path file read), `/transcode`, `/hls/playlist`, and the `/thumbnails` static
+`ServeDir`. Path canonicalisation in `services/media_stream.rs` remains the second line of
+defence, not the only one.
+
 ---
 
 ## 6. In-Process ONNX AI & Multimodal Neural Engines
@@ -301,26 +352,26 @@ Before dispatching inference, the scheduler probes the OS state [VERIFY: backend
 1. **CPU Guard**: If global CPU utilization exceeds $85.0\%$, the worker logs `cpu_overloaded` and sleeps for 10 seconds [VERIFY: backend_rust/src/services/worker.rs:301-303].
 2. **Battery Guard**: If the device is running on battery (`on_battery == true`) and capacity drops below $20\%$, the worker logs `battery_critical` and sleeps for 30 seconds [VERIFY: backend_rust/src/services/worker.rs:304-306].
 
-### 7.2 Prioritized Stage DAG
-Analyzers execute in strict descending priority order [VERIFY: backend_rust/src/services/worker.rs:235-248]:
-1. **`SiglipAnalyzer` (Priority 300, `CpuHeavy`)**: Vector embedding [VERIFY: backend_rust/src/services/analyzers/siglip.rs:24-30].
-2. **`FaceAnalyzer` (Priority 200, `CpuHeavy`)**: Face bounding box and embedding extraction [VERIFY: backend_rust/src/services/analyzers/face.rs:23-29].
-3. **`VisionAnalyzer` (Priority 100, `Gpu`)**: Scene summary [VERIFY: backend_rust/src/services/analyzers/vision.rs:23-29].
-4. **`Florence2Analyzer` (Priority 90, `Gpu`)**: Object tags [VERIFY: backend_rust/src/services/analyzers/florence2_analyzer.rs:26-32].
-5. **`OcrBboxAnalyzer` (Priority 0, `CpuLight`)**: Text recognition [VERIFY: backend_rust/src/services/analyzers/ocr_bbox.rs:28-34].
+### 7.2 Two Job Types, Prioritized Stage Order
+`DEFAULT_PIPELINE` (`job_type='sequential_analysis'`) runs automatically on import and is the
+search-critical path; `CAPTION_PIPELINE` (`job_type='ai_caption'`) is opt-in from
+Utilities → AI Captions and enqueued through `POST /api/v1/utilities/ai-captions`.
+
+Analyzers within a job execute in strict descending priority order [VERIFY: backend_rust/src/services/worker.rs]:
+1. **`SiglipAnalyzer` (Priority 300, `CpuHeavy`)**: Vector embedding — default pipeline [VERIFY: backend_rust/src/services/analyzers/siglip.rs:24-30].
+2. **`FaceAnalyzer` (Priority 200, `CpuHeavy`)**: Face bounding box and embedding extraction — default pipeline [VERIFY: backend_rust/src/services/analyzers/face.rs:23-29].
+3. **`VisionAnalyzer` (Priority 100, `Gpu`)**: Scene summary — caption pipeline only [VERIFY: backend_rust/src/services/analyzers/vision.rs:23-29].
+4. **`Florence2Analyzer` (Priority 90, `Gpu`)**: Object tags — caption pipeline only [VERIFY: backend_rust/src/services/analyzers/florence2_analyzer.rs:26-32].
+5. **`OcrBboxAnalyzer` (Priority 0, `CpuLight`)**: Text recognition — default pipeline [VERIFY: backend_rust/src/services/analyzers/ocr_bbox.rs:28-34].
+
+Vision/Florence captioning was removed from the automatic pipeline: it is the most expensive
+stage, and SigLIP + FTS5 over filenames/OCR still drive search without it.
 
 ### 7.3 Stage-Aware Resume Logic
-If the process terminates mid-execution, the scheduler checks populated database columns to determine the stage watermark and skips previously finished models [VERIFY: backend_rust/src/services/worker.rs:449-460]:
-```rust
-// [VERIFY: backend_rust/src/services/worker.rs:449-460]
-fn get_resume_priority(has_embedding: bool, has_faces: bool, has_summary: bool, has_ocr: bool) -> u32 {
-    if has_ocr { return 0; }
-    if has_summary { return 100; }
-    if has_faces { return 200; }
-    if has_embedding { return 300; }
-    0
-}
-```
+If the process terminates mid-execution, the scheduler checks populated database columns to
+determine the stage watermark and skips previously finished models. Retries are parked in
+`background_jobs.next_attempt_at` (exponential backoff, `created_at` immutable), and a job
+with no outstanding work is marked `completed` inline instead of being re-fetched.
 
 ---
 
@@ -349,7 +400,7 @@ The frontend state is partitioned into specialized stores under `frontend/store/
 1. **`editStore.ts`**: Active image adjustments (exposure, contrast, saturation, curves, HSL sliders, crop bounds).
 2. **`nleStore.ts`**: Video timeline document state, multi-track collections, clip selections, playhead position, and audio mixer gains.
 3. **`uiStore.ts`**: Active view mode, modal dialog states, sidebar visibility, and toast notifications.
-4. **`settingsStore.ts`**: Server preferences cache, API key configuration, telemetry preferences, and model settings.
+4. **`settingsStore.ts`**: Server preferences cache, telemetry preferences, and model settings.
 5. **`syncStore.ts`**: LAN sync peer discovery, pairing handshake progress, and transfer statistics.
 6. **`videoPlayerStore.ts`**: Video playback engine state, volume, playback speed, and buffering indicators.
 7. **`aiLoadingStore.ts`**: Progress tracking for long-running AI operations (upscaling, inpainting, depth generation).
@@ -358,6 +409,23 @@ The frontend state is partitioned into specialized stores under `frontend/store/
 10. **`galleryLayoutStore.ts`**: Grid layout preferences (justified vs masonry, thumbnail scale, display details).
 11. **`mobileStore.ts`**: Responsive mobile drawer states, bottom navigation, and touch gesture handlers.
 12. **`cullStore.ts`**: High-speed triage state, burst sequence clusters, candidate selection, synchronized pan/zoom offsets, auto-advance, and purge undo stack.
+13. **`authStore.ts`**: Sign-in state machine — `phase` (`boot` / `checking` / `needs_setup` /
+    `login` / `ready`), the current account, `bootstrap()` against `/auth/status`, and
+    `login` / `setup` / `logout` / `changePassword` / `revokeSession` / `revokeEverywhere` /
+    `refreshMediaToken` / `handleUnauthorized`. Credentials themselves live in
+    `services/authTokens.ts`, a leaf module that never imports `constants.ts`
+    [VERIFY: frontend/store/authStore.ts].
+
+`services/apiFetch.ts` installs one `window.fetch` and `window.EventSource` wrapper at boot,
+before React mounts. It attaches `Authorization` / `X-API-Key` and appends `?auth_token=` to
+our own URLs only — third-party requests (updater manifests, OSM tiles, `blob:`, `data:`) pass
+through untouched — and reports a `401` from our API to `authStore.handleUnauthorized` without
+retrying, redirecting, or throwing. That is what lets the ~237 raw `fetch` call sites stay as
+they are [VERIFY: frontend/services/apiFetch.ts].
+
+`components/auth/AuthGate.tsx` wraps the whole app in `index.tsx`: it renders the setup or login
+screen instead of the library, re-mints the media token every ten minutes, and is bypassed on
+`/share/*` so an anonymous recipient is never asked for an account.
 
 ---
 
@@ -467,9 +535,10 @@ prism uninstall <plugin_id>
 
 1. **Zero External Network Calls**: The core backend binds strictly to `0.0.0.0` or `127.0.0.1` and performs zero background phone-home calls.
 2. **Encrypted Passwords**: All local administrative credentials and sharing link passwords use Argon2 with cryptographically secure random salt strings [VERIFY: backend_rust/src/db.rs:309-318].
-3. **Database Injection Defense**: 100% of queries use SQLx parameterized query binding (`$1, $2, ...` or `?`), eliminating SQL injection vulnerabilities.
-4. **Path Traversal Protection**: File serving endpoints resolve canonical paths and ensure access is confined within configured roots [VERIFY: backend_rust/src/routes/photos/upload.rs:56-58].
-5. **Content Security Policy (CSP)**: Tauri enforces a restrictive CSP restricting external scripts:
+3. **Credentials, not an open port**: Any client that is not the machine running the server signs in. Session tokens are opaque random values stored only as SHA-256 hashes, so they are revocable on the next request — a database dump yields nothing usable. Media tokens are HMAC-SHA256 over `{user_id}:{session_id}:{expires_at}`, accepted on `GET`/`HEAD` only, and dead within about a minute of their session. The optional `X-API-Key` is an additional credential, not a replacement [VERIFY: backend_rust/src/routes/mod.rs:913-945].
+4. **Database Injection Defense**: 100% of queries use SQLx parameterized query binding (`$1, $2, ...` or `?`), eliminating SQL injection vulnerabilities.
+5. **Path Traversal Protection**: File serving endpoints resolve canonical paths and ensure access is confined within configured roots — behind the credential gate now, still checked in handlers [VERIFY: backend_rust/src/routes/photos/upload.rs:56-58].
+6. **Content Security Policy (CSP)**: Tauri enforces a restrictive CSP restricting external scripts:
    `default-src 'self'; img-src 'self' http: https: data: blob:; media-src 'self' http: https: data: blob:; script-src 'self'` [VERIFY: frontend/src-tauri/tauri.conf.json:24-26].
 
 ---
@@ -484,8 +553,16 @@ prism uninstall <plugin_id>
 | `DATABASE_URL` | `sqlite://prism.db` | SQLite database connection string |
 | `UPLOAD_DIR` | `uploads` | Directory for stored media files |
 | `THUMBNAILS_DIR` | `thumbnails` | Directory for cached thumbnails |
-| `GPU_MODE` | `cpu` | Hardware acceleration (`cpu`, `cuda`, `metal`) |
+| `GPU_MODE` | `auto` | Hardware acceleration (`auto`, `cpu`, `cuda`, `rocm`, `sycl`, `vulkan`, `metal`) |
 | `RUST_LOG` | `info` | Tracing log level filter |
+| `API_KEY` | *(empty)* | Seeds the optional `X-API-Key` credential |
+| `PRISM_ADMIN_USERNAME` | *(empty)* | With the password below, creates the admin at boot instead of waiting for `/auth/setup` |
+| `PRISM_ADMIN_PASSWORD` | *(empty)* | Only honoured while `users` is empty; ignored with a warning once accounts exist |
+| `PRISM_RESET_ADMIN_PASSWORD` | *(empty)* | Sets the first admin's password and revokes its sessions — the unattended escape hatch |
+
+No secret has to be generated to run Prism: the vault key is created from OS entropy on first
+boot, and sessions live in the database. There is no default password and there is no
+`JWT_SECRET`.
 
 ### Standard Development Commands
 ```bash

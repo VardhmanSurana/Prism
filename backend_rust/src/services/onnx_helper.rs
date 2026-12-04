@@ -1,10 +1,23 @@
 //! Helper for constructing ONNX Runtime sessions with CUDA GPU acceleration,
 //! automatic CPU fallback, intra-op thread throttling, and GPU-load routing.
 
+use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use std::path::Path;
+use std::sync::OnceLock;
 use tracing::info;
+
+static ORT_ENV: OnceLock<Environment> = OnceLock::new();
+
+/// Return the process-wide ONNX Runtime environment, initializing it once on first use.
+pub fn ort_env() -> Result<&'static Environment, ort::Error> {
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+    let env = ort::init().with_name("prism").build()?;
+    Ok(ORT_ENV.get_or_init(|| env))
+}
 
 /// Calculate the optimal number of intra-op worker threads to prevent 100% CPU starvation.
 /// Caps at half the logical cores (between 1 and 4 threads).
@@ -18,15 +31,13 @@ pub fn build_cpu_session(path: impl AsRef<Path>, tag: &str) -> Result<Session, o
     let path_ref = path.as_ref();
     let threads = optimal_cpu_threads();
     info!("[{}] loaded on CPU with {} worker threads", tag, threads);
-    Session::builder()?
+    Session::builder(ort_env()?)?
         .with_intra_threads(threads)?
         .with_inter_threads(1)?
         .with_memory_pattern(false)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
         .commit_from_file(path_ref)
 }
-
-use std::sync::OnceLock;
 
 static CUDA_USABLE: OnceLock<bool> = OnceLock::new();
 
@@ -35,22 +46,29 @@ static CUDA_USABLE: OnceLock<bool> = OnceLock::new();
 /// CUDA provider initialization is skipped to prevent driver SIGABRT crashes.
 pub fn is_cuda_usable() -> bool {
     *CUDA_USABLE.get_or_init(|| {
-        let mode = std::env::var("GPU_MODE").unwrap_or_else(|_| "cpu".to_string());
-        if mode.eq_ignore_ascii_case("cpu") {
-            info!("[Hardware] GPU_MODE=cpu (using thread-throttled CPU Level-3 SIMD execution)");
-            return false;
+        let requested = std::env::var("GPU_MODE").unwrap_or_else(|_| "auto".to_string());
+        let profile = crate::services::hardware::detect("cuda");
+        let gpu_present = profile.vram_mb > 0;
+        let libs_ok = crate::services::hardware::cuda_libs_available(true);
+        let mode = crate::services::hardware::resolve_mode(&requested, gpu_present && libs_ok);
+
+        if mode == "cuda" {
+            info!(
+                "[Hardware] Verified CUDA GPU: {} ({} MB VRAM)",
+                profile.gpu_name, profile.vram_mb
+            );
+            return true;
+        }
+        if gpu_present && !libs_ok {
+            info!(
+                "[Hardware] CUDA GPU present but cuDNN/cuBLAS are not loadable; using CPU \
+                 (install cuDNN to enable ONNX GPU execution)"
+            );
         }
 
-        // Only attempt CUDA EP if explicitly set to "cuda" and verified on system
-        if mode.eq_ignore_ascii_case("cuda") {
-            let profile = crate::services::hardware::detect("cuda");
-            if profile.backend == "cuda" && profile.vram_mb > 0 {
-                info!("[Hardware] Verified CUDA GPU: {} ({} MB VRAM)", profile.gpu_name, profile.vram_mb);
-                return true;
-            }
-        }
-
-        info!("[Hardware] Running on CPU SIMD Level-3 optimization (Thread-capped & Memory-managed)");
+        info!(
+            "[Hardware] Running on CPU SIMD Level-3 optimization (Thread-capped & Memory-managed)"
+        );
         false
     })
 }
@@ -65,27 +83,33 @@ pub fn build_gpu_session(path: impl AsRef<Path>, tag: &str) -> Result<Session, S
             tag
         ));
     }
-    Session::builder()
+    let env = ort_env().map_err(|e| e.to_string())?;
+    Session::builder(env)
         .map_err(|e| e.to_string())?
         .with_execution_providers([ort::ep::CUDA::default().build()])
         .map_err(|e| e.to_string())?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| e.to_string())?
         .commit_from_file(path_ref)
-        .map_err(|e| format!("[{}] CUDA session load failed (no CPU fallback): {}", tag, e))
+        .map_err(|e| {
+            format!(
+                "[{}] CUDA session load failed (no CPU fallback): {}",
+                tag, e
+            )
+        })
 }
 
 /// Build an ONNX Runtime `Session` trying CUDA execution provider first,
 /// falling back to CPU Level-3 optimized inference if CUDA is unavailable.
 pub fn build_session(path: impl AsRef<Path>, tag: &str) -> Result<Session, ort::Error> {
     let path_ref = path.as_ref();
-    
+
     if !is_cuda_usable() {
         return build_cpu_session(path_ref, tag);
     }
 
     let cuda_res = (|| -> Result<Session, ort::Error> {
-        Session::builder()?
+        Session::builder(ort_env()?)?
             .with_execution_providers([ort::ep::CUDA::default().build()])?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .commit_from_file(path_ref)
@@ -93,7 +117,11 @@ pub fn build_session(path: impl AsRef<Path>, tag: &str) -> Result<Session, ort::
 
     match cuda_res {
         Ok(session) => {
-            info!("[{}] loaded with CUDA GPU acceleration from {}", tag, path_ref.display());
+            info!(
+                "[{}] loaded with CUDA GPU acceleration from {}",
+                tag,
+                path_ref.display()
+            );
             Ok(session)
         }
         Err(e) => {

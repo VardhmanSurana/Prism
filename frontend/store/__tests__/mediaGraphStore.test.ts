@@ -253,4 +253,27 @@ describe('mediaGraphStore', () => {
     useMediaGraphStore.getState().hydrateFromResult({ type: 'result', text: 'summary turn' });
     expect(useMediaGraphStore.getState().activeClusterId).toBe('c1');
   });
+
+  it('setAttributeFilter updates filter and passes it to expandCluster', async () => {
+    useMediaGraphStore.getState().hydrateFromResult(resultChunkWithClusters);
+    useMediaGraphStore.getState().setAttributeFilter({ isFavorite: true, contentTypeNot: ['screenshot'] });
+    expect(useMediaGraphStore.getState().attributeFilter).toEqual({
+      isFavorite: true,
+      contentTypeNot: ['screenshot'],
+    });
+
+    expandClusterMock.mockResolvedValue(expansionOk('c1', [1, 2]));
+    await useMediaGraphStore.getState().promote('c1');
+    expect(expandClusterMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attributeFilter: {
+          is_favorite: true,
+          content_type_not: ['screenshot'],
+        },
+      })
+    );
+
+    useMediaGraphStore.getState().clearAttributeFilter();
+    expect(useMediaGraphStore.getState().attributeFilter).toEqual({});
+  });
 });

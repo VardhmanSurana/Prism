@@ -1,16 +1,12 @@
 use axum::extract::State;
-use std::sync::Arc;
 /// Video export and subtitle endpoints.
 ///
 /// TODO: Implement real video export via FFmpeg and subtitle generation via Whisper.
 /// Currently all endpoints return stubs.
-use axum::{
-    extract::Path,
-    http::StatusCode,
-    response::Json,
-};
+use axum::{extract::Path, http::StatusCode, response::Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -55,13 +51,19 @@ pub struct ExportRequest {
 
 #[allow(dead_code)]
 /// default_resolution - Performs default resolution.
-fn default_resolution() -> (i32, i32) { (1920, 1080) }
+fn default_resolution() -> (i32, i32) {
+    (1920, 1080)
+}
 #[allow(dead_code)]
 /// default_fps - Performs default fps.
-fn default_fps() -> i32 { 30 }
+fn default_fps() -> i32 {
+    30
+}
 #[allow(dead_code)]
 /// default_format - Performs default format.
-fn default_format() -> String { "mp4".to_string() }
+fn default_format() -> String {
+    "mp4".to_string()
+}
 
 /// POST /api/v1/video/export — Start FFmpeg video export job.
 pub async fn start_export(
@@ -76,9 +78,7 @@ pub async fn start_export(
 }
 
 /// GET /api/v1/video/export/:job_id — Check export progress.
-pub async fn get_export_status(
-    Path(job_id): Path<String>,
-) -> Json<Value> {
+pub async fn get_export_status(Path(job_id): Path<String>) -> Json<Value> {
     // TODO: Implement real export status tracking
     Json(json!({
         "job_id": job_id,
@@ -92,7 +92,13 @@ pub async fn download_export(
     Path(job_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     // TODO: Implement real export download
-    Err((StatusCode::NOT_IMPLEMENTED, format!("Video export not yet implemented in Rust backend (job_id: {})", job_id)))
+    Err((
+        StatusCode::NOT_IMPLEMENTED,
+        format!(
+            "Video export not yet implemented in Rust backend (job_id: {})",
+            job_id
+        ),
+    ))
 }
 
 #[derive(Deserialize)]

@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -7,6 +6,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::sync::Arc;
 use tracing::{error, info};
 
 use crate::services::plugins::{InstallPluginRequest, InstalledPlugin, PluginCatalogItem};
@@ -50,11 +50,13 @@ pub struct UpdatePluginConfigRequest {
 
 /// GET /api/v1/plugins
 /// Lists all installed plugins discovered from the `plugins/` directory.
-pub async fn list_plugins(
-    State(state): State<Arc<AppState>>,
-) -> Json<PluginListResponse> {
+pub async fn list_plugins(State(state): State<Arc<AppState>>) -> Json<PluginListResponse> {
     let installed = state.plugin_manager.scan_installed();
-    let dir = state.plugin_manager.plugins_dir().to_string_lossy().to_string();
+    let dir = state
+        .plugin_manager
+        .plugins_dir()
+        .to_string_lossy()
+        .to_string();
     let total = installed.len();
     Json(PluginListResponse {
         plugins: installed,
@@ -65,15 +67,10 @@ pub async fn list_plugins(
 
 /// GET /api/v1/plugins/catalog
 /// Returns the browsable plugin catalog with real-time installed/active status.
-pub async fn get_catalog(
-    State(state): State<Arc<AppState>>,
-) -> Json<PluginCatalogResponse> {
+pub async fn get_catalog(State(state): State<Arc<AppState>>) -> Json<PluginCatalogResponse> {
     let catalog = state.plugin_manager.get_catalog();
     let total = catalog.len();
-    Json(PluginCatalogResponse {
-        catalog,
-        total,
-    })
+    Json(PluginCatalogResponse { catalog, total })
 }
 
 /// POST /api/v1/plugins/install
@@ -82,7 +79,10 @@ pub async fn install_plugin_generic(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<InstallPluginRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    info!("Request to install plugin from source: '{}'", payload.source);
+    info!(
+        "Request to install plugin from source: '{}'",
+        payload.source
+    );
     match state.plugin_manager.install_from_source(payload).await {
         Ok(installed) => {
             if installed.id == "background-removal" {
@@ -145,7 +145,10 @@ pub async fn uninstall_plugin(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    info!("Request to uninstall plugin '{}' from plugins/ directory", id);
+    info!(
+        "Request to uninstall plugin '{}' from plugins/ directory",
+        id
+    );
     match state.plugin_manager.uninstall_plugin(&id) {
         Ok(()) => {
             if id == "background-removal" {
@@ -233,8 +236,15 @@ pub async fn get_plugin_entrypoint(
         )
     })?;
 
-    let entry_file = plugin.manifest.entrypoint.unwrap_or_else(|| "index.js".to_string());
-    let entry_path = state.plugin_manager.plugins_dir().join(&id).join(&entry_file);
+    let entry_file = plugin
+        .manifest
+        .entrypoint
+        .unwrap_or_else(|| "index.js".to_string());
+    let entry_path = state
+        .plugin_manager
+        .plugins_dir()
+        .join(&id)
+        .join(&entry_file);
 
     if !entry_path.is_file() {
         return Err((
@@ -246,7 +256,10 @@ pub async fn get_plugin_entrypoint(
     match std::fs::read_to_string(&entry_path) {
         Ok(code) => Ok((
             [
-                (axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "application/javascript; charset=utf-8",
+                ),
                 (axum::http::header::CACHE_CONTROL, "no-cache"),
             ],
             code,
@@ -267,7 +280,12 @@ pub async fn get_plugin_asset(
     if path.contains("..") || path.starts_with('/') {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let asset_path = state.plugin_manager.plugins_dir().join(&id).join("assets").join(&path);
+    let asset_path = state
+        .plugin_manager
+        .plugins_dir()
+        .join(&id)
+        .join("assets")
+        .join(&path);
     if !asset_path.is_file() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -276,11 +294,13 @@ pub async fn get_plugin_asset(
         Ok(bytes) => Ok((
             [
                 (axum::http::header::CONTENT_TYPE, mime.to_string()),
-                (axum::http::header::CACHE_CONTROL, "public, max-age=86400".to_string()),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=86400".to_string(),
+                ),
             ],
             bytes,
         )),
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
-

@@ -27,7 +27,10 @@ pub async fn explore_photos(
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
     let limit = params.limit.unwrap_or(50).clamp(1, 200);
 
-    let mut sql = String::from("SELECT * FROM photos WHERE is_trash = 0 AND is_locked = 0");
+    let mut sql = format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0",
+        crate::models::PHOTO_LIST_COLUMNS
+    );
     if params.query.is_some() {
         sql.push_str(" AND (caption LIKE ? OR location LIKE ? OR auto_tags LIKE ?)");
     }
@@ -46,7 +49,10 @@ pub async fn explore_photos(
     let mut query = sqlx::query_as::<_, Photo>(&sql);
     if let Some(ref q) = params.query {
         let pattern = format!("%{}%", q);
-        query = query.bind(pattern.clone()).bind(pattern.clone()).bind(pattern);
+        query = query
+            .bind(pattern.clone())
+            .bind(pattern.clone())
+            .bind(pattern);
     }
     if let Some(ref c) = params.city {
         query = query.bind(c);
@@ -69,7 +75,6 @@ pub async fn explore_photos(
         p.normalize_display_fields();
     }
 
-
     let duration_ms = start_time.elapsed().as_secs_f64() * 1000.0;
     let meta = json!({
         "query": params.query.as_deref().unwrap_or(""),
@@ -77,18 +82,22 @@ pub async fn explore_photos(
         "city": params.city.as_deref(),
         "country": params.country.as_deref(),
         "camera_make": params.camera_make.as_deref()
-    }).to_string();
+    })
+    .to_string();
 
-    let _ = state.telemetry.log_event(
-        "backend",
-        None,
-        "search_query",
-        Some("explore"),
-        Some("search"),
-        Some(&meta),
-        Some("ok"),
-        Some(duration_ms),
-    ).await;
+    let _ = state
+        .telemetry
+        .log_event(
+            "backend",
+            None,
+            "search_query",
+            Some("explore"),
+            Some("search"),
+            Some(&meta),
+            Some("ok"),
+            Some(duration_ms),
+        )
+        .await;
 
     Ok(Json(photos))
 }
@@ -97,10 +106,13 @@ pub async fn explore_photos(
 pub async fn explore_insights(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let photos = sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE is_trash = 0 AND is_locked = 0")
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default();
+    let photos = sqlx::query_as::<_, Photo>(&format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0",
+        crate::models::PHOTO_LIST_COLUMNS
+    ))
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
 
     let mut cameras: HashMap<String, usize> = HashMap::new();
     let mut locations: HashMap<String, usize> = HashMap::new();
@@ -111,7 +123,9 @@ pub async fn explore_insights(
         if let Some(ref make) = p.exif_make {
             if !make.trim().is_empty() {
                 let model = p.exif_model.as_deref().unwrap_or("");
-                let label = if !model.is_empty() && !model.to_lowercase().starts_with(&make.to_lowercase()) {
+                let label = if !model.is_empty()
+                    && !model.to_lowercase().starts_with(&make.to_lowercase())
+                {
                     format!("{} {}", make, model)
                 } else if !model.is_empty() {
                     model.to_string()
@@ -122,7 +136,12 @@ pub async fn explore_insights(
             }
         }
 
-        let loc = p.city.as_deref().or(p.country.as_deref()).unwrap_or("").trim();
+        let loc = p
+            .city
+            .as_deref()
+            .or(p.country.as_deref())
+            .unwrap_or("")
+            .trim();
         if !loc.is_empty() {
             *locations.entry(loc.to_string()).or_insert(0) += 1;
         }
@@ -185,9 +204,10 @@ pub async fn explore_insights(
 pub async fn explore_themes(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 AND auto_tags IS NOT NULL AND auto_tags != ''"
-    )
+    let photos = sqlx::query_as::<_, Photo>(&format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND auto_tags IS NOT NULL AND auto_tags != ''",
+        crate::models::PHOTO_LIST_COLUMNS
+    ))
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
@@ -244,7 +264,8 @@ pub async fn explore_on_this_day(
     .await
     .unwrap_or_default();
 
-    let mut by_year: std::collections::BTreeMap<i32, Vec<Photo>> = std::collections::BTreeMap::new();
+    let mut by_year: std::collections::BTreeMap<i32, Vec<Photo>> =
+        std::collections::BTreeMap::new();
     for p in photos {
         if let Some(dt) = p.date_taken {
             let y = dt.format("%Y").to_string().parse().unwrap_or(0);
@@ -255,11 +276,13 @@ pub async fn explore_on_this_day(
     let items: Vec<Value> = by_year
         .into_iter()
         .rev()
-        .map(|(y, photos)| json!({
-            "year": y,
-            "photo_count": photos.len(),
-            "photos": photos,
-        }))
+        .map(|(y, photos)| {
+            json!({
+                "year": y,
+                "photo_count": photos.len(),
+                "photos": photos,
+            })
+        })
         .collect();
 
     Ok(Json(json!({ "items": items })))
@@ -270,14 +293,14 @@ pub async fn explore_rediscover_prompts(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY id DESC LIMIT 4"
+        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY id DESC LIMIT 4",
     )
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
 
     let unnamed_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM people WHERE name IS NULL OR name LIKE 'Person %' OR name = ''"
+        "SELECT COUNT(*) FROM people WHERE name IS NULL OR name LIKE 'Person %' OR name = ''",
     )
     .fetch_one(&state.db)
     .await
@@ -292,15 +315,12 @@ pub async fn explore_rediscover_prompts(
     })))
 }
 
-
 // ── Explore endpoints (Python-only, TODO stubs) ────────────────────────────
 
 /// GET /api/v1/explore/timeline — Event-based timeline with cover photos.
-pub async fn explore_timeline(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn explore_timeline(State(state): State<Arc<AppState>>) -> Json<Value> {
     let events = sqlx::query_as::<_, crate::models::Event>(
-        "SELECT * FROM events ORDER BY start_date DESC NULLS LAST"
+        "SELECT * FROM events ORDER BY start_date DESC NULLS LAST",
     )
     .fetch_all(&state.db)
     .await
@@ -335,9 +355,7 @@ pub async fn explore_timeline(
 }
 
 /// GET /api/v1/explore/seasons — Seasonal photo grouping.
-pub async fn explore_seasons(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn explore_seasons(State(state): State<Arc<AppState>>) -> Json<Value> {
     let season_map = json!({
         "3": "spring", "4": "spring", "5": "spring",
         "6": "summer", "7": "summer", "8": "summer",
@@ -345,18 +363,23 @@ pub async fn explore_seasons(
         "12": "winter", "1": "winter", "2": "winter",
     });
 
-    let photos = sqlx::query_as::<_, crate::models::Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 AND date_taken IS NOT NULL ORDER BY date_taken DESC"
-    )
+    let photos = sqlx::query_as::<_, crate::models::Photo>(&format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND date_taken IS NOT NULL ORDER BY date_taken DESC",
+        crate::models::PHOTO_LIST_COLUMNS
+    ))
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
 
-    let mut buckets: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
+    let mut buckets: std::collections::HashMap<String, Vec<Value>> =
+        std::collections::HashMap::new();
     for photo in &photos {
         if let Some(ref dt) = photo.date_taken {
             let month = dt.format("%m").to_string().parse::<i32>().unwrap_or(1);
-            let season = season_map.get(&month.to_string()).and_then(|v| v.as_str()).unwrap_or("unknown");
+            let season = season_map
+                .get(&month.to_string())
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
             let year = dt.format("%Y").to_string();
             let key = format!("{}_{}", season, year);
             buckets.entry(key).or_default().push(json!({
@@ -385,11 +408,9 @@ pub async fn explore_seasons(
 }
 
 /// GET /api/v1/explore/activity — Recent activity timeline.
-pub async fn explore_activity(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn explore_activity(State(state): State<Arc<AppState>>) -> Json<Value> {
     let recent_photos = sqlx::query_as::<_, crate::models::Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY id DESC LIMIT 12"
+        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY id DESC LIMIT 12",
     )
     .fetch_all(&state.db)
     .await
@@ -398,10 +419,13 @@ pub async fn explore_activity(
     let mut activities = Vec::new();
 
     if !recent_photos.is_empty() {
-        let locations: Vec<&str> = recent_photos.iter()
+        let locations: Vec<&str> = recent_photos
+            .iter()
             .filter_map(|p| p.city.as_deref().or(p.country.as_deref()))
             .collect::<std::collections::HashSet<_>>()
-            .into_iter().take(3).collect();
+            .into_iter()
+            .take(3)
+            .collect();
 
         activities.push(json!({
             "id": "import-latest",
@@ -417,11 +441,9 @@ pub async fn explore_activity(
 }
 
 /// GET /api/v1/explore/highlights — Memory highlight reels from events.
-pub async fn explore_highlights(
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
+pub async fn explore_highlights(State(state): State<Arc<AppState>>) -> Json<Value> {
     let events = sqlx::query_as::<_, crate::models::Event>(
-        "SELECT * FROM events ORDER BY start_date DESC NULLS LAST LIMIT 6"
+        "SELECT * FROM events ORDER BY start_date DESC NULLS LAST LIMIT 6",
     )
     .fetch_all(&state.db)
     .await
@@ -482,19 +504,24 @@ pub async fn generate_highlight_project(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let event_id = payload.get("event_id").and_then(|v| v.as_i64());
 
-    let window: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = if let Some(eid) = event_id {
-        sqlx::query_as::<_, (Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>)>(
-            "SELECT start_date, end_date FROM events WHERE id = ?",
-        )
-        .bind(eid)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|(s, e)| Some((s?, e?)))
-    } else {
-        None
-    };
+    let window: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> =
+        if let Some(eid) = event_id {
+            sqlx::query_as::<
+                _,
+                (
+                    Option<chrono::DateTime<chrono::Utc>>,
+                    Option<chrono::DateTime<chrono::Utc>>,
+                ),
+            >("SELECT start_date, end_date FROM events WHERE id = ?")
+            .bind(eid)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|(s, e)| Some((s?, e?)))
+        } else {
+            None
+        };
 
     // ponytail: date-window association with recent-library fallback — event_photos table doesn't exist yet
     let recent_or_empty = sqlx::query_as::<_, Photo>(
@@ -512,14 +539,21 @@ pub async fn generate_highlight_project(
         .fetch_all(&state.db)
         .await
         .unwrap_or_default();
-        if event_photos.is_empty() { recent_or_empty } else { event_photos }
+        if event_photos.is_empty() {
+            recent_or_empty
+        } else {
+            event_photos
+        }
     } else {
         recent_or_empty
     };
 
     let project_name = if let Some(eid) = event_id {
         let title: Option<String> = sqlx::query_scalar("SELECT title FROM events WHERE id = ?")
-            .bind(eid).fetch_optional(&state.db).await.unwrap_or_default();
+            .bind(eid)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or_default();
         format!("{} Reel", title.unwrap_or_else(|| "Event".to_string()))
     } else {
         "Library Highlight Reel".to_string()

@@ -13,6 +13,7 @@ import {
   Upload
 } from 'lucide-react';
 import { getApiBase, setApiBase } from '@/constants';
+import { clearCredentials } from '@/services/authTokens';
 import { useMobileStore } from '@/store/mobileStore';
 import { openWebFileObjectsDialog } from '@/platform';
 
@@ -82,7 +83,11 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
 
   const handleApplyLocal = () => {
     const localUrl = 'http://127.0.0.1:8269';
+    const switched = localUrl !== currentUrl;
     setApiBase(localUrl);
+    // Another server signed these credentials; they are not valid there and
+    // would only make the first requests look like a stale sign-in.
+    if (switched) clearCredentials();
     useMobileStore.getState().setServerUrl(localUrl);
     useMobileStore.getState().setPaired(false);
     setStatusMessage('Switched to local device instance. Reloading...');
@@ -95,6 +100,7 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
     const clean = targetUrl.trim().replace(/\/+$/, '');
     if (!clean) return;
     setApiBase(clean);
+    if (clean !== currentUrl) clearCredentials();
     useMobileStore.getState().setServerUrl(clean);
     useMobileStore.getState().setPaired(true);
     setStatusMessage(`Connecting to ${clean}... Reloading...`);

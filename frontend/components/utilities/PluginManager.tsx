@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Switch } from '../ui';
 import { 
   Package, 
   Download, 
@@ -382,16 +383,14 @@ export const PluginManager: React.FC = () => {
                           <span className={`text-[10px] font-medium ${plugin.is_active ? 'text-emerald-400' : 'text-gray-400'}`}>
                             {plugin.is_active ? 'Active' : 'Disabled'}
                           </span>
-                          <label className="relative inline-flex items-center cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={plugin.is_active}
-                              onChange={() => handleToggle(plugin.id, plugin.is_active)}
-                              disabled={togglingId === plugin.id}
-                              className="sr-only peer"
-                            />
-                            <div className="w-8 h-4 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-emerald-500"></div>
-                          </label>
+                          <Switch
+                            label=""
+                            compact
+                            ariaLabel={`Toggle ${plugin.manifest.name}`}
+                            checked={plugin.is_active}
+                            disabled={togglingId === plugin.id}
+                            onToggle={() => handleToggle(plugin.id, plugin.is_active)}
+                          />
                         </div>
                       </div>
 
@@ -812,19 +811,13 @@ export const PluginManager: React.FC = () => {
                             </div>
 
                             {/* Toggle Switch */}
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSubFeature(feat.key)}
-                              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                                isEnabled ? 'bg-[#e5a93c]' : 'bg-white/10'
-                              }`}
-                            >
-                              <span
-                                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                                  isEnabled ? 'translate-x-5' : 'translate-x-0'
-                                }`}
-                              />
-                            </button>
+                            <Switch
+                              label=""
+                              compact
+                              ariaLabel={`Toggle ${feat.key}`}
+                              checked={isEnabled}
+                              onToggle={() => handleToggleSubFeature(feat.key)}
+                            />
                           </div>
                         );
                       })}

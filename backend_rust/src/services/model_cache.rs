@@ -11,11 +11,19 @@ pub struct ModelCache<T> {
 
 impl<T> ModelCache<T> {
     pub const fn new() -> Self {
-        Self { value: Mutex::new(None) }
+        Self {
+            value: Mutex::new(None),
+        }
     }
 
-    pub fn get_or_try_init(&self, build: impl FnOnce() -> Result<T, String>) -> Result<Arc<T>, String> {
-        let mut value = self.value.lock().map_err(|_| "model cache lock poisoned".to_string())?;
+    pub fn get_or_try_init(
+        &self,
+        build: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Arc<T>, String> {
+        let mut value = self
+            .value
+            .lock()
+            .map_err(|_| "model cache lock poisoned".to_string())?;
         if let Some(model) = value.as_ref() {
             return Ok(Arc::clone(model));
         }
@@ -35,7 +43,10 @@ impl<T> ModelCache<T> {
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.value.lock().map(|value| value.is_some()).unwrap_or(false)
+        self.value
+            .lock()
+            .map(|value| value.is_some())
+            .unwrap_or(false)
     }
 }
 

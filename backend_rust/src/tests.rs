@@ -386,6 +386,7 @@ mod server_enhancement_tests {
             db: pool,
             background_counts_cache: parking_lot::Mutex::new(None),
             vault_key: parking_lot::RwLock::new([0u8; 32]),
+            thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
 
             ml_client,
             telemetry,
@@ -1212,6 +1213,7 @@ mod server_enhancement_tests {
             db: pool,
             background_counts_cache: parking_lot::Mutex::new(None),
             vault_key: parking_lot::RwLock::new([0u8; 32]),
+            thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
 
             ml_client,
             telemetry,
@@ -7226,5 +7228,249 @@ mod server_enhancement_tests {
                 .await;
             assert_eq!(res.status(), StatusCode::NOT_FOUND);
         }
+    }
+}
+
+#[cfg(test)]
+mod face_clustering_tests {
+    use crate::db::init_db;
+    use crate::services::face_clustering::cluster_unassigned_faces;
+
+    /// A 512-d L2-normalized embedding pointing mostly along `axis` with a
+    /// `spread` component on `axis + 1`; cosine to the pure-axis vector is
+    /// `spread.cos()`.
+    fn embedding(axis: usize, spread: f32) -> String {
+        let mut v = vec![0.0f32; 512];
+        v[axis] = spread.cos();
+        v[axis + 1] = spread.sin();
+        serde_json::to_string(&v).unwrap()
+    }
+
+    async fn insert_photo(pool: &sqlx::SqlitePool, filename: &str) -> i64 {
+        sqlx::query(
+            "INSERT INTO photos (filename, path, width, height, aspect_ratio) VALUES (?, ?, 100, 100, 1.0)",
+        )
+        .bind(filename)
+        .bind(format!("/tmp/{filename}"))
+        .execute(pool)
+        .await
+        .unwrap()
+        .last_insert_rowid()
+    }
+
+    async fn insert_face(
+        pool: &sqlx::SqlitePool,
+        photo_id: i64,
+        confidence: f64,
+        embedding_json: &str,
+    ) -> i64 {
+        sqlx::query(
+            "INSERT INTO faces (photo_id, confidence, box_json, embedding_json) VALUES (?, ?, ?, ?)",
+        )
+        .bind(photo_id)
+        .bind(confidence)
+        .bind("[0,0,10,10]")
+        .bind(embedding_json)
+        .execute(pool)
+        .await
+        .unwrap()
+        .last_insert_rowid()
+    }
+
+    async fn people_count(pool: &sqlx::SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM people")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn junk_singleton_below_seed_bar_mints_nothing() {
+        // The banana incident: a fruit bunch reads as a face at ~0.8. It must
+        // stay an unassigned face row — never a People-tab entry.
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo = insert_photo(&pool, "bananas.jpg").await;
+        insert_face(&pool, photo, 0.8, &embedding(5, 0.0)).await;
+
+        let result = cluster_unassigned_faces(&pool).await.unwrap();
+
+        assert_eq!(result.people_created, 0, "0.8 junk must not seed a person");
+        assert_eq!(people_count(&pool).await, 0);
+        let unassigned: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM faces WHERE person_id IS NULL AND rejected = 0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unassigned, 1, "face stays unassigned for re-evaluation");
+    }
+
+    #[tokio::test]
+    async fn strong_singleton_still_seeds_immediately() {
+        // A confident one-off detection of a real face seeds without waiting
+        // for corroboration.
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo = insert_photo(&pool, "portrait.jpg").await;
+        insert_face(&pool, photo, 0.9, &embedding(0, 0.0)).await;
+
+        let result = cluster_unassigned_faces(&pool).await.unwrap();
+
+        assert_eq!(result.people_created, 1);
+        let assigned: Option<i64> = sqlx::query_scalar("SELECT person_id FROM faces WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(assigned.is_some(), "face linked to the new person");
+    }
+
+    #[tokio::test]
+    async fn weak_subject_corroborated_across_photos_mints_one_person() {
+        // The same mediocre-quality subject in two distinct photos is a
+        // person even though neither detection clears the singleton bar.
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_a = insert_photo(&pool, "a.jpg").await;
+        let photo_b = insert_photo(&pool, "b.jpg").await;
+        let face_a = insert_face(&pool, photo_a, 0.65, &embedding(0, 0.0)).await;
+        let face_b = insert_face(&pool, photo_b, 0.65, &embedding(0, 0.5)).await; // cos 0.878
+
+        let result = cluster_unassigned_faces(&pool).await.unwrap();
+
+        assert_eq!(result.people_created, 1);
+        let person_id: i64 = sqlx::query_scalar("SELECT id FROM people")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for face_id in [face_a, face_b] {
+            let assigned: Option<i64> =
+                sqlx::query_scalar("SELECT person_id FROM faces WHERE id = ?")
+                    .bind(face_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(assigned, Some(person_id), "face {face_id} assigned");
+        }
+        let links: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM photo_people WHERE person_id = ?")
+                .bind(person_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(links, 2, "both photos linked to the person");
+    }
+
+    #[tokio::test]
+    async fn duplicate_detections_in_one_photo_cannot_corroborate() {
+        // Two crops of the same banana bunch share a photo_id — mutual
+        // similarity must not fake cross-photo evidence.
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo = insert_photo(&pool, "bananas.jpg").await;
+        insert_face(&pool, photo, 0.65, &embedding(5, 0.0)).await;
+        insert_face(&pool, photo, 0.65, &embedding(5, 0.5)).await;
+
+        let result = cluster_unassigned_faces(&pool).await.unwrap();
+
+        assert_eq!(result.people_created, 0, "same-photo pairs don't mint");
+        assert_eq!(people_count(&pool).await, 0);
+    }
+
+    #[tokio::test]
+    async fn unrelated_weak_faces_stay_separate_and_unminted() {
+        // Two weak detections that don't match each other are two one-offs,
+        // not one corroborated person.
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_a = insert_photo(&pool, "a.jpg").await;
+        let photo_b = insert_photo(&pool, "b.jpg").await;
+        insert_face(&pool, photo_a, 0.65, &embedding(0, 0.0)).await;
+        insert_face(&pool, photo_b, 0.65, &embedding(200, 0.0)).await;
+
+        let result = cluster_unassigned_faces(&pool).await.unwrap();
+
+        assert_eq!(result.people_created, 0);
+        assert_eq!(people_count(&pool).await, 0);
+    }
+
+    #[tokio::test]
+    async fn people_config_round_trips_and_clamps() {
+        use crate::services::face_clustering::{
+            load_people_config, save_people_config, PeopleConfig,
+        };
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+
+        // Absent config resolves to the built-in default.
+        let default_config = load_people_config(&pool).await;
+        assert!((default_config.match_threshold - 0.45).abs() < 1e-6);
+
+        // A user value round-trips.
+        save_people_config(
+            &pool,
+            &PeopleConfig {
+                match_threshold: 0.62,
+            },
+        )
+        .await
+        .unwrap();
+        let loaded = load_people_config(&pool).await;
+        assert!((loaded.match_threshold - 0.62).abs() < 1e-6);
+
+        // Out-of-band values are clamped into the safe operating range.
+        save_people_config(
+            &pool,
+            &PeopleConfig {
+                match_threshold: 0.99,
+            },
+        )
+        .await
+        .unwrap();
+        assert!((load_people_config(&pool).await.match_threshold - 0.8).abs() < 1e-6);
+        save_people_config(
+            &pool,
+            &PeopleConfig {
+                match_threshold: 0.01,
+            },
+        )
+        .await
+        .unwrap();
+        assert!((load_people_config(&pool).await.match_threshold - 0.2).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn stored_match_threshold_governs_linking() {
+        use crate::services::face_clustering::{save_people_config, PeopleConfig};
+
+        // A face at cosine ~0.70 to a person's centroid: auto-linked under the
+        // default bar, triaged instead when the user raises the threshold.
+        let build = || async {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            sqlx::query("INSERT INTO people (name, face_embedding) VALUES (?, ?)")
+                .bind("Person 1")
+                .bind(embedding(5, 0.0))
+                .execute(&pool)
+                .await
+                .unwrap();
+            let photo = insert_photo(&pool, "shot.jpg").await;
+            insert_face(&pool, photo, 0.9, &embedding(5, 0.8)).await;
+            pool
+        };
+
+        // Default threshold 0.45: the face links to the existing person.
+        let pool = build().await;
+        let result = cluster_unassigned_faces(&pool).await.unwrap();
+        assert_eq!(result.faces_matched, 1, "default threshold links the face");
+
+        // Stored threshold 0.75: the same face falls below the bar and lands
+        // in the human triage queue instead of auto-linking.
+        let pool = build().await;
+        save_people_config(
+            &pool,
+            &PeopleConfig {
+                match_threshold: 0.75,
+            },
+        )
+        .await
+        .unwrap();
+        let result = cluster_unassigned_faces(&pool).await.unwrap();
+        assert_eq!(result.faces_matched, 0, "raised threshold must not link");
+        assert_eq!(result.pending_created, 1, "ambiguous face goes to triage");
     }
 }

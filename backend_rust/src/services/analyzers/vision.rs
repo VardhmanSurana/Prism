@@ -42,28 +42,49 @@ impl Analyzer for VisionAnalyzer {
             Ok(resp) if resp.status == "success" => {
                 let mut updated = false;
                 if let Some(ref summary) = resp.summary {
-                    let _ = sqlx::query("UPDATE photos SET ai_summary = ? WHERE id = ?")
+                    if let Err(e) = sqlx::query("UPDATE photos SET ai_summary = ? WHERE id = ?")
                         .bind(summary)
                         .bind(photo_id)
                         .execute(db)
-                        .await;
+                        .await
+                    {
+                        warn!(
+                            "[Scheduler] Vision DB write failed for photo_id={} (ai_summary): {}",
+                            photo_id, e
+                        );
+                        return false;
+                    }
                     updated = true;
                 }
                 if let Some(ref caption) = resp.caption {
-                    let _ = sqlx::query("UPDATE photos SET caption = ? WHERE id = ?")
+                    if let Err(e) = sqlx::query("UPDATE photos SET caption = ? WHERE id = ?")
                         .bind(caption)
                         .bind(photo_id)
                         .execute(db)
-                        .await;
+                        .await
+                    {
+                        warn!(
+                            "[Scheduler] Vision DB write failed for photo_id={} (caption): {}",
+                            photo_id, e
+                        );
+                        return false;
+                    }
                     updated = true;
                 }
                 if !resp.tags.is_empty() {
                     let tags_json = serde_json::to_string(&resp.tags).unwrap_or_default();
-                    let _ = sqlx::query("UPDATE photos SET auto_tags = ? WHERE id = ?")
+                    if let Err(e) = sqlx::query("UPDATE photos SET auto_tags = ? WHERE id = ?")
                         .bind(&tags_json)
                         .bind(photo_id)
                         .execute(db)
-                        .await;
+                        .await
+                    {
+                        warn!(
+                            "[Scheduler] Vision DB write failed for photo_id={} (auto_tags): {}",
+                            photo_id, e
+                        );
+                        return false;
+                    }
                     updated = true;
                 }
                 if updated {
@@ -80,10 +101,7 @@ impl Analyzer for VisionAnalyzer {
                 false
             }
             Err(e) => {
-                warn!(
-                    "[Scheduler] Vision failed for photo_id={}: {}",
-                    photo_id, e
-                );
+                warn!("[Scheduler] Vision failed for photo_id={}: {}", photo_id, e);
                 false
             }
         }

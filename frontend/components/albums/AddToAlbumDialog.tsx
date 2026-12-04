@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import { X, Plus, Search, ArrowUpDown, Folder } from 'lucide-react';
 import { Album } from '../../types';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { resolveUrl } from '../../constants';
 
 interface AddToAlbumDialogProps {
   isOpen: boolean;
@@ -189,7 +190,7 @@ export const AddToAlbumDialog: React.FC<AddToAlbumDialogProps> = ({
               >
                 <div className="w-12 h-12 bg-white/5 rounded-lg overflow-hidden flex items-center justify-center text-gray-400 shrink-0">
                   {album.cover_url ? (
-                    <img src={album.cover_url} alt="" className="w-full h-full object-cover" />
+                    <img src={resolveUrl(album.cover_url)} alt="" className="w-full h-full object-cover" />
                   ) : (
                     <Folder size={20} />
                   )}

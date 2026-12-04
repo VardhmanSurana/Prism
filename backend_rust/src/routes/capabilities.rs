@@ -62,7 +62,9 @@ pub async fn get_capabilities(
     let installed_models = state.model_manager.list_models().await;
 
     let is_model_downloaded = |id: &str| -> bool {
-        installed_models.iter().any(|m| m.id == id && m.is_downloaded)
+        installed_models
+            .iter()
+            .any(|m| m.id == id && m.is_downloaded)
     };
 
     // 1. Semantic Search (SigLIP2)
@@ -127,11 +129,21 @@ pub async fn get_capabilities(
     };
 
     let mut ram_resident_models = Vec::new();
-    if siglip_ram { ram_resident_models.push("siglip2"); }
-    if face_ram { ram_resident_models.push("face_id"); }
-    if inpaint_ram { ram_resident_models.push("lama"); }
-    if sam_ram { ram_resident_models.push("mobile_sam"); }
-    if ocr_ram { ram_resident_models.push("ocr_paddle"); }
+    if siglip_ram {
+        ram_resident_models.push("siglip2");
+    }
+    if face_ram {
+        ram_resident_models.push("face_id");
+    }
+    if inpaint_ram {
+        ram_resident_models.push("lama");
+    }
+    if sam_ram {
+        ram_resident_models.push("mobile_sam");
+    }
+    if ocr_ram {
+        ram_resident_models.push("ocr_paddle");
+    }
 
     let host = state.config.host.clone();
     let server_mode = if host == "127.0.0.1" || host == "localhost" || host == "0.0.0.0" {
@@ -253,7 +265,12 @@ pub async fn unload_capability(
             a || b
         }
         "ocr" | "ocr_paddle" => crate::services::ocr_engine::unload(),
-        _ => return Err((StatusCode::BAD_REQUEST, format!("Unknown capability: {}", feature))),
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Unknown capability: {}", feature),
+            ))
+        }
     };
 
     Ok(Json(json!({

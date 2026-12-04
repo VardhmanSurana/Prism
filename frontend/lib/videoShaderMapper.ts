@@ -16,6 +16,8 @@ const FRAGMENT_SHADER_SRC = `
   precision mediump float;
   varying vec2 v_texCoord;
   uniform sampler2D u_image;
+  uniform sampler2D u_matte;
+  uniform float u_hasMatte;
   uniform float u_brightness;
   uniform float u_contrast;
   uniform float u_saturation;
@@ -41,6 +43,11 @@ const FRAGMENT_SHADER_SRC = `
     vec4 texColor = texture2D(u_image, v_texCoord);
     vec3 color = texColor.rgb;
     float alpha = texColor.a;
+
+    // Neural matte (CorridorKey): multiply straight alpha by the luma matte.
+    if (u_hasMatte > 0.5) {
+      alpha *= texture2D(u_matte, v_texCoord).r;
+    }
 
     // Chroma Key (Green/Blue Screen Removal)
     if (u_chromaKeyEnabled > 0.5) {
@@ -92,6 +99,7 @@ export class WebGLVideoRenderer {
   private positionBuffer: WebGLBuffer | null = null;
   private texCoordBuffer: WebGLBuffer | null = null;
   private texture: WebGLTexture | null = null;
+  private matteTexture: WebGLTexture | null = null;
   // ponytail: cached uniform locations — avoid string-based getUniformLocation per frame
   private u: Record<string, WebGLUniformLocation | null> = {};
   // ponytail: reusable matrix scratch — avoids alloc per frame
@@ -107,7 +115,7 @@ export class WebGLVideoRenderer {
     // Cache all uniform locations once after link
     const names = ['u_brightness','u_contrast','u_saturation','u_temperature','u_highlights',
       'u_shadows','u_vignette','u_opacity','u_chromaKeyEnabled','u_chromaKeyColor',
-      'u_chromaSimilarity','u_chromaSmoothness','u_matrix'];
+      'u_chromaSimilarity','u_chromaSmoothness','u_matrix','u_image','u_matte','u_hasMatte'];
     for (const n of names) this.u[n] = gl.getUniformLocation(this.program, n);
     this.initBuffers();
     this.initTexture();
@@ -177,6 +185,15 @@ export class WebGLVideoRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    this.matteTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.matteTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // 1×1 opaque matte so the sampler stays complete before a matte video loads.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
   }
 
   private isSourceReady(source: HTMLVideoElement | VideoFrame | HTMLImageElement): boolean {
@@ -215,7 +232,8 @@ export class WebGLVideoRenderer {
     canvasWidth: number,
     canvasHeight: number,
     chromaKey?: ChromaKeySettings,
-    skipTextureUpload = false
+    skipTextureUpload = false,
+    matteSource?: HTMLVideoElement | VideoFrame | HTMLImageElement | null
   ) {
     if (!this.isSourceReady(source)) {
       return;
@@ -239,7 +257,9 @@ export class WebGLVideoRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
     gl.vertexAttribPointer(texLocation, 2, gl.FLOAT, false, 0, 0);
 
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.uniform1i(this.u['u_image'], 0);
     if (!skipTextureUpload) {
       try {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
@@ -247,6 +267,22 @@ export class WebGLVideoRenderer {
         return;
       }
     }
+
+    // Matte plane (unit 1) — luma matte multiplied into alpha in the shader.
+    let matteReady = false;
+    if (matteSource && this.isSourceReady(matteSource)) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.matteTexture);
+      try {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, matteSource);
+        matteReady = true;
+      } catch {
+        matteReady = false;
+      }
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    gl.uniform1i(this.u['u_matte'], 1);
+    gl.uniform1f(this.u['u_hasMatte'], matteReady ? 1.0 : 0.0);
 
     gl.uniform1f(this.u['u_brightness'], effects.brightness);
     gl.uniform1f(this.u['u_contrast'], effects.contrast);
@@ -304,6 +340,7 @@ export class WebGLVideoRenderer {
     if (this.positionBuffer) gl.deleteBuffer(this.positionBuffer);
     if (this.texCoordBuffer) gl.deleteBuffer(this.texCoordBuffer);
     if (this.texture) gl.deleteTexture(this.texture);
+    if (this.matteTexture) gl.deleteTexture(this.matteTexture);
     if (this.program) gl.deleteProgram(this.program);
   }
 }

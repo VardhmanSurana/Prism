@@ -114,15 +114,19 @@ pub async fn list_jobs(
             .await
         }
     }
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to query jobs: {}", e)))?;
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to query jobs: {}", e),
+        )
+    })?;
 
     // Status counts
-    let counts_rows = sqlx::query(
-        "SELECT status, COUNT(*) as cnt FROM background_jobs GROUP BY status"
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let counts_rows =
+        sqlx::query("SELECT status, COUNT(*) as cnt FROM background_jobs GROUP BY status")
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
 
     let mut counts = json!({
         "pending": 0,
@@ -141,52 +145,61 @@ pub async fn list_jobs(
         }
     }
 
-    let worker_snapshot = state.worker.status_snapshot_with_scheduler(&state.scheduler);
+    let worker_snapshot = state
+        .worker
+        .status_snapshot_with_scheduler(&state.scheduler);
 
     // Map job rows into friendly structure
-    let formatted_jobs: Vec<Value> = rows.into_iter().map(|job| {
-        let display_title = match job.title {
-            Some(ref t) if !t.is_empty() => t.clone(),
-            _ => match job.job_type.as_str() {
-                "sequential_analysis" => match job.photo_filename {
-                    Some(ref name) => format!("Analyze Photo ({})", name),
-                    None => format!("Analyze Photo #{}", job.photo_id.unwrap_or(0)),
+    let formatted_jobs: Vec<Value> = rows
+        .into_iter()
+        .map(|job| {
+            let display_title = match job.title {
+                Some(ref t) if !t.is_empty() => t.clone(),
+                _ => match job.job_type.as_str() {
+                    "sequential_analysis" => match job.photo_filename {
+                        Some(ref name) => format!("Analyze Photo ({})", name),
+                        None => format!("Analyze Photo #{}", job.photo_id.unwrap_or(0)),
+                    },
+                    "ai_caption" => match job.photo_filename {
+                        Some(ref name) => format!("AI Caption ({})", name),
+                        None => format!("AI Caption #{}", job.photo_id.unwrap_or(0)),
+                    },
+                    "model_download" => "Neural Model Download".to_string(),
+                    "thumbnail_backfill" => "Thumbnail Generation".to_string(),
+                    "video_export" => "Video Rendering".to_string(),
+                    "lan_push" => "LAN Peer Push".to_string(),
+                    other => other.replace('_', " "),
                 },
-                "model_download" => "Neural Model Download".to_string(),
-                "thumbnail_backfill" => "Thumbnail Generation".to_string(),
-                "video_export" => "Video Rendering".to_string(),
-                "lan_push" => "LAN Peer Push".to_string(),
-                other => other.replace('_', " "),
-            }
-        };
+            };
 
-        let pct = job.progress_pct.unwrap_or_else(|| {
-            match job.status.as_str() {
-                "completed" => 100.0,
-                "processing" => 50.0,
-                _ => 0.0,
-            }
-        });
+            let pct = job
+                .progress_pct
+                .unwrap_or_else(|| match job.status.as_str() {
+                    "completed" => 100.0,
+                    "processing" => 50.0,
+                    _ => 0.0,
+                });
 
-        json!({
-            "id": job.id,
-            "photo_id": job.photo_id,
-            "photo_filename": job.photo_filename,
-            "job_type": job.job_type,
-            "title": display_title,
-            "status": job.status,
-            "current_stage": job.current_stage,
-            "stage_progress": job.stage_progress,
-            "progress_pct": pct,
-            "total_items": job.total_items.unwrap_or(1),
-            "processed_items": job.processed_items.unwrap_or(0),
-            "metadata": job.metadata_json.and_then(|m| serde_json::from_str::<Value>(&m).ok()),
-            "attempt_count": job.attempt_count.unwrap_or(0),
-            "last_error": job.last_error,
-            "created_at": job.created_at,
-            "updated_at": job.updated_at
+            json!({
+                "id": job.id,
+                "photo_id": job.photo_id,
+                "photo_filename": job.photo_filename,
+                "job_type": job.job_type,
+                "title": display_title,
+                "status": job.status,
+                "current_stage": job.current_stage,
+                "stage_progress": job.stage_progress,
+                "progress_pct": pct,
+                "total_items": job.total_items.unwrap_or(1),
+                "processed_items": job.processed_items.unwrap_or(0),
+                "metadata": job.metadata_json.and_then(|m| serde_json::from_str::<Value>(&m).ok()),
+                "attempt_count": job.attempt_count.unwrap_or(0),
+                "last_error": job.last_error,
+                "created_at": job.created_at,
+                "updated_at": job.updated_at
+            })
         })
-    }).collect();
+        .collect();
 
     Ok(Json(json!({
         "jobs": formatted_jobs,
@@ -204,13 +217,12 @@ pub async fn cancel_job(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let job: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT job_type, metadata_json FROM background_jobs WHERE id = ?"
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let job: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT job_type, metadata_json FROM background_jobs WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let (job_type, metadata_json) = match job {
         Some(j) => j,
@@ -271,13 +283,17 @@ pub async fn retry_job(
 pub async fn prune_jobs(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let deleted = sqlx::query(
-        "DELETE FROM background_jobs WHERE status IN ('completed', 'cancelled')"
-    )
-    .execute(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to prune jobs: {}", e)))?
-    .rows_affected();
+    let deleted =
+        sqlx::query("DELETE FROM background_jobs WHERE status IN ('completed', 'cancelled')")
+            .execute(&state.db)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to prune jobs: {}", e),
+                )
+            })?
+            .rows_affected();
 
     Ok(Json(json!({
         "success": true,
@@ -285,12 +301,25 @@ pub async fn prune_jobs(
     })))
 }
 
+/// Shared worker pause/resume logic. Both the `/jobs` and `/utilities`
+/// endpoint surfaces delegate here so they cannot drift apart.
+pub(crate) fn pause_worker(state: &AppState) {
+    use std::sync::atomic::Ordering;
+    state.worker.paused.store(true, Ordering::Relaxed);
+}
+
+/// Shared worker resume logic; wakes the scheduler so it picks up work.
+pub(crate) fn resume_worker(state: &AppState) {
+    use std::sync::atomic::Ordering;
+    state.worker.paused.store(false, Ordering::Relaxed);
+    state.worker.notify.notify_one();
+}
+
 /// pause_jobs - Pauses worker processing.
 pub async fn pause_jobs(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    use std::sync::atomic::Ordering;
-    state.worker.paused.store(true, Ordering::Relaxed);
+    pause_worker(&state);
     Ok(Json(json!({ "success": true, "paused": true })))
 }
 
@@ -298,9 +327,7 @@ pub async fn pause_jobs(
 pub async fn resume_jobs(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    use std::sync::atomic::Ordering;
-    state.worker.paused.store(false, Ordering::Relaxed);
-    state.worker.notify.notify_one();
+    resume_worker(&state);
     Ok(Json(json!({ "success": true, "paused": false })))
 }
 

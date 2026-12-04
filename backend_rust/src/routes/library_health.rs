@@ -69,8 +69,12 @@ pub async fn get_health_status(
     let db_path_str = state.config.database_url.trim_start_matches("sqlite://");
     let db_path = Path::new(db_path_str);
     let db_size = fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
-    let wal_size = fs::metadata(format!("{}-wal", db_path_str)).map(|m| m.len()).unwrap_or(0);
-    let shm_size = fs::metadata(format!("{}-shm", db_path_str)).map(|m| m.len()).unwrap_or(0);
+    let wal_size = fs::metadata(format!("{}-wal", db_path_str))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let shm_size = fs::metadata(format!("{}-shm", db_path_str))
+        .map(|m| m.len())
+        .unwrap_or(0);
     let database_bytes = db_size + wal_size + shm_size;
 
     let thumbnails_bytes = dir_size_recursive(&state.config.thumbnails_dir);
@@ -86,12 +90,11 @@ pub async fn get_health_status(
         proxies_bytes += dir_size_recursive(&proxy_dir_2);
     }
 
-    let originals_bytes: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(file_size), 0) FROM photos WHERE is_trash = 0"
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let originals_bytes: i64 =
+        sqlx::query_scalar("SELECT COALESCE(SUM(file_size), 0) FROM photos WHERE is_trash = 0")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
 
     let total_bytes = database_bytes
         + thumbnails_bytes
@@ -109,7 +112,7 @@ pub async fn get_health_status(
     };
 
     let missing_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND missing_since IS NOT NULL"
+        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND missing_since IS NOT NULL",
     )
     .fetch_one(&state.db)
     .await
@@ -162,18 +165,20 @@ pub async fn get_health_status(
 pub async fn scan_missing(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ScanMissingResponse>, (StatusCode, String)> {
-    let rows: Vec<(i64, String, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
-        "SELECT id, path, missing_since FROM photos WHERE is_trash = 0"
-    )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rows: Vec<(i64, String, Option<chrono::DateTime<chrono::Utc>>)> =
+        sqlx::query_as("SELECT id, path, missing_since FROM photos WHERE is_trash = 0")
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let scanned_total = rows.len();
     let mut missing_count = 0;
     let mut restored_count = 0;
 
-    let mut tx = state.db.begin().await
+    let mut tx = state
+        .db
+        .begin()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     for (id, path, missing_since) in rows {
@@ -188,12 +193,11 @@ pub async fn scan_missing(
                 .execute(&mut *tx)
                 .await;
             } else {
-                let _ = sqlx::query(
-                    "UPDATE photos SET last_verified = CURRENT_TIMESTAMP WHERE id = ?"
-                )
-                .bind(id)
-                .execute(&mut *tx)
-                .await;
+                let _ =
+                    sqlx::query("UPDATE photos SET last_verified = CURRENT_TIMESTAMP WHERE id = ?")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await;
             }
         } else if missing_since.is_some() {
             restored_count += 1;
@@ -204,16 +208,15 @@ pub async fn scan_missing(
             .execute(&mut *tx)
             .await;
         } else {
-            let _ = sqlx::query(
-                "UPDATE photos SET last_verified = CURRENT_TIMESTAMP WHERE id = ?"
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await;
+            let _ = sqlx::query("UPDATE photos SET last_verified = CURRENT_TIMESTAMP WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await;
         }
     }
 
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let missing_photos = sqlx::query_as::<_, (i64, String, String, Option<chrono::DateTime<chrono::Utc>>)>(
@@ -247,23 +250,28 @@ pub async fn relink_paths(
     Json(payload): Json<RelinkRequest>,
 ) -> Result<Json<RelinkResponse>, (StatusCode, String)> {
     if payload.old_prefix.trim().is_empty() || payload.new_prefix.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "old_prefix and new_prefix cannot be empty".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "old_prefix and new_prefix cannot be empty".to_string(),
+        ));
     }
 
     let pattern = format!("{}%", payload.old_prefix);
-    let candidate_rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, path FROM photos WHERE is_trash = 0 AND path LIKE ?"
-    )
-    .bind(&pattern)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let candidate_rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, path FROM photos WHERE is_trash = 0 AND path LIKE ?")
+            .bind(&pattern)
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let matched_count = candidate_rows.len();
     let mut relinked_count = 0;
     let mut failed_count = 0;
 
-    let mut tx = state.db.begin().await
+    let mut tx = state
+        .db
+        .begin()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     for (id, path) in candidate_rows {
@@ -286,7 +294,8 @@ pub async fn relink_paths(
         }
     }
 
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(RelinkResponse {

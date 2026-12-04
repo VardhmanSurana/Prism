@@ -14,6 +14,7 @@ import { MapOverlay } from './components/MapOverlay';
 import { MapStyles } from './components/MapStyles';
 import { TravelRouteLayer } from './components/TravelRouteLayer';
 import { MapViewportManager } from './components/MapViewportManager';
+import { tileUrl } from './constants';
 import { MapToolbar } from './components/MapToolbar';
 import { DensityLayer } from './components/DensityLayer';
 import { apiClient } from '@/services/apiClient';
@@ -278,7 +279,9 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onPhotoClick, onPhotoL
    */
   const handlePlaybackProgressChange = useCallback((progress: number) => {
     setTimeLapsePlaying(false);
-    setTimeLapseProgress(Math.max(0, Math.min(1, progress)));
+    startTransition(() => {
+      setTimeLapseProgress(Math.max(0, Math.min(1, progress)));
+    });
   }, []);
   /**
    * handleTemporalStartChange - Handles temporal start change.
@@ -329,7 +332,13 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onPhotoClick, onPhotoL
 
     let frameId = 0;
     let lastTime = 0;
+    let lastCommit = 0;
+    let pendingDelta = 0;
     const durationMs = 12000;
+    // Each progress update re-filters the photo set and rebuilds the marker
+    // cluster layer, so committing at 60 Hz thrashes Leaflet. 4 Hz is smooth
+    // enough for a 12s time-lapse and cuts marker churn by ~15x.
+    const commitIntervalMs = 250;
 
     /**
      * step - Performs step.
@@ -338,17 +347,23 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onPhotoClick, onPhotoL
       if (!lastTime) {
         lastTime = time;
       }
-      const delta = time - lastTime;
+      pendingDelta += time - lastTime;
       lastTime = time;
 
-      setTimeLapseProgress((current) => {
-        const next = current + delta / durationMs;
-        if (next >= 1) {
-          setTimeLapsePlaying(false);
-          return 1;
-        }
-        return next;
-      });
+      if (time - lastCommit >= commitIntervalMs) {
+        lastCommit = time;
+        const delta = pendingDelta;
+        pendingDelta = 0;
+
+        setTimeLapseProgress((current) => {
+          const next = current + delta / durationMs;
+          if (next >= 1) {
+            setTimeLapsePlaying(false);
+            return 1;
+          }
+          return next;
+        });
+      }
 
       frameId = window.requestAnimationFrame(step);
     };
@@ -381,7 +396,7 @@ export const MapView: React.FC<MapViewProps> = ({ photos, onPhotoClick, onPhotoL
         <TileLayer
           key={selectedStyleId}
           attribution={currentStyle.attribution}
-          url={currentStyle.url}
+          url={tileUrl(currentStyle)}
           className={currentStyle.className}
         />
         {showDensity && <DensityLayer photos={timeLapsePhotos} />}

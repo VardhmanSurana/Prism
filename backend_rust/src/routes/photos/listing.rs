@@ -9,14 +9,20 @@ use std::sync::Arc;
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
-use crate::models::Photo;
-use crate::services::thumbnail::{generate_thumbnail, generate_vault_thumbnail};
-use crate::services::video_thumb::{generate_animated_preview, generate_video_thumbnail_with_duration};
-use crate::AppState;
 use super::find_photo_by_id_or_uuid;
+use crate::models::Photo;
+use crate::services::thumbnail::{
+    generate_cached_preview, generate_thumbnail, generate_vault_thumbnail,
+};
+use crate::services::video_thumb::{
+    generate_animated_preview, generate_video_thumbnail_with_duration,
+};
+use crate::AppState;
+
+/// Cached availability of the FTS5 trigram index (mirrors `utilities::fused_search`).
+static FTS_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 #[derive(Deserialize)]
-#[allow(dead_code)]
 pub struct PhotoQuery {
     pub page: Option<i64>,
     pub limit: Option<i64>,
@@ -42,13 +48,12 @@ pub async fn list_photos(
     let is_locked = query.is_locked.unwrap_or(false);
 
     if is_locked {
-        let vault_initialized: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'vault_initialized'",
-        )
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
+        let vault_initialized: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_initialized'")
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
 
         if vault_initialized.as_deref() == Some("true")
             && !crate::services::vault_crypto::get_vault().is_unlocked()
@@ -60,19 +65,79 @@ pub async fn list_photos(
         }
     }
 
-    let mut sql = String::from("SELECT * FROM photos WHERE is_trash = ? AND is_locked = ?");
-    if let Some(fav) = query.is_favorite {
-        if fav {
-            sql.push_str(" AND is_favorite = 1");
-        }
-    }
-    sql.push_str(" ORDER BY date_taken DESC, id DESC LIMIT ? OFFSET ?");
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+        "SELECT {} FROM photos WHERE is_trash = ",
+        crate::models::PHOTO_LIST_COLUMNS
+    ));
+    qb.push_bind(is_trash);
+    qb.push(" AND is_locked = ").push_bind(is_locked);
 
-    let mut photos = sqlx::query_as::<_, Photo>(&sql)
-        .bind(is_trash)
-        .bind(is_locked)
-        .bind(limit)
-        .bind(offset)
+    // `is_favorite=false` must exclude favorites too; previously it was ignored.
+    if let Some(fav) = query.is_favorite {
+        qb.push(" AND is_favorite = ").push_bind(fav);
+    }
+
+    if let Some(term) = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        if FTS_AVAILABLE.get().is_none() {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photos_fts')",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
+            let _ = FTS_AVAILABLE.set(exists == 1);
+        }
+        let use_fts = FTS_AVAILABLE.get().copied().unwrap_or(false);
+        let escaped = format!(
+            "%{}%",
+            term.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+
+        qb.push(" AND (");
+        if use_fts {
+            // Trigram FTS table: LIKE is served from the index instead of
+            // scanning every photo row (same strategy as utilities::fused_search).
+            qb.push("(id IN (SELECT rowid FROM photos_fts WHERE photos_fts.filename LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR photos_fts.caption LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR photos_fts.ai_summary LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR photos_fts.auto_tags LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR photos_fts.ocr_text LIKE ")
+                .push_bind(escaped)
+                .push(" ESCAPE '\\'))");
+        } else {
+            qb.push("(filename LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR caption LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR ai_summary LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR auto_tags LIKE ")
+                .push_bind(escaped.clone())
+                .push(" ESCAPE '\\' OR ocr_text LIKE ")
+                .push_bind(escaped)
+                .push(" ESCAPE '\\')");
+        }
+        qb.push(")");
+    }
+
+    qb.push(" ORDER BY date_taken DESC, id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+
+    let mut photos = qb
+        .build_query_as::<Photo>()
         .fetch_all(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -80,7 +145,6 @@ pub async fn list_photos(
     for p in &mut photos {
         p.normalize_display_fields();
     }
-
 
     Ok(Json(photos))
 }
@@ -92,13 +156,12 @@ pub async fn get_photo(
 ) -> Result<Json<Photo>, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
     if photo.is_locked {
-        let vault_initialized: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'vault_initialized'",
-        )
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
+        let vault_initialized: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_initialized'")
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
 
         if vault_initialized.as_deref() == Some("true")
             && !crate::services::vault_crypto::get_vault().is_unlocked()
@@ -112,12 +175,59 @@ pub async fn get_photo(
     Ok(Json(photo))
 }
 
-/// get_photo_metadata - Retrieves get photo metadata.
+/// get_photo_metadata - Retrieves photo metadata enriched with recognized people.
 pub async fn get_photo_metadata(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<Photo>, (StatusCode, String)> {
-    get_photo(State(state), Path(id)).await
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let Json(photo) = get_photo(State(state.clone()), Path(id)).await?;
+
+    #[derive(serde::Serialize, sqlx::FromRow)]
+    struct PhotoPersonRow {
+        id: i64,
+        uuid: Option<String>,
+        name: String,
+        cover_face_thumbnail: Option<String>,
+        face_box_json: Option<String>,
+    }
+
+    let people: Vec<PhotoPersonRow> = sqlx::query_as(
+        r#"
+        SELECT
+            p.id,
+            p.uuid,
+            p.name,
+            COALESCE(
+                NULLIF(p.cover_face_thumbnail, ''),
+                CASE
+                    WHEN ph.uuid IS NOT NULL AND ph.uuid <> ''
+                    THEN '/api/v1/photos/' || ph.uuid || '/thumbnail'
+                    ELSE '/api/v1/photos/' || ph.id || '/thumbnail'
+                END
+            ) AS cover_face_thumbnail,
+            pp.face_box_json
+        FROM photo_people pp
+        JOIN people p ON p.id = pp.person_id
+        JOIN photos ph ON ph.id = pp.photo_id
+        WHERE pp.photo_id = ?
+        ORDER BY pp.confidence DESC, p.name ASC
+        "#,
+    )
+    .bind(photo.id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let mut value = serde_json::to_value(&photo)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "people".to_string(),
+            serde_json::to_value(&people).unwrap_or_else(|_| serde_json::json!([])),
+        );
+    }
+
+    Ok(Json(value))
 }
 
 // ponytail: canonicalize a user-supplied path to resolve `..` / symlinks.
@@ -136,11 +246,22 @@ pub fn safe_resolve(path: &str) -> Result<PathBuf, (StatusCode, String)> {
 
 // ponytail: ensure resolved path stays under an allowed directory root.
 /// safe_resolve_under - Performs safe resolve under.
-pub fn safe_resolve_under(path: &str, root: &std::path::Path) -> Result<PathBuf, (StatusCode, String)> {
+pub fn safe_resolve_under(
+    path: &str,
+    root: &std::path::Path,
+) -> Result<PathBuf, (StatusCode, String)> {
     let resolved = safe_resolve(path)?;
-    let canonical_root = root.canonicalize().map_err(|_| (StatusCode::BAD_REQUEST, "Invalid root directory".to_string()))?;
+    let canonical_root = root.canonicalize().map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "Invalid root directory".to_string(),
+        )
+    })?;
     if !resolved.starts_with(&canonical_root) {
-        return Err((StatusCode::FORBIDDEN, "Access denied: path traversal detected".to_string()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access denied: path traversal detected".to_string(),
+        ));
     }
     Ok(resolved)
 }
@@ -190,10 +311,11 @@ pub async fn safe_resolve_library_path(
 
     // 2. Check registered external locations
     if let Ok(external_paths) = sqlx::query_scalar::<_, String>(
-        "SELECT mount_path FROM external_locations WHERE enabled = 1"
+        "SELECT mount_path FROM external_locations WHERE enabled = 1",
     )
     .fetch_all(&state.db)
-    .await {
+    .await
+    {
         for ext in external_paths {
             if let Ok(canonical_ext) = PathBuf::from(ext).canonicalize() {
                 if canonical.starts_with(&canonical_ext) {
@@ -207,7 +329,7 @@ pub async fn safe_resolve_library_path(
     let raw_str = path.to_string();
     let canonical_str = canonical.to_string_lossy().to_string();
     let exists_in_db: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM photos WHERE (path = ? OR path = ?) AND is_locked = 0)"
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE (path = ? OR path = ?) AND is_locked = 0)",
     )
     .bind(&raw_str)
     .bind(&canonical_str)
@@ -225,6 +347,86 @@ pub async fn safe_resolve_library_path(
     ))
 }
 
+fn is_previewable_media_ext(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "gif"
+            | "bmp"
+            | "tiff"
+            | "tif"
+            | "heic"
+            | "heif"
+            | "avif"
+            | "mp4"
+            | "mov"
+            | "m4v"
+            | "avi"
+            | "mkv"
+            | "webm"
+            | "3gp"
+    )
+}
+
+fn is_in_browsable_user_root(canonical: &std::path::Path) -> bool {
+    // Reject any hidden path component (e.g. .ssh, .config, .gnupg, .git)
+    let has_hidden_component = canonical.components().any(|c| {
+        if let std::path::Component::Normal(s) = c {
+            s.to_str().is_some_and(|name| name.starts_with('.'))
+        } else {
+            false
+        }
+    });
+    if has_hidden_component {
+        return false;
+    }
+
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Ok(canonical_home) = home.canonicalize() {
+            if canonical.starts_with(&canonical_home) {
+                return true;
+            }
+        }
+    }
+
+    let media_roots = ["/mnt", "/media", "/run/media", "/Volumes"];
+    for root in &media_roots {
+        if let Ok(canonical_root) = PathBuf::from(root).canonicalize() {
+            if canonical.starts_with(&canonical_root) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Resolves a local file path for `/local` previews: allows anything in
+/// `safe_resolve_library_path`, plus non-hidden image/video files under `$HOME`
+/// or removable media mounts (`/mnt`, `/media`, `/run/media`, `/Volumes`) so
+/// the upload file browser can preview files before they are imported.
+pub async fn safe_resolve_preview_media_path(
+    path: &str,
+    state: &AppState,
+) -> Result<PathBuf, (StatusCode, String)> {
+    match safe_resolve_library_path(path, state).await {
+        Ok(p) => Ok(p),
+        Err(err) => {
+            let canonical = safe_resolve(path)?;
+            if is_previewable_media_ext(&canonical) && is_in_browsable_user_root(&canonical) {
+                Ok(canonical)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
 
 /// resolve_photo_path - Performs resolve photo path.
 pub fn resolve_photo_path(raw_path: &str) -> Option<PathBuf> {
@@ -316,9 +518,10 @@ enum PhotoContent {
 }
 
 async fn resolve_photo_content(
-    photo: &Photo,
+    photo_path: &str,
+    is_locked: bool,
 ) -> Result<PhotoContent, (StatusCode, String)> {
-    let resolved = resolve_photo_content_paths(&photo.path);
+    let resolved = resolve_photo_content_paths(photo_path);
     if resolved.plaintext.is_none() && resolved.encrypted.is_none() {
         return Err((StatusCode::NOT_FOUND, "Source file missing".to_string()));
     }
@@ -326,12 +529,14 @@ async fn resolve_photo_content(
     // Vaulted photo: prefer decrypting the ciphertext so plaintext is never
     // re-materialized on disk. Legacy pre-vault locked photos (DB flag only,
     // no ciphertext) fall through to plaintext serving.
-    if photo.is_locked {
+    if is_locked {
         if let Some(enc_path) = resolved.encrypted {
-            let key = crate::services::vault_crypto::get_vault().get_key().ok_or((
-                StatusCode::LOCKED,
-                "Vault is locked. Unlock the vault to view this photo.".to_string(),
-            ))?;
+            let key = crate::services::vault_crypto::get_vault()
+                .get_key()
+                .ok_or((
+                    StatusCode::LOCKED,
+                    "Vault is locked. Unlock the vault to view this photo.".to_string(),
+                ))?;
             let base = resolved.plaintext.clone().unwrap_or_else(|| {
                 PathBuf::from(enc_path.to_string_lossy().trim_end_matches(".prism_enc"))
             });
@@ -358,38 +563,152 @@ async fn resolve_photo_content(
 }
 
 /// get_photo_file - Retrieves get photo file.
+///
+/// Plaintext originals go through the shared seekable responder so the route
+/// advertises `Accept-Ranges` and answers `Range` with 206 — without it a
+/// browser cannot seek into video and must buffer the whole file first.
+/// Vault media is decrypted in memory, so it stays a whole-body response.
 pub async fn get_photo_file(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
 
-    let (mime, body) = match resolve_photo_content(&photo).await? {
+    match resolve_photo_content(&photo.path, photo.is_locked).await? {
         PhotoContent::File(file_path) => {
-            let mime = mime_guess::from_path(&file_path)
-                .first_or_octet_stream()
-                .to_string();
-            let file = File::open(&file_path)
-                .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            let stream = ReaderStream::new(file);
-            (mime, axum::body::Body::from_stream(stream))
+            crate::services::media_stream::serve_seekable_file(&headers, file_path).await
         }
-        PhotoContent::DecryptedBytes(bytes, mime) => {
-            (mime, axum::body::Body::from(bytes))
-        }
-    };
-
-    Ok(Response::builder()
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .body(body)
-        .unwrap())
+        PhotoContent::DecryptedBytes(bytes, mime) => Ok(Response::builder()
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::CONTENT_LENGTH, bytes.len())
+            .body(axum::body::Body::from(bytes))
+            .unwrap()),
+    }
 }
 
 #[derive(Deserialize)]
 pub struct ThumbnailQuery {
     pub size: Option<u32>,
+}
+
+/// Minimal row needed to serve a cached thumbnail. Fetching the full `Photo`
+/// here would drag `ocr_bboxes`, `adjustments_json`, and the embedding payload
+/// through SQLite for every grid tile — 50 times per page load.
+#[derive(sqlx::FromRow)]
+struct ThumbnailMeta {
+    id: i64,
+    hash: Option<String>,
+    path: String,
+    is_locked: bool,
+    file_type: String,
+    mime_type: String,
+    duration: Option<f64>,
+}
+
+impl ThumbnailMeta {
+    fn is_video(&self) -> bool {
+        self.file_type == "video" || self.mime_type.starts_with("video/")
+    }
+}
+
+async fn find_thumbnail_meta(
+    db: &sqlx::SqlitePool,
+    identifier: &str,
+) -> Result<ThumbnailMeta, (StatusCode, String)> {
+    const COLUMNS: &str = "id, hash, path, is_locked, file_type, mime_type, duration";
+    let row = if let Ok(id_num) = identifier.parse::<i64>() {
+        sqlx::query_as::<_, ThumbnailMeta>(&format!(
+            "SELECT {COLUMNS} FROM photos WHERE id = ? OR uuid = ?"
+        ))
+        .bind(id_num)
+        .bind(identifier)
+        .fetch_optional(db)
+        .await
+    } else {
+        sqlx::query_as::<_, ThumbnailMeta>(&format!("SELECT {COLUMNS} FROM photos WHERE uuid = ?"))
+            .bind(identifier)
+            .fetch_optional(db)
+            .await
+    }
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    row.ok_or((StatusCode::NOT_FOUND, "Photo not found".to_string()))
+}
+
+/// Streams a cached plaintext thumbnail with ETag / 304 handling.
+async fn serve_cached_thumbnail(
+    thumb_path: &std::path::Path,
+    photo_id: i64,
+    max_dim: u32,
+    thumb_format: crate::services::thumbnail::ThumbFormat,
+    hash: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    let etag = format!(
+        "\"thumb-{}-{}-{}-{}\"",
+        photo_id,
+        max_dim,
+        thumb_format.as_str(),
+        hash.unwrap_or("0")
+    );
+    if let Some(if_none_match) = headers.get(header::IF_NONE_MATCH) {
+        if if_none_match == etag.as_str() {
+            return Ok(Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(header::ETAG, etag)
+                .header(
+                    header::CACHE_CONTROL,
+                    "private, max-age=86400, stale-while-revalidate=604800",
+                )
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(axum::body::Body::empty())
+                .unwrap());
+        }
+    }
+
+    let file = File::open(thumb_path)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, thumb_format.content_type())
+        .header(header::ETAG, etag)
+        .header(
+            header::CACHE_CONTROL,
+            "private, max-age=86400, stale-while-revalidate=604800",
+        )
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(axum::body::Body::from_stream(ReaderStream::new(file)))
+        .unwrap())
+}
+
+/// Decrypts a cached encrypted thumbnail and serves it from memory.
+async fn serve_vault_thumbnail(
+    enc_thumb_path: &std::path::Path,
+    thumb_format: crate::services::thumbnail::ThumbFormat,
+) -> Result<Response, (StatusCode, String)> {
+    let key = crate::services::vault_crypto::get_vault()
+        .get_key()
+        .ok_or((
+            StatusCode::LOCKED,
+            "Vault is locked. Unlock the vault to view this photo.".to_string(),
+        ))?;
+    let path = enc_thumb_path.to_path_buf();
+    let plain = tokio::task::spawn_blocking(move || {
+        crate::services::vault_crypto::VaultManager::decrypt_file(&path, &key)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, thumb_format.content_type())
+        .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(axum::body::Body::from(plain))
+        .unwrap())
 }
 
 /// get_photo_thumbnail - Retrieves photo thumbnail.
@@ -401,7 +720,7 @@ pub async fn get_photo_thumbnail(
     Query(query): Query<ThumbnailQuery>,
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
-    let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+    let meta = find_thumbnail_meta(&state.db, &id).await?;
 
     let default_dim = match state.config.thumb_quality.as_str() {
         "fast" => 256,
@@ -410,81 +729,80 @@ pub async fn get_photo_thumbnail(
     };
     let max_dim = query.size.unwrap_or(default_dim).clamp(64, 2048);
     let thumbnails_dir = state.config.thumbnails_dir.clone();
-    let photo_id = photo.id;
+    let photo_id = meta.id;
     let thumb_quality = state.config.thumb_quality.clone();
-    let is_video = photo.is_video();
-    let video_duration = photo.duration;
-
-    let thumb_filename = if max_dim == 400 {
-        format!("{}_thumb.jpg", photo_id)
+    let is_video = meta.is_video();
+    let video_duration = meta.duration;
+    let thumb_format = if is_video {
+        crate::services::thumbnail::ThumbFormat::Jpeg
     } else {
-        format!("{}_thumb_{}.jpg", photo_id, max_dim)
+        crate::services::thumbnail::runtime_thumb_format()
     };
+
+    let thumb_filename =
+        crate::services::thumbnail::thumb_filename(photo_id, max_dim, thumb_format);
     let thumb_path = thumbnails_dir.join(&thumb_filename);
 
     // ── Fast path: Plaintext thumbnail already exists on disk ─────────
-    if !photo.is_locked && thumb_path.exists() {
-        let etag = format!("\"thumb-{}-{}-{}\"", photo_id, max_dim, photo.hash.as_deref().unwrap_or("0"));
-        if let Some(if_none_match) = headers.get(header::IF_NONE_MATCH) {
-            if if_none_match == etag.as_str() {
-                return Ok(Response::builder()
-                    .status(StatusCode::NOT_MODIFIED)
-                    .header(header::ETAG, etag)
-                    .header(header::CACHE_CONTROL, "private, max-age=86400, stale-while-revalidate=604800")
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                    .body(axum::body::Body::empty())
-                    .unwrap());
-            }
-        }
-
-        let file = File::open(&thumb_path)
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-        return Ok(Response::builder()
-            .header(header::CONTENT_TYPE, "image/jpeg")
-            .header(header::ETAG, etag)
-            .header(header::CACHE_CONTROL, "private, max-age=86400, stale-while-revalidate=604800")
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .body(axum::body::Body::from_stream(ReaderStream::new(file)))
-            .unwrap());
+    if !meta.is_locked && thumb_path.exists() {
+        return serve_cached_thumbnail(
+            &thumb_path,
+            photo_id,
+            max_dim,
+            thumb_format,
+            meta.hash.as_deref(),
+            &headers,
+        )
+        .await;
     }
 
     // ── Vault fast path: cached encrypted thumbnail exists ─────────────
-    if photo.is_locked {
-        let enc_thumb_filename = if max_dim == 400 {
-            format!("{}_thumb.jpg.thumb_enc", photo_id)
-        } else {
-            format!("{}_thumb_{}.jpg.thumb_enc", photo_id, max_dim)
-        };
-        let enc_thumb_path = thumbnails_dir.join(&enc_thumb_filename);
-
+    let enc_thumb_path = if meta.is_locked {
+        let enc_thumb_filename =
+            crate::services::thumbnail::vault_thumb_filename(photo_id, max_dim, thumb_format);
+        Some(thumbnails_dir.join(&enc_thumb_filename))
+    } else {
+        None
+    };
+    if let Some(enc_thumb_path) = &enc_thumb_path {
         if enc_thumb_path.exists() {
-            let key = crate::services::vault_crypto::get_vault().get_key().ok_or((
-                StatusCode::LOCKED,
-                "Vault is locked. Unlock the vault to view this photo.".to_string(),
-            ))?;
-            let plain = tokio::task::spawn_blocking(move || {
-                crate::services::vault_crypto::VaultManager::decrypt_file(
-                    std::path::Path::new(&enc_thumb_path),
-                    &key,
-                )
-            })
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-            return Ok(Response::builder()
-                .header(header::CONTENT_TYPE, "image/jpeg")
-                .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(axum::body::Body::from(plain))
-                .unwrap());
+            return serve_vault_thumbnail(enc_thumb_path, thumb_format).await;
         }
     }
 
-    // ── Cache miss: Generate thumbnail on demand ───────────────────────
-    let content = resolve_photo_content(&photo).await?;
+    // ── Cache miss: coalesce concurrent generations, then generate ─────
+    // A miss costs a full read + decode of the original. The lightbox, its
+    // neighbor prefetch and the grid can all request the same (photo, size)
+    // at once, so late arrivals wait on the winner and then re-serve the
+    // freshly written cache file instead of repeating the decode.
+    let generation_lock = {
+        let mut inflight = state.thumb_inflight.lock();
+        inflight
+            .entry((photo_id, max_dim))
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _generation_guard = generation_lock.lock().await;
+
+    // Double-check: another request may have finished generation while we waited.
+    if !meta.is_locked && thumb_path.exists() {
+        return serve_cached_thumbnail(
+            &thumb_path,
+            photo_id,
+            max_dim,
+            thumb_format,
+            meta.hash.as_deref(),
+            &headers,
+        )
+        .await;
+    }
+    if let Some(enc_thumb_path) = &enc_thumb_path {
+        if enc_thumb_path.exists() {
+            return serve_vault_thumbnail(enc_thumb_path, thumb_format).await;
+        }
+    }
+
+    let content = resolve_photo_content(&meta.path, meta.is_locked).await?;
 
     let (target_path, thumb_bytes) = match content {
         PhotoContent::File(source_path) if is_video => {
@@ -506,7 +824,13 @@ pub async fn get_photo_thumbnail(
         PhotoContent::File(source_path) => {
             let source_path_clone = source_path.clone();
             let target = tokio::task::spawn_blocking(move || {
-                generate_thumbnail(&source_path_clone, &thumbnails_dir, photo_id, max_dim, Some(&thumb_quality))
+                generate_thumbnail(
+                    &source_path_clone,
+                    &thumbnails_dir,
+                    photo_id,
+                    max_dim,
+                    Some(&thumb_quality),
+                )
             })
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -514,12 +838,21 @@ pub async fn get_photo_thumbnail(
             (target, None)
         }
         PhotoContent::DecryptedBytes(bytes, _) => {
-            let key = crate::services::vault_crypto::get_vault().get_key().ok_or((
-                StatusCode::LOCKED,
-                "Vault is locked. Unlock the vault to view this photo.".to_string(),
-            ))?;
+            let key = crate::services::vault_crypto::get_vault()
+                .get_key()
+                .ok_or((
+                    StatusCode::LOCKED,
+                    "Vault is locked. Unlock the vault to view this photo.".to_string(),
+                ))?;
             let enc_thumb = tokio::task::spawn_blocking(move || {
-                generate_vault_thumbnail(&bytes, &thumbnails_dir, photo_id, max_dim, &key, Some(&thumb_quality))
+                generate_vault_thumbnail(
+                    &bytes,
+                    &thumbnails_dir,
+                    photo_id,
+                    max_dim,
+                    &key,
+                    Some(&thumb_quality),
+                )
             })
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -538,22 +871,42 @@ pub async fn get_photo_thumbnail(
         }
     };
 
+    // Drop the coalescing entry once no other request is queued on it, so the
+    // map does not grow with every generated size.
+    if Arc::strong_count(&generation_lock) == 1 {
+        state.thumb_inflight.lock().remove(&(photo_id, max_dim));
+    }
+
     if let Some(bytes) = thumb_bytes {
         Ok(Response::builder()
-            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CONTENT_TYPE, thumb_format.content_type())
             .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(axum::body::Body::from(bytes))
             .unwrap())
     } else {
-        let etag = format!("\"thumb-{}-{}-{}\"", photo_id, max_dim, photo.hash.as_deref().unwrap_or("0"));
+        let content_type = if target_path.extension().and_then(|e| e.to_str()) == Some("webp") {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        };
+        let etag = format!(
+            "\"thumb-{}-{}-{}-{}\"",
+            photo_id,
+            max_dim,
+            thumb_format.as_str(),
+            meta.hash.as_deref().unwrap_or("0")
+        );
         let file = File::open(&target_path)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         Ok(Response::builder()
-            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CONTENT_TYPE, content_type)
             .header(header::ETAG, etag)
-            .header(header::CACHE_CONTROL, "private, max-age=86400, stale-while-revalidate=604800")
+            .header(
+                header::CACHE_CONTROL,
+                "private, max-age=86400, stale-while-revalidate=604800",
+            )
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(axum::body::Body::from_stream(ReaderStream::new(file)))
             .unwrap())
@@ -574,7 +927,7 @@ pub async fn get_photo_animated(
         ));
     }
 
-    let source_path = match resolve_photo_content(&photo).await? {
+    let source_path = match resolve_photo_content(&photo.path, photo.is_locked).await? {
         PhotoContent::File(path) => path,
         // Locked media never writes plaintext derivatives to disk.
         PhotoContent::DecryptedBytes(..) => {
@@ -609,6 +962,8 @@ pub async fn get_photo_animated(
 #[derive(Deserialize)]
 pub struct ServeLocalQuery {
     pub path: String,
+    pub thumbnail: Option<bool>,
+    pub size: Option<u32>,
 }
 
 /// serve_local_file - Performs serve local file.
@@ -617,7 +972,29 @@ pub async fn serve_local_file(
     headers: axum::http::HeaderMap,
     Query(query): Query<ServeLocalQuery>,
 ) -> Result<Response, (StatusCode, String)> {
-    let file_path = safe_resolve_library_path(&query.path, &state).await?;
+    let file_path = safe_resolve_preview_media_path(&query.path, &state).await?;
+
+    if query.thumbnail.unwrap_or(false) {
+        let max_dim = query.size.unwrap_or(480).clamp(96, 768);
+        let thumb_dir = state.config.thumbnails_dir.clone();
+        let source_path = file_path.clone();
+        let preview_path = tokio::task::spawn_blocking(move || {
+            generate_cached_preview(&source_path, &thumb_dir, max_dim)
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let file = File::open(&preview_path)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "private, max-age=86400")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(axum::body::Body::from_stream(ReaderStream::new(file)))
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+    }
+
     serve_file_by_path(headers, file_path).await
 }
 
@@ -627,7 +1004,10 @@ pub async fn serve_sample_image(
     Path(filename): Path<String>,
 ) -> Result<Response, (StatusCode, String)> {
     if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
-        return Err((StatusCode::FORBIDDEN, "Access denied: invalid sample filename".to_string()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access denied: invalid sample filename".to_string(),
+        ));
     }
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -640,7 +1020,9 @@ pub async fn serve_sample_image(
 
     for sample_dir in &candidates {
         if sample_dir.exists() {
-            if let Ok(p) = safe_resolve_under(&sample_dir.join(&filename).to_string_lossy(), sample_dir) {
+            if let Ok(p) =
+                safe_resolve_under(&sample_dir.join(&filename).to_string_lossy(), sample_dir)
+            {
                 if p.exists() {
                     return serve_file_by_path(headers, p).await;
                 }
@@ -648,11 +1030,16 @@ pub async fn serve_sample_image(
         }
     }
 
-    Err((StatusCode::NOT_FOUND, format!("Sample image '{}' not found", filename)))
+    Err((
+        StatusCode::NOT_FOUND,
+        format!("Sample image '{}' not found", filename),
+    ))
 }
 
-
 /// serve_file_by_path - Performs serve file by path.
-async fn serve_file_by_path(headers: axum::http::HeaderMap, file_path: PathBuf) -> Result<Response, (StatusCode, String)> {
+async fn serve_file_by_path(
+    headers: axum::http::HeaderMap,
+    file_path: PathBuf,
+) -> Result<Response, (StatusCode, String)> {
     crate::services::media_stream::serve_seekable_file(&headers, file_path).await
 }

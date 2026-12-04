@@ -46,5 +46,12 @@ describe('resolveUrl for Image Editor loading', () => {
     expect(resolved).toContain('nocache=8225');
     expect(resolved.startsWith('http')).toBe(true);
   });
+
+  it('resolves local preview query parameters for upload previews', () => {
+    const resolved = resolveUrl('local:///home/photo.jpg?thumbnail=true&size=480');
+    expect(resolved).toContain('/local?path=');
+    expect(resolved).toContain('thumbnail=true');
+    expect(resolved).toContain('size=480');
+  });
 });
 

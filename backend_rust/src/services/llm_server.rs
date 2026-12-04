@@ -1,14 +1,12 @@
 //! llm_server.rs — spawns and lifecycle-manages the local llama-server
-//! (llama.cpp binary) in mutually-exclusive modes, replacing Python's
-//! `ai_orchestrator.py` / `agent/llm.py` (LlamaManager).
+//! (llama.cpp binary), replacing Python's `ai_orchestrator.py` /
+//! `agent/llm.py` (LlamaManager).
 //!
-//! Modes:
-//!   Agent  :9090 — Gemma 3.2 E4B (+mmproj)  — agent chat / stories
-//!   Vision :9091 — Gemma 3.2 E4B (+mmproj)  — image captions + tags
-//!   (OCR is handled in-process via PP-OCRv4 ONNX engine, avoiding llama-server mode switching)
-//!
-//! Only one mode runs at a time: starting a different mode kills the current
-//! server (same mutual-exclusion as Python's AIOrchestrator).
+//! There is a single server process on :9090. `LlmMode` is kept to describe the
+//! request's intent (agent chat vs. image captioning) in logs only: both modes
+//! load the same GGUF and mmproj, so restarting the process on a mode change
+//! would only throw away a multi-gigabyte model load for no benefit.
+//! (OCR is handled in-process via PP-OCRv4 ONNX, so it never touches this.)
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,6 +16,31 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tracing::info;
 
+const SHARED_PORT: u16 = 9090;
+const LOG_FILE: &str = "llm_server.log";
+
+/// Offload flags for llama-server. `-ngl auto` + `--fit on` lets llama.cpp
+/// place as many layers as fit in VRAM with its built-in margin, instead of
+/// pinning a fixed layer count and relying on allocation fallbacks.
+fn offload_args(gpu_mode: &str) -> &'static [&'static str] {
+    if gpu_mode == "cpu" {
+        &["-ngl", "0"]
+    } else {
+        &[
+            "-ngl",
+            "auto",
+            "--fit",
+            "on",
+            "--flash-attn",
+            "on",
+            "-ctk",
+            "q8_0",
+            "-ctv",
+            "q8_0",
+        ]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LlmMode {
     Agent,
@@ -25,12 +48,9 @@ pub enum LlmMode {
 }
 
 impl LlmMode {
-    /// port - Performs port.
+    /// All requests share one server process.
     pub fn port(self) -> u16 {
-        match self {
-            LlmMode::Agent => 9090,
-            LlmMode::Vision => 9091,
-        }
+        SHARED_PORT
     }
 
     /// model - Performs model.
@@ -51,11 +71,7 @@ impl LlmMode {
 
     /// log_file - Performs log file.
     fn log_file(self) -> String {
-        match self {
-            LlmMode::Agent => "llm_server_agent.log",
-            LlmMode::Vision => "llm_server_vision.log",
-        }
-        .to_string()
+        LOG_FILE.to_string()
     }
 }
 
@@ -83,7 +99,10 @@ impl LlmServer {
             .unwrap_or_else(|_| reqwest::Client::new());
 
         Arc::new(LlmServer {
-            inner: Arc::new(Mutex::new(Inner { mode: None, child: None })),
+            inner: Arc::new(Mutex::new(Inner {
+                mode: None,
+                child: None,
+            })),
             transition_lock: Arc::new(Mutex::new(())),
             models_dir,
             gpu_mode,
@@ -108,49 +127,48 @@ impl LlmServer {
         inner.mode = None;
     }
 
-    /// ensure_running - Performs ensure running.
+    /// ensure_running - Returns once a server is live; never restarts for a
+    /// different mode because both modes are the same weights.
     async fn ensure_running(&self, mode: LlmMode) -> Result<u16, String> {
-        // Fast path 1: Check if already running this mode with an active child
+        // Fast path 1: a live child serves every mode.
         {
             let mut inner = self.inner.lock().await;
-            if inner.mode == Some(mode) {
-                if let Some(child) = &mut inner.child {
-                    if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-                        return Ok(mode.port());
-                    }
+            if let Some(child) = &mut inner.child {
+                if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                    inner.mode = Some(mode);
+                    return Ok(SHARED_PORT);
                 }
             }
         }
 
-        // Serialize all mode transitions and process startups to prevent race conditions & duplicate binds
+        // Serialize startups to prevent duplicate binds.
         let _guard = self.transition_lock.lock().await;
 
-        // Fast path 2: Re-check after acquiring transition lock
+        // Fast path 2: re-check after acquiring the transition lock.
         {
             let mut inner = self.inner.lock().await;
-            if inner.mode == Some(mode) {
-                if let Some(child) = &mut inner.child {
-                    if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-                        return Ok(mode.port());
-                    }
+            if let Some(child) = &mut inner.child {
+                if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                    inner.mode = Some(mode);
+                    return Ok(SHARED_PORT);
                 }
             }
         }
 
-        let port = mode.port();
-        let health_url = format!("http://127.0.0.1:{port}/health");
-        let is_healthy = self.http.get(&health_url).send().await
+        let health_url = format!("http://127.0.0.1:{SHARED_PORT}/health");
+        let is_healthy = self
+            .http
+            .get(&health_url)
+            .send()
+            .await
             .map(|r| r.status().is_success())
             .unwrap_or(false);
-
-        {
-            let inner = self.inner.lock().await;
-            if inner.mode == Some(mode) && is_healthy {
-                return Ok(port);
-            }
+        if is_healthy {
+            return Ok(SHARED_PORT);
         }
 
-        // Stop any running process for a different mode (or stale process)
+        // A stale/dead child is cleaned up by stop(); a healthy external
+        // server on the port is reused above.
         self.stop().await;
         tokio::time::sleep(Duration::from_millis(150)).await;
 
@@ -168,27 +186,37 @@ impl LlmServer {
         }
 
         let port = mode.port();
-        let ngl = if self.gpu_mode == "cpu" { "0" } else { "999" };
+        let gpu = self.gpu_mode != "cpu";
 
         let mut cmd = Command::new("llama-server");
-        cmd.arg("-m").arg(&model_path)
-            .arg("--host").arg("0.0.0.0")
-            .arg("--port").arg(port.to_string())
-            .arg("-ngl").arg(ngl)
-            .arg("-c").arg("8192")
-            .arg("-np").arg("1");
+        // Loopback only: the backend is the sole client and llama-server has
+        // no authentication. Binding 0.0.0.0 would expose the generation API
+        // to the LAN.
+        cmd.arg("-m")
+            .arg(&model_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .args(offload_args(&self.gpu_mode))
+            .arg("-c")
+            .arg("8192")
+            .arg("-np")
+            .arg("1");
 
         let mmproj_path = mode.mmproj(&self.models_dir);
         if mmproj_path.exists() {
-            cmd.arg("--mmproj").arg(&mmproj_path).arg("--no-mmproj-offload");
+            cmd.arg("--mmproj")
+                .arg(&mmproj_path)
+                .arg("--no-mmproj-offload");
         }
 
-        if self.gpu_mode != "cpu" {
-            cmd.args(["--flash-attn", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-fit", "off"]);
+        if gpu {
+            cmd.args(["--flash-attn", "on", "-ctk", "q8_0", "-ctv", "q8_0"]);
         }
 
         // Python inherited LD_LIBRARY_PATH with CUDA prepended; replicate.
-        if self.gpu_mode != "cpu" {
+        if gpu {
             let cur = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
             if !cur.contains("/usr/local/cuda/lib64") {
                 cmd.env("LD_LIBRARY_PATH", format!("/usr/local/cuda/lib64:{}", cur));
@@ -217,7 +245,15 @@ impl LlmServer {
         for _ in 0..60 {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 let log_preview = std::fs::read_to_string(mode.log_file()).unwrap_or_default();
-                let last_err = log_preview.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+                let last_err = log_preview
+                    .lines()
+                    .rev()
+                    .take(5)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 return Err(format!(
                     "llama-server ({mode:?}) exited during startup with code {status}: {last_err}",
                 ));
@@ -225,7 +261,10 @@ impl LlmServer {
             match self.http.get(&health_url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     info!("[LlmServer] llama-server ({mode:?}) ready on :{port}");
-                    *self.inner.lock().await = Inner { mode: Some(mode), child: Some(child) };
+                    *self.inner.lock().await = Inner {
+                        mode: Some(mode),
+                        child: Some(child),
+                    };
                     return Ok(port);
                 }
                 _ => tokio::time::sleep(Duration::from_millis(500)).await,
@@ -237,5 +276,27 @@ impl LlmServer {
             "llama-server ({mode:?}) timed out becoming healthy on :{port}; check {}",
             mode.log_file()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_mode_lets_llama_fit_the_offload() {
+        let gpu = offload_args("cuda");
+        assert!(
+            gpu.contains(&"auto"),
+            "GPU offload must not demand an exact layer count"
+        );
+        assert!(!gpu.contains(&"999"));
+        assert!(gpu.contains(&"--fit"));
+        assert!(gpu.windows(2).any(|w| w[0] == "--fit" && w[1] == "on"));
+    }
+
+    #[test]
+    fn cpu_mode_forces_zero_gpu_layers() {
+        assert_eq!(offload_args("cpu"), &["-ngl", "0"][..]);
     }
 }

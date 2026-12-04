@@ -45,5 +45,4 @@ impl MlClient {
             tags: result.tags,
         })
     }
-
 }

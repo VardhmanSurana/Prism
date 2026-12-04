@@ -6,7 +6,14 @@ import { resolveUrl } from '@/constants';
 /**
  * Horizontal scrollable filmstrip of photo thumbnails.
  * Auto-centers the active thumbnail on selection change.
+ *
+ * Renders a window of ±80 items around the active photo (with spacer
+ * placeholders preserving scroll geometry) so a large view doesn't pay a
+ * thousands-of-nodes mount cost every time the lightbox opens.
  */
+const WINDOW_HALF = 80;
+const ITEM_STEP_PX = 54; // 48px item + 6px gap
+
 export const Filmstrip: React.FC<FilmstripProps> = ({
   photos,
   currentPhotoId,
@@ -18,13 +25,24 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
     [photos, currentPhotoId],
   );
 
+  const { start, end } = useMemo(() => {
+    if (photos.length <= WINDOW_HALF * 2 + 1) {
+      return { start: 0, end: photos.length };
+    }
+    return {
+      start: Math.max(0, currentIdx - WINDOW_HALF),
+      end: Math.min(photos.length, currentIdx + WINDOW_HALF + 1),
+    };
+  }, [photos.length, currentIdx]);
+
+  const visible = useMemo(() => photos.slice(start, end), [photos, start, end]);
+
   useEffect(() => {
     if (!containerRef.current || currentIdx < 0) return;
     const container = containerRef.current;
-    const children = container.children;
-    if (!children[currentIdx]) return;
+    const child = container.querySelector<HTMLElement>(`[data-idx="${currentIdx}"]`);
+    if (!child) return;
 
-    const child = children[currentIdx] as HTMLElement;
     const containerWidth = container.clientWidth;
     const childLeft = child.offsetLeft;
     const childWidth = child.clientWidth;
@@ -45,13 +63,19 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
         className="flex items-center gap-1.5 px-4 py-2.5 overflow-x-auto scrollbar-hide"
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
       >
-        {photos.map((photo, idx) => {
+        {start > 0 && (
+          <div aria-hidden className="shrink-0" style={{ width: start * ITEM_STEP_PX }} />
+        )}
+        {visible.map((photo, windowPos) => {
+          const idx = start + windowPos;
           const isActive = String(photo.id) === String(currentPhotoId);
-          const thumbUrl = photo.url || `local://${photo.path}`;
+          const thumbUrl = photo.url
+            || `/api/v1/photos/${photo.uuid || photo.id}/thumbnail${photo.hash ? `?h=${photo.hash}` : ''}`;
 
           return (
             <button
               key={photo.id}
+              data-idx={idx}
               onClick={() => onSelect(photo)}
               className={`relative shrink-0 rounded-lg overflow-hidden transition-all duration-150 cursor-pointer ${
                 isActive
@@ -76,6 +100,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             </button>
           );
         })}
+        {end < photos.length && (
+          <div aria-hidden className="shrink-0" style={{ width: (photos.length - end) * ITEM_STEP_PX }} />
+        )}
       </div>
     </div>
   );

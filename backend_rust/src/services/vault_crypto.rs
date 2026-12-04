@@ -1,5 +1,5 @@
 use aes_gcm::{
-    aead::{Aead, KeyInit, OsRng, rand_core::RngCore},
+    aead::{rand_core::RngCore, Aead, KeyInit, OsRng},
     Aes256Gcm, Nonce,
 };
 use argon2::Argon2;
@@ -13,7 +13,10 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn from_hex(hex_str: &str) -> Result<Vec<u8>, String> {
-    let clean: String = hex_str.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    let clean: String = hex_str
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
     if clean.len() % 2 != 0 {
         return Err("Invalid hex length".into());
     }
@@ -62,8 +65,8 @@ impl VaultManager {
 
     /// Encrypts bytes using AES-256-GCM with a random 96-bit nonce
     pub fn encrypt_bytes(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
-        let cipher = Aes256Gcm::new_from_slice(key)
-            .map_err(|e| format!("Invalid AES key length: {}", e))?;
+        let cipher =
+            Aes256Gcm::new_from_slice(key).map_err(|e| format!("Invalid AES key length: {}", e))?;
 
         let mut nonce_bytes = [0u8; 12];
         OsRng.fill_bytes(&mut nonce_bytes);
@@ -87,8 +90,8 @@ impl VaultManager {
         }
 
         let (nonce_bytes, ciphertext) = encrypted.split_at(12);
-        let cipher = Aes256Gcm::new_from_slice(key)
-            .map_err(|e| format!("Invalid AES key length: {}", e))?;
+        let cipher =
+            Aes256Gcm::new_from_slice(key).map_err(|e| format!("Invalid AES key length: {}", e))?;
         let nonce = Nonce::from_slice(nonce_bytes);
 
         cipher
@@ -102,16 +105,19 @@ impl VaultManager {
         let encrypted = Self::encrypt_bytes(&data, key)?;
 
         if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent dir: {}", e))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent dir: {}", e))?;
         }
 
-        std::fs::write(dst, encrypted).map_err(|e| format!("Failed to write encrypted file: {}", e))?;
+        std::fs::write(dst, encrypted)
+            .map_err(|e| format!("Failed to write encrypted file: {}", e))?;
         Ok(())
     }
 
     /// Decrypts a .prism_enc file on disk and returns the plaintext bytes in memory
     pub fn decrypt_file(src: &Path, key: &[u8; 32]) -> Result<Vec<u8>, String> {
-        let encrypted = std::fs::read(src).map_err(|e| format!("Failed to read encrypted file: {}", e))?;
+        let encrypted =
+            std::fs::read(src).map_err(|e| format!("Failed to read encrypted file: {}", e))?;
         Self::decrypt_bytes(&encrypted, key)
     }
 
@@ -138,9 +144,11 @@ impl VaultManager {
             .map(|b| BASE64.encode(b))
             .unwrap_or_default();
 
-        let date_str = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        let date_str = chrono::Utc::now()
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string();
         let document = format!(
-r#"================================================================================
+            r#"================================================================================
                     PRISM SECURE VAULT - EMERGENCY RECOVERY KIT
 ================================================================================
 Issued: {}
@@ -186,5 +194,7 @@ HOW TO RESTORE:
 static VAULT_MANAGER: OnceLock<Arc<VaultManager>> = OnceLock::new();
 
 pub fn get_vault() -> Arc<VaultManager> {
-    VAULT_MANAGER.get_or_init(|| Arc::new(VaultManager::new())).clone()
+    VAULT_MANAGER
+        .get_or_init(|| Arc::new(VaultManager::new()))
+        .clone()
 }

@@ -45,16 +45,25 @@ impl Analyzer for Florence2Analyzer {
     ) -> bool {
         let t0 = std::time::Instant::now();
 
-        // Step 1: Generate caption
-        let caption = match Florence2Engine::get().caption(photo_path, "<CAPTION>") {
-            Ok(val) => {
-                val.get("caption")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("")
-                    .to_string()
-            }
+        // Step 1: Generate caption (async entry point acquires the inference
+        // slot and keeps the blocking ONNX decode off the async runtime).
+        let caption = match Florence2Engine::get()
+            .caption_async(
+                photo_path,
+                crate::services::florence2::Florence2Task::Caption,
+            )
+            .await
+        {
+            Ok(val) => val
+                .get("caption")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_string(),
             Err(e) => {
-                warn!("[Scheduler] Florence-2 caption failed for photo_id={}: {}", photo_id, e);
+                warn!(
+                    "[Scheduler] Florence-2 caption failed for photo_id={}: {}",
+                    photo_id, e
+                );
                 return false;
             }
         };
@@ -65,11 +74,14 @@ impl Analyzer for Florence2Analyzer {
 
         // Step 2: Run object detection for additional tags
         let mut all_tags: Vec<String> = Vec::new();
-        if let Ok(od_result) = Florence2Engine::get().detect(
-            photo_path,
-            &crate::services::florence2::Florence2Task::ObjectDetection,
-            None,
-        ) {
+        if let Ok(od_result) = Florence2Engine::get()
+            .detect_async(
+                photo_path,
+                crate::services::florence2::Florence2Task::ObjectDetection,
+                None,
+            )
+            .await
+        {
             if let Some(instances) = od_result.get("instances").and_then(|i| i.as_array()) {
                 for inst in instances {
                     if let Some(label) = inst.get("label").and_then(|l| l.as_str()) {
@@ -91,31 +103,48 @@ impl Analyzer for Florence2Analyzer {
 
         // Step 3: Store results in DB
         // Store caption in ai_summary (don't overwrite if already has content)
-        let _ = sqlx::query(
-            "UPDATE photos SET ai_summary = COALESCE(NULLIF(ai_summary, ''), ?) WHERE id = ?"
+        if let Err(e) = sqlx::query(
+            "UPDATE photos SET ai_summary = COALESCE(NULLIF(ai_summary, ''), ?) WHERE id = ?",
         )
         .bind(&caption)
         .bind(photo_id)
         .execute(db)
-        .await;
+        .await
+        {
+            warn!(
+                "[Scheduler] Florence-2 DB write failed for photo_id={} (ai_summary): {}",
+                photo_id, e
+            );
+            return false;
+        }
 
         // Store tags in auto_tags (don't overwrite if already has content)
         if !all_tags.is_empty() {
             let tags_json = serde_json::to_string(&all_tags).unwrap_or_default();
-            let _ = sqlx::query(
-                "UPDATE photos SET auto_tags = COALESCE(NULLIF(auto_tags, '[]'), ?) WHERE id = ?"
+            if let Err(e) = sqlx::query(
+                "UPDATE photos SET auto_tags = COALESCE(NULLIF(auto_tags, '[]'), ?) WHERE id = ?",
             )
             .bind(&tags_json)
             .bind(photo_id)
             .execute(db)
-            .await;
+            .await
+            {
+                warn!(
+                    "[Scheduler] Florence-2 DB write failed for photo_id={} (auto_tags): {}",
+                    photo_id, e
+                );
+                return false;
+            }
         }
 
         worker.increment_counter("florence2");
         let elapsed = t0.elapsed().as_secs_f32();
         info!(
             "[Scheduler] Florence-2 done for photo_id={} ({:.1}s, {} chars, {} tags)",
-            photo_id, elapsed, caption.len(), all_tags.len()
+            photo_id,
+            elapsed,
+            caption.len(),
+            all_tags.len()
         );
         true
     }
@@ -128,21 +157,130 @@ fn extract_tags_from_caption(caption: &str) -> Vec<String> {
     }
 
     let stop_words: std::collections::HashSet<&str> = [
-        "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
-        "have", "has", "had", "do", "does", "did", "will", "would", "could",
-        "should", "may", "might", "shall", "can", "to", "of", "in", "for",
-        "on", "with", "at", "by", "from", "as", "into", "through", "during",
-        "before", "after", "above", "below", "between", "out", "off", "over",
-        "under", "again", "further", "then", "once", "here", "there", "when",
-        "where", "why", "how", "all", "both", "each", "few", "more", "most",
-        "other", "some", "such", "no", "nor", "not", "only", "own", "same",
-        "so", "than", "too", "very", "just", "don", "now", "and",
-        "but", "or", "if", "it", "its", "this", "that", "these", "those",
-        "i", "me", "my", "we", "our", "you", "your", "he", "him", "his",
-        "she", "her", "they", "them", "their", "what", "which", "who", "whom",
-        "up", "about", "one", "two", "three", "also",
-        "appears", "appearing", "set", "sitting", "standing", "lying", "looking",
-    ].iter().cloned().collect();
+        "a",
+        "an",
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "will",
+        "would",
+        "could",
+        "should",
+        "may",
+        "might",
+        "shall",
+        "can",
+        "to",
+        "of",
+        "in",
+        "for",
+        "on",
+        "with",
+        "at",
+        "by",
+        "from",
+        "as",
+        "into",
+        "through",
+        "during",
+        "before",
+        "after",
+        "above",
+        "below",
+        "between",
+        "out",
+        "off",
+        "over",
+        "under",
+        "again",
+        "further",
+        "then",
+        "once",
+        "here",
+        "there",
+        "when",
+        "where",
+        "why",
+        "how",
+        "all",
+        "both",
+        "each",
+        "few",
+        "more",
+        "most",
+        "other",
+        "some",
+        "such",
+        "no",
+        "nor",
+        "not",
+        "only",
+        "own",
+        "same",
+        "so",
+        "than",
+        "too",
+        "very",
+        "just",
+        "don",
+        "now",
+        "and",
+        "but",
+        "or",
+        "if",
+        "it",
+        "its",
+        "this",
+        "that",
+        "these",
+        "those",
+        "i",
+        "me",
+        "my",
+        "we",
+        "our",
+        "you",
+        "your",
+        "he",
+        "him",
+        "his",
+        "she",
+        "her",
+        "they",
+        "them",
+        "their",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "up",
+        "about",
+        "one",
+        "two",
+        "three",
+        "also",
+        "appears",
+        "appearing",
+        "set",
+        "sitting",
+        "standing",
+        "lying",
+        "looking",
+    ]
+    .iter()
+    .cloned()
+    .collect();
 
     let words: Vec<String> = caption
         .to_lowercase()

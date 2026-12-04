@@ -5,8 +5,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-#[derive(Debug, Default, Clone)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExifMetadata {
     pub make: Option<String>,
     pub model: Option<String>,
@@ -34,11 +33,23 @@ pub fn extract_exif(path: &Path) -> ExifMetadata {
     let mut metadata = ExifMetadata::default();
 
     if let Some(field) = exif.get_field(Tag::Make, In::PRIMARY) {
-        metadata.make = Some(field.display_value().to_string().trim_matches('"').to_string());
+        metadata.make = Some(
+            field
+                .display_value()
+                .to_string()
+                .trim_matches('"')
+                .to_string(),
+        );
     }
 
     if let Some(field) = exif.get_field(Tag::Model, In::PRIMARY) {
-        metadata.model = Some(field.display_value().to_string().trim_matches('"').to_string());
+        metadata.model = Some(
+            field
+                .display_value()
+                .to_string()
+                .trim_matches('"')
+                .to_string(),
+        );
     }
 
     if let Some(field) = exif.get_field(Tag::FocalLength, In::PRIMARY) {

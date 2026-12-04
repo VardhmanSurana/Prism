@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::warn;
 
-use crate::AppState;
 use crate::services::{auto_enhance, denoise, depth, enhance, florence2, inpaint, segmentation};
+use crate::AppState;
 
 /// POST /photos/:id/ocr-bboxes — Extract text + bounding boxes via PP-OCRv4.
 /// Returns cached results if available; otherwise runs on-demand inference.
@@ -21,24 +21,22 @@ pub async fn trigger_ocr_bboxes(
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id).await?;
 
     // Check for cached bboxes in DB
-    let cached_bboxes: Option<String> = sqlx::query_scalar(
-        "SELECT ocr_bboxes FROM photos WHERE id = ?"
-    )
-    .bind(photo.id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let cached_bboxes: Option<String> =
+        sqlx::query_scalar("SELECT ocr_bboxes FROM photos WHERE id = ?")
+            .bind(photo.id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     if let Some(ref bboxes_json) = cached_bboxes {
         if !bboxes_json.is_empty() {
             // Return cached result
-            let ocr_text: String = sqlx::query_scalar(
-                "SELECT COALESCE(ocr_text, '') FROM photos WHERE id = ?"
-            )
-            .bind(photo.id)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or_default();
+            let ocr_text: String =
+                sqlx::query_scalar("SELECT COALESCE(ocr_text, '') FROM photos WHERE id = ?")
+                    .bind(photo.id)
+                    .fetch_one(&state.db)
+                    .await
+                    .unwrap_or_default();
 
             let lines: Vec<crate::services::ocr_engine::OcrBbox> =
                 serde_json::from_str(bboxes_json).unwrap_or_default();
@@ -67,11 +65,14 @@ pub async fn trigger_ocr_bboxes(
 
     let path = photo.path.clone();
     let _slot = crate::services::inference_slot::acquire("ocr-bboxes").await;
-    let result = tokio::task::spawn_blocking(move || {
-        crate::services::ocr_engine::recognize(&path)
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("OCR task panicked: {}", e)))?;
+    let result = tokio::task::spawn_blocking(move || crate::services::ocr_engine::recognize(&path))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("OCR task panicked: {}", e),
+            )
+        })?;
 
     match result {
         Ok(ocr_result) => {
@@ -129,16 +130,24 @@ pub struct InpaintRequest {
 
 #[allow(dead_code)]
 /// default_operation - Performs default operation.
-fn default_operation() -> String { "remove".to_string() }
+fn default_operation() -> String {
+    "remove".to_string()
+}
 #[allow(dead_code)]
 /// default_model - Performs default model.
-fn default_model() -> String { "lama".to_string() }
+fn default_model() -> String {
+    "lama".to_string()
+}
 #[allow(dead_code)]
 /// default_guidance - Performs default guidance.
-fn default_guidance() -> f64 { 7.5 }
+fn default_guidance() -> f64 {
+    7.5
+}
 #[allow(dead_code)]
 /// default_steps - Performs default steps.
-fn default_steps() -> i32 { 50 }
+fn default_steps() -> i32 {
+    50
+}
 
 /// process_inpaint - Performs process inpaint.
 pub async fn process_inpaint(
@@ -153,14 +162,20 @@ pub async fn process_inpaint(
             let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id_str).await?;
             photo.path
         } else {
-            return Err((StatusCode::BAD_REQUEST, "photo_id or image_data required".to_string()));
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "photo_id or image_data required".to_string(),
+            ));
         }
     } else if let Some(ref pid) = payload.photo_id {
         let id_str = photo_id_to_string(&Some(pid.clone()))?;
         let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id_str).await?;
         photo.path
     } else {
-        return Err((StatusCode::BAD_REQUEST, "photo_id or image_data required".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "photo_id or image_data required".to_string(),
+        ));
     };
 
     let engine = inpaint::InpaintEngine::get();
@@ -185,9 +200,15 @@ pub async fn process_inpaint(
 
 // -- Depth effects (Depth Anything V2 small) --
 
-fn default_depth_mode() -> String { "map".to_string() }
-fn default_strength_px() -> f32 { 6.0 }
-fn default_focus() -> f32 { 0.5 }
+fn default_depth_mode() -> String {
+    "map".to_string()
+}
+fn default_strength_px() -> f32 {
+    6.0
+}
+fn default_focus() -> f32 {
+    0.5
+}
 
 /// Accept numeric id or uuid string from the client.
 fn photo_id_to_string(v: &Option<Value>) -> Result<String, (StatusCode, String)> {
@@ -230,7 +251,12 @@ pub async fn process_depth(
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id_str).await?;
 
     match depth::DepthEngine::get()
-        .process_async(&photo.path, &payload.mode, payload.strength_px, payload.focus)
+        .process_async(
+            &photo.path,
+            &payload.mode,
+            payload.strength_px,
+            payload.focus,
+        )
         .await
     {
         Ok(val) => {
@@ -261,7 +287,9 @@ pub struct UpscaleRequest {
     pub scale: i32,
 }
 
-fn default_scale() -> i32 { 2 }
+fn default_scale() -> i32 {
+    2
+}
 
 pub async fn upscale_photo(
     State(state): State<Arc<AppState>>,
@@ -270,7 +298,10 @@ pub async fn upscale_photo(
     let id_str = photo_id_to_string(&payload.photo_id)?;
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id_str).await?;
 
-    match enhance::UpscaleEngine::get().upscale_async(&photo.path, payload.scale).await {
+    match enhance::UpscaleEngine::get()
+        .upscale_async(&photo.path, payload.scale)
+        .await
+    {
         Ok(val) => {
             invalidate_photo_thumbnails(&state.config.thumbnails_dir, photo.id);
             let new_hash = chrono::Utc::now().timestamp_millis().to_string();
@@ -280,7 +311,8 @@ pub async fn upscale_photo(
                 .bind(val["height"].as_i64().unwrap_or(photo.height as i64))
                 .bind(&new_hash)
                 .bind(photo.id)
-                .execute(&state.db).await;
+                .execute(&state.db)
+                .await;
             Ok(Json(val))
         }
         Err(e) => {
@@ -297,7 +329,9 @@ pub struct FaceRestoreRequest {
     pub strength: f32,
 }
 
-fn default_restore_strength() -> f32 { 1.0 }
+fn default_restore_strength() -> f32 {
+    1.0
+}
 
 pub async fn face_restore_photo(
     State(state): State<Arc<AppState>>,
@@ -309,7 +343,12 @@ pub async fn face_restore_photo(
     // Detect faces with the existing SCRFD engine, then restore each crop.
     let faces = crate::services::face_engine::scan_faces(&photo.path)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Face detection failed: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Face detection failed: {}", e),
+            )
+        })?;
     let boxes: Vec<[i64; 4]> = faces
         .iter()
         .filter_map(|f| serde_json::from_str::<[i64; 4]>(&f.box_json).ok())
@@ -350,7 +389,10 @@ pub async fn denoise_photo(
     let id_str = photo_id_to_string(&payload.photo_id)?;
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id_str).await?;
 
-    match denoise::DenoiseEngine::get().denoise_async(&photo.path).await {
+    match denoise::DenoiseEngine::get()
+        .denoise_async(&photo.path)
+        .await
+    {
         Ok(val) => {
             invalidate_photo_thumbnails(&state.config.thumbnails_dir, photo.id);
             let new_hash = chrono::Utc::now().timestamp_millis().to_string();
@@ -377,7 +419,9 @@ pub struct CaptionRequest {
     pub task: String,
 }
 
-fn default_caption_task() -> String { "caption".to_string() }
+fn default_caption_task() -> String {
+    "caption".to_string()
+}
 
 /// POST /photos/caption — Florence-2 image captioning.
 /// Returns a text caption for the given photo using the Florence-2 model.
@@ -397,11 +441,13 @@ pub async fn caption_photo(
             // Store caption in DB if non-empty
             if let Some(caption) = val.get("caption").and_then(|c| c.as_str()) {
                 if !caption.is_empty() {
-                    let _ = sqlx::query("UPDATE photos SET ai_summary = COALESCE(ai_summary, ?) WHERE id = ?")
-                        .bind(caption)
-                        .bind(photo.id)
-                        .execute(&state.db)
-                        .await;
+                    let _ = sqlx::query(
+                        "UPDATE photos SET ai_summary = COALESCE(ai_summary, ?) WHERE id = ?",
+                    )
+                    .bind(caption)
+                    .bind(photo.id)
+                    .execute(&state.db)
+                    .await;
                 }
             }
             Ok(Json(val))
@@ -457,7 +503,9 @@ pub struct SamPoint {
     pub positive: bool,
 }
 
-fn default_positive() -> bool { true }
+fn default_positive() -> bool {
+    true
+}
 
 #[derive(Deserialize)]
 pub struct SamSelectRequest {
@@ -485,7 +533,12 @@ pub async fn sam_select(
         engine.segment_points(&path, &points, &positive)
     })
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("SAM task panicked: {}", e)))?;
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("SAM task panicked: {}", e),
+        )
+    })?;
 
     match result {
         Ok(png) => {
@@ -510,8 +563,14 @@ pub async fn get_summary(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id).await?;
-    let message = if photo.ai_summary.is_none() { Some("No summary found".to_string()) } else { None };
-    Ok(Json(json!({ "photo_id": photo.id, "summary": photo.ai_summary, "message": message })))
+    let message = if photo.ai_summary.is_none() {
+        Some("No summary found".to_string())
+    } else {
+        None
+    };
+    Ok(Json(
+        json!({ "photo_id": photo.id, "summary": photo.ai_summary, "message": message }),
+    ))
 }
 
 /// generate_summary - Performs generate summary.
@@ -524,12 +583,18 @@ pub async fn generate_summary(
         Ok(resp) => {
             let summary = resp.summary.or(resp.caption).unwrap_or_default();
             sqlx::query("UPDATE photos SET ai_summary = ? WHERE id = ?")
-                .bind(&summary).bind(photo.id).execute(&state.db).await.ok();
+                .bind(&summary)
+                .bind(photo.id)
+                .execute(&state.db)
+                .await
+                .ok();
             Ok(Json(json!({ "photo_id": photo.id, "summary": summary })))
         }
         Err(e) => {
             warn!("Vision ML call failed for summary: {}", e);
-            Ok(Json(json!({ "photo_id": photo.id, "summary": null, "error": e })))
+            Ok(Json(
+                json!({ "photo_id": photo.id, "summary": null, "error": e }),
+            ))
         }
     }
 }
@@ -555,13 +620,19 @@ pub async fn xmp_operation(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n  <dc:description>{}</dc:description>\n</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>", desc
             );
             std::fs::write(&xmp_path, &xmp).ok();
-            Ok(Json(json!({ "photo_id": photo.id, "status": "exported", "xmp_path": xmp_path })))
+            Ok(Json(
+                json!({ "photo_id": photo.id, "status": "exported", "xmp_path": xmp_path }),
+            ))
         }
         Some("import") => {
             let exists = std::path::Path::new(&xmp_path).exists();
-            Ok(Json(json!({ "photo_id": photo.id, "status": if exists { "imported" } else { "no_xmp" }, "xmp_path": xmp_path })))
+            Ok(Json(
+                json!({ "photo_id": photo.id, "status": if exists { "imported" } else { "no_xmp" }, "xmp_path": xmp_path }),
+            ))
         }
-        _ => Ok(Json(json!({ "photo_id": photo.id, "status": "todo", "action": payload.action }))),
+        _ => Ok(Json(
+            json!({ "photo_id": photo.id, "status": "todo", "action": payload.action }),
+        )),
     }
 }
 
@@ -591,23 +662,20 @@ pub async fn toggle_lock(
     // Resolve BOTH plaintext and `.prism_enc` ciphertext locations. For locked
     // photos the plaintext is shredded, so the ciphertext sibling is the only
     // thing on disk and the legacy resolver alone would 404 here.
-    let resolved =
-        crate::routes::photos::resolve_photo_content_paths(&photo.path);
-    let plaintext_path = resolved.plaintext.ok_or((
-        StatusCode::NOT_FOUND,
-        "Source file missing".to_string(),
-    ))?;
+    let resolved = crate::routes::photos::resolve_photo_content_paths(&photo.path);
+    let plaintext_path = resolved
+        .plaintext
+        .ok_or((StatusCode::NOT_FOUND, "Source file missing".to_string()))?;
 
     if payload.lock {
         // Only encrypt when the vault is initialized (a master key is configured).
         // Otherwise keep the legacy behavior: DB flag gating only.
-        let vault_initialized: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'vault_initialized'",
-        )
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .flatten();
+        let vault_initialized: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_initialized'")
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                .flatten();
 
         if vault_initialized.as_deref() == Some("true") {
             if resolved.encrypted.is_some() {
@@ -649,7 +717,8 @@ pub async fn toggle_lock(
                 .flatten()
             {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(&format!("{}_thumb", photo.id)) && !name.ends_with(".thumb_enc") {
+                if name.starts_with(&format!("{}_thumb", photo.id)) && !name.ends_with(".thumb_enc")
+                {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -673,8 +742,8 @@ pub async fn toggle_lock(
                 )
                 .map(|bytes| {
                     use std::io::Write;
-                    let mut f = std::fs::File::create(&real_path_clone)
-                        .map_err(|e| e.to_string())?;
+                    let mut f =
+                        std::fs::File::create(&real_path_clone).map_err(|e| e.to_string())?;
                     f.write_all(&bytes).map_err(|e| e.to_string())?;
                     Ok(())
                 })
@@ -691,10 +760,14 @@ pub async fn toggle_lock(
     }
 
     sqlx::query("UPDATE photos SET is_locked = ? WHERE id = ?")
-        .bind(payload.lock).bind(photo.id)
-        .execute(&state.db).await
+        .bind(payload.lock)
+        .bind(photo.id)
+        .execute(&state.db)
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "photo_id": photo.id, "is_locked": payload.lock })))
+    Ok(Json(
+        json!({ "photo_id": photo.id, "is_locked": payload.lock }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -710,15 +783,21 @@ pub async fn export_photos(
     let mut paths = Vec::new();
     for item in &payload.photo_ids {
         if let Some(n) = item.as_i64() {
-            if let Ok(Some(photo)) = sqlx::query_as::<_, crate::models::Photo>("SELECT * FROM photos WHERE id = ?")
-                .bind(n).fetch_optional(&state.db).await {
+            if let Ok(Some(photo)) =
+                sqlx::query_as::<_, crate::models::Photo>("SELECT * FROM photos WHERE id = ?")
+                    .bind(n)
+                    .fetch_optional(&state.db)
+                    .await
+            {
                 if std::path::Path::new(&photo.path).exists() {
                     paths.push(photo.path);
                 }
             }
         }
     }
-    Ok(Json(json!({ "status": "ready", "photo_count": paths.len(), "paths": paths })))
+    Ok(Json(
+        json!({ "status": "ready", "photo_count": paths.len(), "paths": paths }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -734,14 +813,18 @@ pub async fn list_directory(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let dir = std::path::Path::new(&payload.path);
     if !dir.is_dir() {
-        return Ok(Json(json!({ "path": payload.path, "folders": [], "files": [], "error": "Not a directory" })));
+        return Ok(Json(
+            json!({ "path": payload.path, "folders": [], "files": [], "error": "Not a directory" }),
+        ));
     }
     let mut folders = Vec::new();
     let mut files = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if !payload.show_hidden && name.starts_with('.') { continue; }
+            if !payload.show_hidden && name.starts_with('.') {
+                continue;
+            }
             let metadata = entry.metadata().ok();
             if let Some(ref meta) = metadata {
                 if meta.is_dir() {
@@ -752,7 +835,9 @@ pub async fn list_directory(
             }
         }
     }
-    Ok(Json(json!({ "path": payload.path, "folders": folders, "files": files })))
+    Ok(Json(
+        json!({ "path": payload.path, "folders": folders, "files": files }),
+    ))
 }
 
 // -- New implementations for Python-parity endpoints --
@@ -778,32 +863,75 @@ pub async fn update_photo_metadata(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id).await?;
     let mut sets = Vec::new();
-    if payload.date_taken.is_some() { sets.push("date_taken = ?"); }
-    if payload.caption.is_some() { sets.push("caption = ?"); }
-    if payload.city.is_some() { sets.push("city = ?"); }
-    if payload.state.is_some() { sets.push("state = ?"); }
-    if payload.country.is_some() { sets.push("country = ?"); }
-    if payload.exif_make.is_some() { sets.push("exif_make = ?"); }
-    if payload.exif_model.is_some() { sets.push("exif_model = ?"); }
-    if payload.exif_focal_length.is_some() { sets.push("exif_focal_length = ?"); }
-    if payload.exif_iso.is_some() { sets.push("exif_iso = ?"); }
+    if payload.date_taken.is_some() {
+        sets.push("date_taken = ?");
+    }
+    if payload.caption.is_some() {
+        sets.push("caption = ?");
+    }
+    if payload.city.is_some() {
+        sets.push("city = ?");
+    }
+    if payload.state.is_some() {
+        sets.push("state = ?");
+    }
+    if payload.country.is_some() {
+        sets.push("country = ?");
+    }
+    if payload.exif_make.is_some() {
+        sets.push("exif_make = ?");
+    }
+    if payload.exif_model.is_some() {
+        sets.push("exif_model = ?");
+    }
+    if payload.exif_focal_length.is_some() {
+        sets.push("exif_focal_length = ?");
+    }
+    if payload.exif_iso.is_some() {
+        sets.push("exif_iso = ?");
+    }
     if sets.is_empty() {
-        return Ok(Json(json!({ "photo_id": photo.id, "message": "No fields to update" })));
+        return Ok(Json(
+            json!({ "photo_id": photo.id, "message": "No fields to update" }),
+        ));
     }
     let sql = format!("UPDATE photos SET {} WHERE id = ?", sets.join(", "));
     let mut query = sqlx::query(&sql);
-    if let Some(ref v) = payload.date_taken { query = query.bind(v); }
-    if let Some(ref v) = payload.caption { query = query.bind(v); }
-    if let Some(ref v) = payload.city { query = query.bind(v); }
-    if let Some(ref v) = payload.state { query = query.bind(v); }
-    if let Some(ref v) = payload.country { query = query.bind(v); }
-    if let Some(ref v) = payload.exif_make { query = query.bind(v); }
-    if let Some(ref v) = payload.exif_model { query = query.bind(v); }
-    if let Some(ref v) = payload.exif_focal_length { query = query.bind(v); }
-    if let Some(ref v) = payload.exif_iso { query = query.bind(v); }
+    if let Some(ref v) = payload.date_taken {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.caption {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.city {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.state {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.country {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.exif_make {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.exif_model {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.exif_focal_length {
+        query = query.bind(v);
+    }
+    if let Some(ref v) = payload.exif_iso {
+        query = query.bind(v);
+    }
     query = query.bind(photo.id);
-    query.execute(&state.db).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "photo_id": photo.id, "status": "success", "updated_fields": sets.len() })))
+    query
+        .execute(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(
+        json!({ "photo_id": photo.id, "status": "success", "updated_fields": sets.len() }),
+    ))
 }
 
 /// get_semantic_masks - Retrieves get semantic masks.
@@ -819,7 +947,9 @@ pub async fn get_semantic_masks(
         Ok(resp) => Ok(Json(serde_json::to_value(resp).unwrap_or_default())),
         Err(e) => {
             warn!("Semantic masks failed: {}", e);
-            Ok(Json(json!({ "photo_id": photo.id, "regions": [], "error": e })))
+            Ok(Json(
+                json!({ "photo_id": photo.id, "regions": [], "error": e }),
+            ))
         }
     }
 }
@@ -840,14 +970,22 @@ pub async fn get_background_mask(
     let model_id_str = params.model.as_deref();
 
     let engine = segmentation::SegmentationEngine::get();
-    match engine.get_background_mask(&photo.path, photo.id, &masks_dir, model_id_str, Some(&state.pack_manager)) {
+    match engine.get_background_mask(
+        &photo.path,
+        photo.id,
+        &masks_dir,
+        model_id_str,
+        Some(&state.pack_manager),
+    ) {
         Ok(resp) => Ok(Json(serde_json::to_value(resp).unwrap_or_default())),
         Err(e) => {
             warn!("Background mask failed: {}", e);
             if e.contains("not installed") || e.contains("not found") {
                 return Err((StatusCode::CONFLICT, e));
             }
-            Ok(Json(json!({ "photo_id": photo.id, "mask_url": null, "error": e })))
+            Ok(Json(
+                json!({ "photo_id": photo.id, "mask_url": null, "error": e }),
+            ))
         }
     }
 }
@@ -865,7 +1003,9 @@ pub async fn get_portrait_masks(
         Ok(resp) => Ok(Json(serde_json::to_value(resp).unwrap_or_default())),
         Err(e) => {
             warn!("Portrait masks failed: {}", e);
-            Ok(Json(json!({ "photo_id": photo.id, "faces": [], "error": e })))
+            Ok(Json(
+                json!({ "photo_id": photo.id, "faces": [], "error": e }),
+            ))
         }
     }
 }
@@ -899,7 +1039,9 @@ pub async fn unlock_photo(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id).await?;
     if !photo.is_locked {
-        return Ok(Json(json!({ "photo_id": photo.id, "status": "already_unlocked" })));
+        return Ok(Json(
+            json!({ "photo_id": photo.id, "status": "already_unlocked" }),
+        ));
     }
 
     // Resolve BOTH plaintext and ciphertext locations — for a locked photo the
@@ -923,7 +1065,9 @@ pub async fn unlock_photo(
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 resolved.plaintext.clone().unwrap_or_else(|| {
-                    PathBuf::from(format!("{}.prism_enc", photo.path).trim_end_matches(".prism_enc"))
+                    PathBuf::from(
+                        format!("{}.prism_enc", photo.path).trim_end_matches(".prism_enc"),
+                    )
                 })
             });
 
@@ -953,11 +1097,14 @@ pub async fn unlock_photo(
     }
 
     sqlx::query("UPDATE photos SET is_locked = 0 WHERE id = ?")
-        .bind(photo.id).execute(&state.db).await
+        .bind(photo.id)
+        .execute(&state.db)
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "photo_id": photo.id, "status": "success", "is_locked": false })))
+    Ok(Json(
+        json!({ "photo_id": photo.id, "status": "success", "is_locked": false }),
+    ))
 }
-
 
 // -- XMP sub-endpoints --
 
@@ -975,14 +1122,20 @@ pub async fn xmp_export(
     let mut exported = 0;
     for item in &ids {
         if let Some(n) = item.as_i64() {
-            if let Ok(Some(photo)) = sqlx::query_as::<_, crate::models::Photo>("SELECT * FROM photos WHERE id = ?")
-                .bind(n).fetch_optional(&state.db).await {
+            if let Ok(Some(photo)) =
+                sqlx::query_as::<_, crate::models::Photo>("SELECT * FROM photos WHERE id = ?")
+                    .bind(n)
+                    .fetch_optional(&state.db)
+                    .await
+            {
                 let xmp_path = format!("{}.xmp", photo.path);
                 let desc = photo.ai_summary.as_deref().unwrap_or("");
                 let xmp = format!(
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n  <dc:description>{}</dc:description>\n</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>", desc
                 );
-                if std::fs::write(&xmp_path, &xmp).is_ok() { exported += 1; }
+                if std::fs::write(&xmp_path, &xmp).is_ok() {
+                    exported += 1;
+                }
             }
         }
     }
@@ -1007,7 +1160,9 @@ pub async fn xmp_import(
             }
         }
     }
-    Ok(Json(json!({ "status": "success", "imported": imported, "directory": dir })))
+    Ok(Json(
+        json!({ "status": "success", "imported": imported, "directory": dir }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1020,7 +1175,9 @@ pub struct XmpUploadImportRequest {
 pub async fn xmp_upload_import(
     Json(_payload): Json<XmpUploadImportRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    Ok(Json(json!({ "status": "success", "message": "XMP upload-import received" })))
+    Ok(Json(
+        json!({ "status": "success", "message": "XMP upload-import received" }),
+    ))
 }
 
 /// xmp_check - Performs xmp check.

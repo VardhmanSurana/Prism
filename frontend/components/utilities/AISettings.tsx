@@ -72,6 +72,7 @@ export const AISettings: React.FC = () => {
 
   /** Fetches general settings from the backend and syncs local state. */
   const fetchSettings = async () => {
+    setError(null);
     try {
       const res = await fetch(`${API_BASE}/api/v1/settings/general`);
       if (res.ok) {
@@ -180,6 +181,23 @@ export const AISettings: React.FC = () => {
   };
 
   if (!settings) {
+    if (error) {
+      return (
+        <section
+          role="alert"
+          className="bg-[#0c0c0c] border border-red-500/30 rounded-3xl p-6 flex flex-col justify-center items-center gap-3 h-48 text-center"
+        >
+          <span className="text-xs text-red-400 font-mono">{error}</span>
+          <button
+            type="button"
+            onClick={() => { setError(null); fetchSettings(); }}
+            className="px-4 py-1.5 rounded-full bg-[#2c2928] hover:bg-[#373433] border border-white/10 text-xs font-mono text-[#f5f0ed] transition-colors"
+          >
+            Retry
+          </button>
+        </section>
+      );
+    }
     return (
       <section className="bg-[#0c0c0c] border border-[#23252a] rounded-3xl p-6 flex justify-center items-center h-48">
         <span className="text-xs text-[#8a8f98] font-mono animate-pulse">
@@ -213,6 +231,21 @@ export const AISettings: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-red-500/25 bg-red-500/5 px-4 py-3 text-xs text-red-300"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => { setError(null); fetchSettings(); }}
+            className="shrink-0 px-3 py-1 rounded-full border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 font-mono text-[11px] text-red-200 transition-colors"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {/* ═══════ GRID ROW 1: GPU ACCELERATION & BACKGROUND WORKERS ═══════ */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Card 1: GPU Acceleration */}

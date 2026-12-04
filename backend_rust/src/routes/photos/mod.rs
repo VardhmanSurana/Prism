@@ -8,8 +8,8 @@ pub use metadata::*;
 pub use purge::*;
 pub use upload::*;
 
-use axum::http::StatusCode;
 use crate::models::Photo;
+use axum::http::StatusCode;
 
 /// find_photo_by_id_or_uuid - Performs find photo by id or uuid.
 pub async fn find_photo_by_id_or_uuid(
@@ -33,7 +33,6 @@ pub async fn find_photo_by_id_or_uuid(
 
     let mut photo = photo_opt.ok_or((StatusCode::NOT_FOUND, "Photo not found".to_string()))?;
     photo.normalize_display_fields();
-
 
     if photo.file_size.is_none() || photo.file_size == Some(0) {
         if let Some(real_path) = resolve_photo_path(&photo.path) {

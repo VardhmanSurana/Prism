@@ -1,7 +1,7 @@
-use std::path::Path;
-use std::sync::{Mutex, OnceLock};
 use base64::Engine as _;
 use serde_json::Value;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use tracing::{info, warn};
 
 pub struct MagicEraserEngine {}
@@ -37,38 +37,59 @@ const LAMA_MODEL_PATHS: &[&str] = &[
 
 fn get_lama() -> Result<std::sync::Arc<LamaSession>, String> {
     LAMA.get_or_try_init(|| {
-    let found = LAMA_MODEL_PATHS.iter().find(|p| Path::new(p).exists()).copied();
-    match found {
-        Some(path) => {
-            let build = crate::services::onnx_helper::build_session(path, "Inpaint")
-                .map_err(|e| format!("Failed to load LaMa model: {}", e));
-            match build {
-                Ok(session) => {
-                    let inputs: Vec<String> = session.inputs().iter().map(|i| i.name().to_string()).collect();
-                    let outputs: Vec<String> = session.outputs().iter().map(|o| o.name().to_string()).collect();
-                    let input_img_name = inputs.get(0).cloned().unwrap_or_else(|| "image".to_string());
-                    let input_mask_name = inputs.get(1).cloned().unwrap_or_else(|| "mask".to_string());
-                    let output_name = outputs.get(0).cloned().unwrap_or_else(|| "output".to_string());
-                    info!("[Inpaint] LaMa ONNX session loaded from {} (in: {:?}, out: {:?})", path, inputs, outputs);
-                    Ok(LamaSession {
-                        session: Mutex::new(session),
-                        input_img_name,
-                        input_mask_name,
-                        output_name,
-                    })
-                }
-                Err(e) => {
-                    warn!("[Inpaint] Failed to load LaMa session from {}: {}", path, e);
-                    Err(e)
+        let found = LAMA_MODEL_PATHS
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .copied();
+        match found {
+            Some(path) => {
+                let build = crate::services::onnx_helper::build_session(path, "Inpaint")
+                    .map_err(|e| format!("Failed to load LaMa model: {}", e));
+                match build {
+                    Ok(session) => {
+                        let inputs: Vec<String> = session
+                            .inputs()
+                            .iter()
+                            .map(|i| i.name().to_string())
+                            .collect();
+                        let outputs: Vec<String> = session
+                            .outputs()
+                            .iter()
+                            .map(|o| o.name().to_string())
+                            .collect();
+                        let input_img_name = inputs
+                            .get(0)
+                            .cloned()
+                            .unwrap_or_else(|| "image".to_string());
+                        let input_mask_name =
+                            inputs.get(1).cloned().unwrap_or_else(|| "mask".to_string());
+                        let output_name = outputs
+                            .get(0)
+                            .cloned()
+                            .unwrap_or_else(|| "output".to_string());
+                        info!(
+                            "[Inpaint] LaMa ONNX session loaded from {} (in: {:?}, out: {:?})",
+                            path, inputs, outputs
+                        );
+                        Ok(LamaSession {
+                            session: Mutex::new(session),
+                            input_img_name,
+                            input_mask_name,
+                            output_name,
+                        })
+                    }
+                    Err(e) => {
+                        warn!("[Inpaint] Failed to load LaMa session from {}: {}", path, e);
+                        Err(e)
+                    }
                 }
             }
-        }
-        None => Err(format!(
-        "Magic Eraser unavailable: download the LaMa model first \
+            None => Err(format!(
+                "Magic Eraser unavailable: download the LaMa model first \
          (Model Manager → 'LaMa Inpainting (Object Removal)'). Expected at {}",
-        LAMA_MODEL_PATHS[0]
-        )),
-    }
+                LAMA_MODEL_PATHS[0]
+            )),
+        }
     })
 }
 
@@ -93,13 +114,14 @@ impl MagicEraserEngine {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(raw.trim())
             .map_err(|e| format!("Invalid base64 mask: {}", e))?;
-        let img = image::load_from_memory(&bytes)
-            .map_err(|e| format!("Invalid mask image: {}", e))?;
+        let img =
+            image::load_from_memory(&bytes).map_err(|e| format!("Invalid mask image: {}", e))?;
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
         let mut gray = image::GrayImage::new(w, h);
         for (x, y, p) in rgba.enumerate_pixels() {
-            let luma = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).round() as u8;
+            let luma =
+                (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).round() as u8;
             // Active if RGB has brightness or alpha indicates a mask stroke
             let val = if p[3] > 25 && (luma > 30 || p[3] > 128) {
                 luma.max(p[3])
@@ -132,7 +154,14 @@ impl MagicEraserEngine {
         let _slot = crate::services::inference_slot::acquire("lama-inpaint").await;
 
         tokio::task::spawn_blocking(move || {
-            Self::get().process_inpaint(&photo, &mask, &op, prompt.as_deref(), guidance_scale, num_steps)
+            Self::get().process_inpaint(
+                &photo,
+                &mask,
+                &op,
+                prompt.as_deref(),
+                guidance_scale,
+                num_steps,
+            )
         })
         .await
         .map_err(|e| format!("Inpaint task panicked: {}", e))?
@@ -148,10 +177,15 @@ impl MagicEraserEngine {
         _guidance_scale: f64,
         _num_steps: i32,
     ) -> Result<Value, String> {
-        let is_data_uri = photo_path_or_data.starts_with("data:image/") || photo_path_or_data.contains("base64,");
+        let is_data_uri =
+            photo_path_or_data.starts_with("data:image/") || photo_path_or_data.contains("base64,");
         info!(
             "Magic Eraser requested for: {}",
-            if is_data_uri { "data URI input" } else { photo_path_or_data }
+            if is_data_uri {
+                "data URI input"
+            } else {
+                photo_path_or_data
+            }
         );
 
         let lama = get_lama()?;
@@ -235,8 +269,12 @@ impl MagicEraserEngine {
 
             let center_x = min_x + mask_w / 2;
             let center_y = min_y + mask_h / 2;
-            let cx = center_x.saturating_sub(side / 2).min(orig_w.saturating_sub(side));
-            let cy = center_y.saturating_sub(side / 2).min(orig_h.saturating_sub(side));
+            let cx = center_x
+                .saturating_sub(side / 2)
+                .min(orig_w.saturating_sub(side));
+            let cy = center_y
+                .saturating_sub(side / 2)
+                .min(orig_h.saturating_sub(side));
 
             let c_src = source.crop_imm(cx, cy, side, side);
             let c_mask = image::imageops::crop_imm(&mask_img, cx, cy, side, side).to_image();
@@ -309,7 +347,9 @@ impl MagicEraserEngine {
                     (
                         (out_data[idx] * 255.0).clamp(0.0, 255.0).round() as u8,
                         (out_data[plane + idx] * 255.0).clamp(0.0, 255.0).round() as u8,
-                        (out_data[2 * plane + idx] * 255.0).clamp(0.0, 255.0).round() as u8,
+                        (out_data[2 * plane + idx] * 255.0)
+                            .clamp(0.0, 255.0)
+                            .round() as u8,
                     )
                 };
                 let _ = och;
@@ -419,18 +459,32 @@ mod tests {
             img.save(&photo_path).unwrap();
 
             let mut mask_bytes = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::ImageLuma8(mask).write_to(&mut mask_bytes, image::ImageFormat::Png).unwrap();
-            let mask_b64 = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(mask_bytes.into_inner()));
+            image::DynamicImage::ImageLuma8(mask)
+                .write_to(&mut mask_bytes, image::ImageFormat::Png)
+                .unwrap();
+            let mask_b64 = format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(mask_bytes.into_inner())
+            );
 
-            let res = MagicEraserEngine::get()
-                .process_inpaint(photo_path.to_str().unwrap(), &mask_b64, "erase", None, 7.5, 20);
+            let res = MagicEraserEngine::get().process_inpaint(
+                photo_path.to_str().unwrap(),
+                &mask_b64,
+                "erase",
+                None,
+                7.5,
+                20,
+            );
             assert!(res.is_ok(), "LaMa inpainting failed: {:?}", res.err());
 
-            let result_img = image::open(&photo_path).expect("Inpainted image should exist").to_rgba8();
+            let result_img = image::open(&photo_path)
+                .expect("Inpainted image should exist")
+                .to_rgba8();
             let center_px = *result_img.get_pixel(125, 125);
             assert!(
                 !(center_px[0] > 250 && center_px[1] > 250 && center_px[2] > 250),
-                "Inpainted area must not be pure white: {:?}", center_px
+                "Inpainted area must not be pure white: {:?}",
+                center_px
             );
             eprintln!("[test] LaMa inpainting OK, center pixel: {:?}", center_px);
         } else {

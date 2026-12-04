@@ -1,7 +1,4 @@
-/// Story recap endpoints — LLM-generated summaries for events and photo clusters.
-///
-/// TODO: Implement real story generation via local LLM. Currently returns stubs.
-use std::sync::Arc;
+use crate::AppState;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -9,7 +6,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use crate::AppState;
+/// Story recap endpoints — LLM-generated summaries for events and photo clusters.
+///
+/// TODO: Implement real story generation via local LLM. Currently returns stubs.
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -26,11 +26,14 @@ pub async fn generate_story(
     Json(payload): Json<StoryRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if payload.event_id.is_none() && payload.photo_ids.is_none() {
-        return Err((StatusCode::BAD_REQUEST, "Provide either event_id or photo_ids".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Provide either event_id or photo_ids".to_string(),
+        ));
     }
 
     let mut ids = payload.photo_ids.clone().unwrap_or_default();
-    
+
     if let Some(eid) = payload.event_id {
         // Fetch photos for event
         let q = "SELECT photo_id FROM event_photos WHERE event_id = ?";
@@ -41,21 +44,26 @@ pub async fn generate_story(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         ids.extend(event_photo_ids);
     }
-    
+
     if ids.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "No photos found".to_string()));
     }
 
-    let source = if payload.event_id.is_some() { "event" } else { "cluster" };
+    let source = if payload.event_id.is_some() {
+        "event"
+    } else {
+        "cluster"
+    };
     let photo_count = ids.len();
 
     let context = crate::services::stories::build_event_context(&state.db, &ids, &payload.title)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let story = crate::services::stories::generate_story_for_context(&context, &state.ml_client.llm)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let story =
+        crate::services::stories::generate_story_for_context(&context, &state.ml_client.llm)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     if let Some(eid) = payload.event_id {
         sqlx::query("UPDATE events SET summary = ? WHERE id = ?")
@@ -85,7 +93,7 @@ pub async fn get_event_story(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .flatten();
-        
+
     if let Some(story) = summary {
         Ok(Json(json!({
             "story": story,

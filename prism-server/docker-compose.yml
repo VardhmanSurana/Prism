@@ -4,7 +4,7 @@
 # Access the web UI at: http://localhost:8269  (or http://<server-ip>:8269)
 #
 # Quick start:
-#   cp .env.example .env   # set JWT_SECRET at minimum
+#   cp .env.example .env   # nothing in it is required
 #   docker compose up -d --build
 
 services:
@@ -27,9 +27,13 @@ services:
       WEB_STATIC_DIR: "/app/frontend/dist"
       GPU_MODE: "${GPU_MODE:-cpu}"
       RUST_LOG: "${RUST_LOG:-info}"
-      # Change JWT_SECRET before exposing to any network
-      JWT_SECRET: "${JWT_SECRET:-change-me-in-production}"
-      # Leave blank to disable API key protection
+      # Optional: create the admin on boot instead of claiming it in the browser.
+      PRISM_ADMIN_USERNAME: "${PRISM_ADMIN_USERNAME:-}"
+      PRISM_ADMIN_PASSWORD: "${PRISM_ADMIN_PASSWORD:-}"
+      # Optional: forces the admin password and revokes its sessions on boot.
+      PRISM_RESET_ADMIN_PASSWORD: "${PRISM_RESET_ADMIN_PASSWORD:-}"
+      # Optional X-API-Key credential. Accepted alongside a session; the web UI
+      # signs in with a username and password whether or not this is set.
       API_KEY: "${API_KEY:-}"
     volumes:
       # Separate named volumes so each concern can be backed up independently.

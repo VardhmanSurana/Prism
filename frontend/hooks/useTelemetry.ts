@@ -123,12 +123,22 @@ function enqueueEvent(event: PendingEvent): void {
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
     if (eventBuffer.length > 0) {
-      // Use sendBeacon for reliable delivery during page unload
       const payload = JSON.stringify({ events: eventBuffer.splice(0) });
-      navigator.sendBeacon(
-        `${API_BASE}/api/v1/telemetry/log-batch`,
-        new Blob([payload], { type: 'application/json' }),
-      );
+      const url = `${API_BASE}/api/v1/telemetry/log-batch`;
+      // Use fetch with keepalive: true so credentials are automatically attached by installAuthFetch,
+      // falling back to navigator.sendBeacon if fetch keepalive fails.
+      try {
+        void fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        });
+      } catch {
+        if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+          navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
+        }
+      }
     }
   });
 }
@@ -287,8 +297,13 @@ export function useTelemetry() {
 export function subscribeTelemetryStream(
   onEvent: (event: TelemetryEvent) => void,
   onError?: (err: Event) => void,
+  onOpen?: () => void,
 ): () => void {
   const es = new EventSource(`${API_BASE}/api/v1/telemetry/stream`);
+
+  es.onopen = () => {
+    if (onOpen) onOpen();
+  };
 
   es.addEventListener('telemetry', (msg: MessageEvent) => {
     try {
@@ -300,7 +315,7 @@ export function subscribeTelemetryStream(
   });
 
   es.addEventListener('ping', () => {
-    // Keep-alive from server, no action needed
+    if (onOpen) onOpen();
   });
 
   es.onerror = (err) => {

@@ -30,17 +30,22 @@ use notify::{Event, EventKind, RecursiveMode, Watcher as _};
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::AppState;
 use crate::services::importer::{expand_tilde, import_batch, is_importable_media};
+use crate::AppState;
 
-/// How often the periodic watched-folder rescan runs.
-const RESCAN_INTERVAL: Duration = Duration::from_secs(60);
+/// How often the periodic watched-folder rescan runs. Live changes are handled
+/// by the `notify` event loop, so the sweep only exists to catch files created
+/// while the app was closed or on mounts that do not emit events.
+const RESCAN_INTERVAL: Duration = Duration::from_secs(300);
 /// Quiet period after the last FS event before the debounced import runs.
 const EVENT_DEBOUNCE: Duration = Duration::from_millis(2000);
 /// Poll cadence of the FS-event debounce loop.
 const EVENT_TICK: Duration = Duration::from_millis(500);
 /// Maximum queued event paths before oldest entries are dropped.
 const EVENT_QUEUE_CAP: usize = 10_000;
+/// Files imported between re-reads of the watched-folder configuration, so a
+/// scan notices a configuration change (e.g. a library reset) while running.
+const IMPORT_SLICE: usize = 64;
 
 /// Outcome counters of the most recent completed scan.
 #[derive(Debug, Default, Clone, Serialize)]
@@ -78,9 +83,11 @@ impl WatcherStatus {
     }
 
     fn note_scan_finish(&self, summary: ScanSummary) {
-        self.total_imported.fetch_add(summary.imported, Ordering::Relaxed);
+        self.total_imported
+            .fetch_add(summary.imported, Ordering::Relaxed);
         *self.last_summary.lock().unwrap() = Some(summary);
-        self.last_scan_finished_ms.store(now_ms(), Ordering::Relaxed);
+        self.last_scan_finished_ms
+            .store(now_ms(), Ordering::Relaxed);
         self.is_scanning.store(false, Ordering::Relaxed);
     }
 }
@@ -94,7 +101,9 @@ static WATCHER: OnceLock<Arc<WatcherStatus>> = OnceLock::new();
 
 /// handle - The process-wide watcher status (initializes on first use).
 fn handle() -> Arc<WatcherStatus> {
-    WATCHER.get_or_init(|| Arc::new(WatcherStatus::default())).clone()
+    WATCHER
+        .get_or_init(|| Arc::new(WatcherStatus::default()))
+        .clone()
 }
 
 /// JSON snapshot of watcher state for the settings UI.
@@ -134,6 +143,31 @@ pub fn request_rescan() {
     handle().rescan_notify.notify_one();
 }
 
+/// clear_watch_config - Forgets the watch-folder configuration and resets the
+/// scan counters.
+///
+/// Called by the library reset. Leaving `watched_folders` registered would have
+/// the indexer re-import every file it can see on the next scan — and again at
+/// every startup — so the reset would silently undo itself. Removing the keys
+/// restores the fresh-install default: nothing watched, and `sync_enabled`
+/// back to its default of on, which with no folders means no scan runs.
+pub async fn clear_watch_config(db: &crate::db::DbPool) -> Result<(), sqlx::Error> {
+    for key in ["watched_folders", "excluded_folders", "sync_enabled"] {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(key)
+            .execute(db)
+            .await?;
+    }
+
+    // The last scan's totals describe a library that no longer exists.
+    let h = handle();
+    h.total_imported.store(0, Ordering::Relaxed);
+    h.last_scan_started_ms.store(0, Ordering::Relaxed);
+    h.last_scan_finished_ms.store(0, Ordering::Relaxed);
+    *h.last_summary.lock().unwrap() = None;
+    Ok(())
+}
+
 /// Snapshot of watch-folder settings read from the `settings` table.
 #[derive(Debug, Clone, PartialEq)]
 struct WatchConfig {
@@ -145,13 +179,12 @@ struct WatchConfig {
 /// Reads watched/excluded folders + the sync toggle from the settings table.
 async fn read_watch_config(db: &crate::db::DbPool) -> WatchConfig {
     async fn read_list(db: &crate::db::DbPool, key: &str) -> Vec<PathBuf> {
-        let stored: Option<String> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-                .bind(key)
-                .fetch_optional(db)
-                .await
-                .ok()
-                .flatten();
+        let stored: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
 
         stored
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -168,15 +201,14 @@ async fn read_watch_config(db: &crate::db::DbPool) -> WatchConfig {
 
     let watched = read_list(db, "watched_folders").await;
     let excluded = read_list(db, "excluded_folders").await;
-    let sync_enabled: bool = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM settings WHERE key = 'sync_enabled'",
-    )
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten()
-    .map(|v| v == "true")
-    .unwrap_or(true);
+    let sync_enabled: bool =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'sync_enabled'")
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|v| v == "true")
+            .unwrap_or(true);
 
     WatchConfig {
         sync_enabled,
@@ -230,14 +262,13 @@ pub fn collect_media_files(dir: &Path, excluded: &[PathBuf], out: &mut Vec<PathB
 
 /// Drops paths that are already indexed. Returns the remaining new files.
 async fn filter_unindexed(db: &crate::db::DbPool, files: Vec<PathBuf>) -> Vec<PathBuf> {
-    let existing: HashSet<String> =
-        sqlx::query_as::<_, (String,)>("SELECT path FROM photos")
-            .fetch_all(db)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(p,)| p)
-            .collect();
+    let existing: HashSet<String> = sqlx::query_as::<_, (String,)>("SELECT path FROM photos")
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(p,)| p)
+        .collect();
     files
         .into_iter()
         .filter(|p| !existing.contains(&p.to_string_lossy().to_string()))
@@ -270,15 +301,23 @@ pub async fn run_scan(state: &AppState, manual: bool) {
     }
     status.note_scan_start();
 
-    let mut files = Vec::new();
-    for dir in &cfg.watched {
-        if dir.is_dir() {
-            collect_media_files(dir, &cfg.excluded, &mut files);
-        } else if dir.is_file() && is_importable_media(dir) {
-            // Tolerate a file path accidentally saved as a watched "folder".
-            files.push(dir.clone());
+    // Directory walking is blocking I/O; keep it off the async workers.
+    let watched = cfg.watched.clone();
+    let excluded = cfg.excluded.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        for dir in &watched {
+            if dir.is_dir() {
+                collect_media_files(dir, &excluded, &mut files);
+            } else if dir.is_file() && is_importable_media(dir) {
+                // Tolerate a file path accidentally saved as a watched "folder".
+                files.push(dir.clone());
+            }
         }
-    }
+        files
+    })
+    .await
+    .unwrap_or_default();
 
     let files = filter_unindexed(&state.db, files).await;
     let total = files.len();
@@ -293,15 +332,32 @@ pub async fn run_scan(state: &AppState, manual: bool) {
             total,
             if manual { " (manual)" } else { "" }
         );
-        let stats = import_batch(state, &files).await;
-        summary.imported = stats.imported as u64;
-        summary.skipped = stats.skipped as u64;
-        summary.failed = stats.failed as u64;
+        // Imported in slices, re-reading the watched-folder configuration
+        // between them. A library reset clears `watched_folders` while a scan
+        // may already be walking; without the re-check the rest of the scan
+        // would re-import the library right after the reset's DELETEs commit,
+        // silently undoing the reset.
+        for slice in files.chunks(IMPORT_SLICE) {
+            let live = read_watch_config(&state.db).await;
+            if live.watched.is_empty() {
+                tracing::info!(
+                    "watcher: watched folders were cleared mid-scan; stopping after {} of {} file(s)",
+                    summary.imported + summary.skipped + summary.failed,
+                    total
+                );
+                break;
+            }
+            let stats = import_batch(state, slice).await;
+            summary.imported += stats.imported as u64;
+            summary.skipped += stats.skipped as u64;
+            summary.failed += stats.failed as u64;
+        }
+
         tracing::info!(
             "watcher: scan finished: {} imported, {} skipped, {} failed",
-            stats.imported,
-            stats.skipped,
-            stats.failed
+            summary.imported,
+            summary.skipped,
+            summary.failed
         );
     }
     status.note_scan_finish(summary);

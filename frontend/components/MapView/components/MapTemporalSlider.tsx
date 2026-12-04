@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { startTransition, useEffect, useState } from 'react';
 
 interface MapTemporalSliderProps {
   minTimestamp: number;
@@ -24,7 +24,7 @@ function formatDate(timestamp: number) {
 /**
  * MapTemporalSlider - Renders map temporal slider.
  */
-export const MapTemporalSlider: React.FC<MapTemporalSliderProps> = ({
+export const MapTemporalSlider: React.FC<MapTemporalSliderProps> = React.memo(({
   minTimestamp,
   maxTimestamp,
   startTimestamp,
@@ -35,10 +35,47 @@ export const MapTemporalSlider: React.FC<MapTemporalSliderProps> = ({
   onEndChange,
   onReset,
 }) => {
+  const [localStart, setLocalStart] = useState(startTimestamp);
+  const [localEnd, setLocalEnd] = useState(endTimestamp);
+
+  useEffect(() => {
+    setLocalStart(startTimestamp);
+  }, [startTimestamp]);
+
+  useEffect(() => {
+    setLocalEnd(endTimestamp);
+  }, [endTimestamp]);
+
   const range = Math.max(1, maxTimestamp - minTimestamp);
-  const startPct = ((startTimestamp - minTimestamp) / range) * 100;
-  const endPct = ((endTimestamp - minTimestamp) / range) * 100;
-  const isFiltered = startTimestamp !== minTimestamp || endTimestamp !== maxTimestamp;
+  const startPct = ((localStart - minTimestamp) / range) * 100;
+  const endPct = ((localEnd - minTimestamp) / range) * 100;
+  const isFiltered = localStart !== minTimestamp || localEnd !== maxTimestamp;
+
+  const handleStartChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const val = Number(event.target.value);
+    const clamped = Math.min(val, localEnd);
+    setLocalStart(clamped);
+    startTransition(() => {
+      onStartChange(clamped);
+    });
+  };
+
+  const handleEndChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const val = Number(event.target.value);
+    const clamped = Math.max(val, localStart);
+    setLocalEnd(clamped);
+    startTransition(() => {
+      onEndChange(clamped);
+    });
+  };
+
+  const handleReset = () => {
+    setLocalStart(minTimestamp);
+    setLocalEnd(maxTimestamp);
+    startTransition(() => {
+      onReset();
+    });
+  };
 
   return (
     <div className="absolute inset-x-6 bottom-6 z-[990] mx-auto max-w-xl pointer-events-none">
@@ -50,7 +87,7 @@ export const MapTemporalSlider: React.FC<MapTemporalSliderProps> = ({
               Temporal Range Filter
             </div>
             <p className="mt-1 text-sm font-serif text-white">
-              {formatDate(startTimestamp)} <span className="text-[#e5a93c] font-mono text-xs mx-1">→</span> {formatDate(endTimestamp)}
+              {formatDate(localStart)} <span className="text-[#e5a93c] font-mono text-xs mx-1">→</span> {formatDate(localEnd)}
             </p>
             <p className="mt-0.5 text-xs font-mono text-zinc-400">
               Showing <span className="text-[#f5f0ed] font-medium">{filteredCount}</span> of {totalCount} geotagged photos
@@ -58,7 +95,7 @@ export const MapTemporalSlider: React.FC<MapTemporalSliderProps> = ({
           </div>
           <button
             type="button"
-            onClick={onReset}
+            onClick={handleReset}
             disabled={!isFiltered}
             className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-all ${
               isFiltered
@@ -83,20 +120,24 @@ export const MapTemporalSlider: React.FC<MapTemporalSliderProps> = ({
             type="range"
             min={minTimestamp}
             max={maxTimestamp}
-            value={startTimestamp}
-            onChange={(event) => onStartChange(Number(event.target.value))}
-            className="absolute inset-0 h-8 w-full appearance-none bg-transparent temporal-slider pointer-events-auto cursor-pointer"
+            value={localStart}
+            onChange={handleStartChange}
+            aria-label="Filter start date"
+            className="absolute inset-0 h-8 w-full appearance-none bg-transparent temporal-slider temporal-slider-start pointer-events-none"
           />
           <input
             type="range"
             min={minTimestamp}
             max={maxTimestamp}
-            value={endTimestamp}
-            onChange={(event) => onEndChange(Number(event.target.value))}
-            className="absolute inset-0 h-8 w-full appearance-none bg-transparent temporal-slider pointer-events-auto cursor-pointer"
+            value={localEnd}
+            onChange={handleEndChange}
+            aria-label="Filter end date"
+            className="absolute inset-0 h-8 w-full appearance-none bg-transparent temporal-slider temporal-slider-end pointer-events-none"
           />
         </div>
       </div>
     </div>
   );
-};
+});
+
+MapTemporalSlider.displayName = 'MapTemporalSlider';

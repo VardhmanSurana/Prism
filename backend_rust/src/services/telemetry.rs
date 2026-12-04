@@ -109,7 +109,16 @@ impl TelemetryService {
     /// Log a batch of telemetry events within a single database transaction
     pub async fn log_events_batch(
         &self,
-        events: Vec<(String, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<f64>)>,
+        events: Vec<(
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<f64>,
+        )>,
     ) -> Result<i64, sqlx::Error> {
         if events.is_empty() {
             return Ok(0);
@@ -118,7 +127,9 @@ impl TelemetryService {
         let mut tx = self.db.begin().await?;
         let mut count = 0i64;
 
-        for (source, session_id, event_type, component, action, metadata, status, duration_ms) in events {
+        for (source, session_id, event_type, component, action, metadata, status, duration_ms) in
+            events
+        {
             let now = Utc::now().to_rfc3339();
             let status_val = status.as_deref().unwrap_or("ok");
 
@@ -178,10 +189,11 @@ impl TelemetryService {
 
     /// Get telemetry summary with stats
     pub async fn get_summary(&self) -> Result<TelemetrySummary, sqlx::Error> {
-        let total_events: i64 = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM telemetry_events")
-            .fetch_one(&self.db)
-            .await
-            .unwrap_or(0);
+        let total_events: i64 =
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM telemetry_events")
+                .fetch_one(&self.db)
+                .await
+                .unwrap_or(0);
 
         let session_count: i64 = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(DISTINCT session_id) FROM telemetry_events WHERE session_id IS NOT NULL AND session_id != ''"
@@ -191,14 +203,14 @@ impl TelemetryService {
         .unwrap_or(0);
 
         let error_count: i64 = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM telemetry_events WHERE status = 'error'"
+            "SELECT COUNT(*) FROM telemetry_events WHERE status = 'error'",
         )
         .fetch_one(&self.db)
         .await
         .unwrap_or(0);
 
         let warning_count: i64 = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM telemetry_events WHERE status = 'warning'"
+            "SELECT COUNT(*) FROM telemetry_events WHERE status = 'warning'",
         )
         .fetch_one(&self.db)
         .await
@@ -217,7 +229,7 @@ impl TelemetryService {
             .unwrap()
             .to_rfc3339();
         let recent_count: i64 = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM telemetry_events WHERE created_at >= ?"
+            "SELECT COUNT(*) FROM telemetry_events WHERE created_at >= ?",
         )
         .bind(one_minute_ago)
         .fetch_one(&self.db)
@@ -267,7 +279,7 @@ mod tests {
                 status TEXT DEFAULT 'ok',
                 duration_ms REAL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            );"
+            );",
         )
         .execute(&pool)
         .await
@@ -352,5 +364,3 @@ mod tests {
         assert_eq!(summary.avg_latency_ms, 30.0);
     }
 }
-
-

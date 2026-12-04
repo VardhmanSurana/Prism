@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ArrowLeft, Check, X, HelpCircle } from 'lucide-react';
+import { ArrowLeft, Check, X, HelpCircle, Trash2 } from 'lucide-react';
 import { resolveUrl } from '../../constants';
 import { Photo } from '../../types';
 import { PhotoGrid } from '../PhotoGrid';
@@ -14,6 +14,7 @@ interface PersonDetailProps {
   onBack: () => void;
   onPhotoClick: (photo: Photo) => void;
   onRefreshPhotos?: () => void;
+  onDelete?: (person: Person) => Promise<void> | void;
 }
 
 /**
@@ -26,10 +27,12 @@ export const PersonDetail: React.FC<PersonDetailProps> = ({
   onBack,
   onPhotoClick,
   onRefreshPhotos,
+  onDelete,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { pendingFaces, submitFeedback } = usePendingFaces(person.id);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const { logAction } = useTelemetry();
 
   const handleDecision = async (pendingId: number, decision: 'same' | 'different') => {
@@ -40,6 +43,22 @@ export const PersonDetail: React.FC<PersonDetailProps> = ({
       onRefreshPhotos?.();
     }
     setResolvingId(null);
+  };
+
+  const handleDelete = async () => {
+    const confirmed = window.confirm(
+      `Remove ${person.name} from People? The detections behind this identity will be marked as not-a-face and never re-clustered. Photos are not deleted.`
+    );
+    if (!confirmed) return;
+    logAction('PeopleView', 'person_delete', { personId: person.id, personName: person.name });
+    setIsDeleting(true);
+    try {
+      await onDelete?.(person);
+    } catch (e) {
+      console.error('Failed to delete person', e);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   const currentPending = pendingFaces[0];
@@ -84,6 +103,17 @@ export const PersonDetail: React.FC<PersonDetailProps> = ({
                 Archival Identity Portfolio · On-device biometric cluster
               </p>
             </div>
+          </div>
+          <div className="flex items-center">
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={isDeleting}
+              className="p-2.5 rounded-full bg-[#1d1b1a] hover:bg-[#3a2320] text-[#a8a29e] hover:text-[#e7a49a] border border-white/[0.06] transition-colors cursor-pointer disabled:opacity-50"
+              title={`Remove ${person.name} from People`}
+            >
+              <Trash2 size={16} />
+            </button>
           </div>
         </div>
       </div>

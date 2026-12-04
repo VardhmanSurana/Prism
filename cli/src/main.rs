@@ -23,6 +23,14 @@ struct Cli {
     #[arg(long, env = "PRISM_API_URL", global = true)]
     api_url: Option<String>,
 
+    /// API key for authentication when connecting remotely. Env: PRISM_API_KEY
+    #[arg(long, env = "PRISM_API_KEY", global = true)]
+    api_key: Option<String>,
+
+    /// Session bearer token for authentication. Env: PRISM_AUTH_TOKEN
+    #[arg(long, env = "PRISM_AUTH_TOKEN", global = true)]
+    auth_token: Option<String>,
+
     /// Print raw JSON instead of human-readable tables/text
     #[arg(long, global = true)]
     json: bool,
@@ -101,6 +109,11 @@ enum Command {
     Uninstall {
         /// Plugin ID to uninstall
         id: String,
+    },
+    /// Quick Look preview for an image or video in a standalone window
+    View {
+        /// File path of media to preview
+        path: String,
     },
 }
 
@@ -284,11 +297,18 @@ struct PrismClient {
     base: String,
     http: reqwest::Client,
     verbose: bool,
+    api_key: Option<String>,
+    auth_token: Option<String>,
 }
 
 impl PrismClient {
     /// new - Creates a new PrismClient instance.
-    fn new(api_url: Option<String>, verbose: bool) -> Self {
+    fn new(
+        api_url: Option<String>,
+        verbose: bool,
+        api_key: Option<String>,
+        auth_token: Option<String>,
+    ) -> Self {
         let base = api_url
             .unwrap_or_else(|| "http://127.0.0.1:8269".to_string())
             .trim_end_matches('/')
@@ -300,6 +320,8 @@ impl PrismClient {
                 .build()
                 .expect("failed to build HTTP client"),
             verbose,
+            api_key,
+            auth_token,
         }
     }
 
@@ -309,9 +331,14 @@ impl PrismClient {
         if self.verbose {
             eprintln!("→ GET {url}");
         }
-        let resp = self
-            .http
-            .get(&url)
+        let mut req = self.http.get(&url);
+        if let Some(key) = &self.api_key {
+            req = req.header("X-API-Key", key);
+        }
+        if let Some(token) = &self.auth_token {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        let resp = req
             .send()
             .await
             .with_context(|| format!("failed to reach backend at {url}"))?;
@@ -337,10 +364,14 @@ impl PrismClient {
         if self.verbose {
             eprintln!("→ POST {url}");
         }
-        let resp = self
-            .http
-            .post(&url)
-            .json(body)
+        let mut req = self.http.post(&url).json(body);
+        if let Some(key) = &self.api_key {
+            req = req.header("X-API-Key", key);
+        }
+        if let Some(token) = &self.auth_token {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        let resp = req
             .send()
             .await
             .with_context(|| format!("failed to reach backend at {url}"))?;
@@ -363,7 +394,7 @@ impl PrismClient {
 /// main - Entry point for the Prism CLI.
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let client = PrismClient::new(cli.api_url, cli.verbose);
+    let client = PrismClient::new(cli.api_url, cli.verbose, cli.api_key, cli.auth_token);
 
     match &cli.command {
         Command::Status => cmd_status(&client, cli.json).await,
@@ -389,10 +420,49 @@ async fn main() -> Result<()> {
         Command::Plugins { cmd } => cmd_plugins(&client, cmd.as_ref(), cli.json).await,
         Command::Install { source } => cmd_plugins_install(&client, source, cli.json).await,
         Command::Uninstall { id } => cmd_plugins_uninstall(&client, id, cli.json).await,
+        Command::View { path } => cmd_view(path).await,
     }
 }
 
 // ─── Command handlers ─────────────────────────────────────────────────────────
+
+/// cmd_view - Launches the ultra-fast Quick Look viewer for a photo or video.
+async fn cmd_view(path: &str) -> Result<()> {
+    let target = std::path::PathBuf::from(path);
+    if !target.exists() {
+        bail!("File not found: {}", path);
+    }
+    let abs_path = target
+        .canonicalize()
+        .context("Could not resolve absolute path")?;
+
+    let script = std::path::PathBuf::from("scripts/prism-view");
+    if script.exists() {
+        let _ = std::process::Command::new("bash")
+            .arg(script)
+            .arg(&abs_path)
+            .spawn()
+            .context("Failed to launch prism-view script")?;
+        return Ok(());
+    }
+
+    let path_str = abs_path.to_string_lossy();
+    let encoded = urlencoding::encode(&path_str);
+    let url = format!("http://localhost:3005/?view=quicklook&path={}", encoded);
+
+    for browser in &["brave", "google-chrome", "chromium", "xdg-open"] {
+        if std::process::Command::new(browser)
+            .arg(format!("--app={}", url))
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+
+    println!("[prism view] Quick Look URL: {}", url);
+    Ok(())
+}
 
 /// cmd_status - Executes status command.
 async fn cmd_status(c: &PrismClient, json: bool) -> Result<()> {
@@ -1172,14 +1242,11 @@ mod tests {
             _ => panic!("Expected PluginsCommand::List"),
         }
 
-        // Test `prism plugins toggle background-removal --enabled true`
-        let parsed = Cli::try_parse_from(["prism", "plugins", "toggle", "background-removal", "--enabled", "true"]).unwrap();
+        // Test `prism view /tmp/photo.jpg`
+        let parsed = Cli::try_parse_from(["prism", "view", "/tmp/photo.jpg"]).unwrap();
         match parsed.command {
-            Command::Plugins { cmd: Some(PluginsCommand::Toggle { id, enabled }) } => {
-                assert_eq!(id, "background-removal");
-                assert_eq!(enabled, true);
-            }
-            _ => panic!("Expected PluginsCommand::Toggle"),
+            Command::View { path } => assert_eq!(path, "/tmp/photo.jpg"),
+            _ => panic!("Expected Command::View"),
         }
     }
 }

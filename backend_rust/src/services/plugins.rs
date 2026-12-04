@@ -1,8 +1,8 @@
-use std::fs;
-use std::path::{Path, PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,7 +96,10 @@ pub struct PluginManager {
 impl PluginManager {
     pub fn new(plugins_dir: PathBuf, packs_dir: PathBuf, models_dir: PathBuf) -> Self {
         if let Err(e) = fs::create_dir_all(&plugins_dir) {
-            warn!("Failed to create plugins directory {:?}: {}", plugins_dir, e);
+            warn!(
+                "Failed to create plugins directory {:?}: {}",
+                plugins_dir, e
+            );
         }
         Self {
             plugins_dir,
@@ -128,10 +131,9 @@ impl PluginManager {
         };
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("tsx"))
-            {
+            if p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("tsx")
+            }) {
                 return true;
             }
         }
@@ -251,7 +253,10 @@ impl PluginManager {
     }
 
     /// Helper that delegates to `install_from_source`.
-    pub async fn install_plugin(&self, plugin_id_or_source: &str) -> Result<InstalledPlugin, String> {
+    pub async fn install_plugin(
+        &self,
+        plugin_id_or_source: &str,
+    ) -> Result<InstalledPlugin, String> {
         self.install_from_source(InstallPluginRequest {
             source: plugin_id_or_source.to_string(),
             manifest: None,
@@ -261,15 +266,19 @@ impl PluginManager {
     }
 
     /// Resolves manifest and code from catalog, local file/directory, or GitHub/HTTP URL.
-    async fn resolve_source(&self, source: &str) -> Result<(PluginManifest, Option<String>), String> {
+    async fn resolve_source(
+        &self,
+        source: &str,
+    ) -> Result<(PluginManifest, Option<String>), String> {
         let trimmed = source.trim();
 
         // 1. Check if source matches built-in catalog ID or `<id>.json`
-        let clean_stem = trimmed
-            .trim_end_matches(".json")
-            .trim_end_matches(".JSON");
+        let clean_stem = trimmed.trim_end_matches(".json").trim_end_matches(".JSON");
         let catalog = Self::builtin_catalog_definitions();
-        if let Some(item) = catalog.into_iter().find(|c| c.id == trimmed || c.id == clean_stem) {
+        if let Some(item) = catalog
+            .into_iter()
+            .find(|c| c.id == trimmed || c.id == clean_stem)
+        {
             return Ok((item.manifest, item.bundled_code));
         }
 
@@ -301,8 +310,9 @@ impl PluginManager {
                 // It's a local JSON file (e.g. background-removal.json or plugin.json)
                 let content = fs::read_to_string(local_path)
                     .map_err(|e| format!("Failed to read {:?}: {}", local_path, e))?;
-                let manifest: PluginManifest = serde_json::from_str(&content)
-                    .map_err(|e| format!("Invalid plugin manifest JSON in {:?}: {}", local_path, e))?;
+                let manifest: PluginManifest = serde_json::from_str(&content).map_err(|e| {
+                    format!("Invalid plugin manifest JSON in {:?}: {}", local_path, e)
+                })?;
 
                 let parent = local_path.parent().unwrap_or_else(|| Path::new("."));
                 let entry_file = manifest.entrypoint.as_deref().unwrap_or("index.js");
@@ -444,11 +454,16 @@ impl PluginManager {
             if let Ok(config_json) = serde_json::to_string_pretty(&config) {
                 let _ = fs::write(plugin_dir.join("config.json"), config_json);
             }
-            fs::write(plugin_dir.join(".uninstalled"), b"1")
-                .map_err(|e| format!("Failed to mark plugin '{}' as uninstalled: {}", plugin_id, e))?;
+            fs::write(plugin_dir.join(".uninstalled"), b"1").map_err(|e| {
+                format!(
+                    "Failed to mark plugin '{}' as uninstalled: {}",
+                    plugin_id, e
+                )
+            })?;
         } else {
-            fs::remove_dir_all(&plugin_dir)
-                .map_err(|e| format!("Failed to remove plugin directory {:?}: {}", plugin_dir, e))?;
+            fs::remove_dir_all(&plugin_dir).map_err(|e| {
+                format!("Failed to remove plugin directory {:?}: {}", plugin_dir, e)
+            })?;
         }
 
         info!("Successfully uninstalled plugin '{}'", plugin_id);
@@ -465,8 +480,8 @@ impl PluginManager {
         let manifest_path = plugin_dir.join("plugin.json");
         let content = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("Failed to read plugin.json: {}", e))?;
-        let manifest: PluginManifest = serde_json::from_str(&content)
-            .map_err(|e| format!("Invalid plugin.json: {}", e))?;
+        let manifest: PluginManifest =
+            serde_json::from_str(&content).map_err(|e| format!("Invalid plugin.json: {}", e))?;
 
         let config_path = plugin_dir.join("config.json");
         let mut config: PluginConfig = if config_path.exists() {
@@ -516,8 +531,8 @@ impl PluginManager {
         let manifest_path = plugin_dir.join("plugin.json");
         let content = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("Failed to read plugin.json: {}", e))?;
-        let manifest: PluginManifest = serde_json::from_str(&content)
-            .map_err(|e| format!("Invalid plugin.json: {}", e))?;
+        let manifest: PluginManifest =
+            serde_json::from_str(&content).map_err(|e| format!("Invalid plugin.json: {}", e))?;
 
         let config_path = plugin_dir.join("config.json");
         let mut config: PluginConfig = if config_path.exists() {
@@ -548,7 +563,11 @@ impl PluginManager {
     }
 
     /// Saves a custom thumbnail image for a plugin to `plugins/<id>/assets/thumbnail.png`.
-    pub fn save_thumbnail(&self, plugin_id: &str, image_bytes: &[u8]) -> Result<InstalledPlugin, String> {
+    pub fn save_thumbnail(
+        &self,
+        plugin_id: &str,
+        image_bytes: &[u8],
+    ) -> Result<InstalledPlugin, String> {
         Self::validate_plugin_id(plugin_id)?;
         let plugin_dir = self.plugins_dir.join(plugin_id);
         if !plugin_dir.exists() || plugin_dir.join(".uninstalled").exists() {
@@ -571,10 +590,22 @@ impl PluginManager {
         };
 
         if let serde_json::Value::Object(ref mut map) = config.settings {
-            map.insert("thumbnail_url".to_string(), serde_json::Value::String(format!("/api/v1/plugins/{}/assets/thumbnail.png", plugin_id)));
+            map.insert(
+                "thumbnail_url".to_string(),
+                serde_json::Value::String(format!(
+                    "/api/v1/plugins/{}/assets/thumbnail.png",
+                    plugin_id
+                )),
+            );
         } else {
             let mut map = serde_json::Map::new();
-            map.insert("thumbnail_url".to_string(), serde_json::Value::String(format!("/api/v1/plugins/{}/assets/thumbnail.png", plugin_id)));
+            map.insert(
+                "thumbnail_url".to_string(),
+                serde_json::Value::String(format!(
+                    "/api/v1/plugins/{}/assets/thumbnail.png",
+                    plugin_id
+                )),
+            );
             config.settings = serde_json::Value::Object(map);
         }
 
@@ -646,6 +677,48 @@ impl PluginManager {
     /// Built-in catalog definitions (similar to Jellyfin's official repository catalog).
     fn builtin_catalog_definitions() -> Vec<PluginCatalogItem> {
         vec![
+            PluginCatalogItem {
+                id: "corridorkey-keyer".to_string(),
+                name: "CorridorKey Neural Keyer".to_string(),
+                version: "1.0.0".to_string(),
+                author: "Prism Video Lab".to_string(),
+                description: "Green/blue screen keying with CorridorKey's neural matte engine. Installs the engine at runtime and renders per-clip alpha mattes with despill.".to_string(),
+                category: "Video & Post-Production".to_string(),
+                icon: "KeyRound".to_string(),
+                is_installed: false,
+                is_active: false,
+                size_display: "~3 GB (engine + weights)".to_string(),
+                tags: vec!["video".to_string(), "chroma-key".to_string(), "matte".to_string(), "despill".to_string(), "neural".to_string()],
+                bundled_code: Some(r#"/**
+ * Prism Plugin: corridorkey-keyer
+ * Entrypoint: entrypoint.js
+ */
+export default {
+  id: "corridorkey-keyer",
+  name: "CorridorKey Neural Keyer",
+  version: "1.0.0",
+  initialize(context) {
+    console.log("[Plugin: corridorkey-keyer] Initialized neural keyer.");
+    if (context && context.registerTool) {
+      context.registerTool({ id: "video-keying", name: "Neural Key", icon: "KeyRound" });
+    }
+  }
+};
+"#.to_string()),
+                manifest: PluginManifest {
+                    id: "corridorkey-keyer".to_string(),
+                    name: "CorridorKey Neural Keyer".to_string(),
+                    version: "1.0.0".to_string(),
+                    author: "Prism Video Lab".to_string(),
+                    description: "Green/blue screen keying with CorridorKey's neural matte engine. Generates per-clip alpha mattes and despilled foreground plates on-device.".to_string(),
+                    category: "Video & Post-Production".to_string(),
+                    icon: Some("KeyRound".to_string()),
+                    homepage: Some("https://github.com/nikopueringer/CorridorKey".to_string()),
+                    capabilities: vec!["video-keying".to_string(), "chroma-key".to_string(), "alpha-matte".to_string(), "despill".to_string()],
+                    entrypoint: Some("entrypoint.js".to_string()),
+                    min_app_version: Some("0.1.0".to_string()),
+                },
+            },
             PluginCatalogItem {
                 id: "background-removal".to_string(),
                 name: "AI Background Removal & Cutout Studio".to_string(),

@@ -15,11 +15,10 @@ use crate::AppState;
 
 /// Helper function to retrieve or create the persistent local peer ID in settings table.
 pub async fn get_or_create_local_peer_id(db: &sqlx::SqlitePool) -> String {
-    if let Ok(Some(peer_id)) = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM settings WHERE key = 'local_peer_id'",
-    )
-    .fetch_optional(db)
-    .await
+    if let Ok(Some(peer_id)) =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'local_peer_id'")
+            .fetch_optional(db)
+            .await
     {
         if !peer_id.trim().is_empty() {
             return peer_id;
@@ -84,13 +83,14 @@ pub async fn pair_with_peer(
         .unwrap_or_else(|| "desktop".to_string());
 
     // Validate PIN if set in local settings
-    if let Ok(Some(expected_pin)) = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM settings WHERE key = 'lan_sync_pin'",
-    )
-    .fetch_optional(&state.db)
-    .await
+    if let Ok(Some(expected_pin)) =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'lan_sync_pin'")
+            .fetch_optional(&state.db)
+            .await
     {
-        if !expected_pin.trim().is_empty() && !crate::routes::constant_time_eq_str(&pin, &expected_pin) {
+        if !expected_pin.trim().is_empty()
+            && !crate::routes::constant_time_eq_str(&pin, &expected_pin)
+        {
             return Err((StatusCode::BAD_REQUEST, "Invalid pairing PIN".to_string()));
         }
     }
@@ -138,13 +138,14 @@ pub async fn handle_pair_request(
     Json(payload): Json<PairIncomingRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     // Validate PIN if set in settings
-    if let Ok(Some(expected_pin)) = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM settings WHERE key = 'lan_sync_pin'",
-    )
-    .fetch_optional(&state.db)
-    .await
+    if let Ok(Some(expected_pin)) =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'lan_sync_pin'")
+            .fetch_optional(&state.db)
+            .await
     {
-        if !expected_pin.trim().is_empty() && !crate::routes::constant_time_eq_str(&payload.pin, &expected_pin) {
+        if !expected_pin.trim().is_empty()
+            && !crate::routes::constant_time_eq_str(&payload.pin, &expected_pin)
+        {
             return Ok(Json(json!({
                 "accepted": false,
                 "error": "Invalid PIN",
@@ -191,20 +192,18 @@ pub async fn initiate_sync(
     State(state): State<Arc<AppState>>,
     Path(peer_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let peer_exists: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM sync_peers WHERE peer_id = ?",
-    )
-    .bind(&peer_id)
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let peer_exists: Option<String> =
+        sqlx::query_scalar("SELECT status FROM sync_peers WHERE peer_id = ?")
+            .bind(&peer_id)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
-    let total_photos: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0",
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let total_photos: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
 
     let sync_job_id = Uuid::new_v4().to_string();
 
@@ -223,12 +222,11 @@ pub async fn initiate_sync(
 pub async fn sync_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let total_photos: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0",
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let total_photos: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
 
     Ok(Json(json!({
         "is_syncing": false,
@@ -249,13 +247,12 @@ pub async fn import_from_peer(
     Path(peer_id): Path<String>,
     Json(payload): Json<ImportRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let peer_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM sync_peers WHERE peer_id = ?",
-    )
-    .bind(&peer_id)
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let peer_status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM sync_peers WHERE peer_id = ?")
+            .bind(&peer_id)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
 
     let photo_ids = payload.photo_ids.unwrap_or_default();
     let count = photo_ids.len();
@@ -343,8 +340,9 @@ pub async fn get_photo_metadata(
 pub async fn get_photo_file(
     State(state): State<Arc<AppState>>,
     Path(photo_id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
-    crate::routes::photos::get_photo_file(State(state), Path(photo_id)).await
+    crate::routes::photos::get_photo_file(State(state), Path(photo_id), headers).await
 }
 
 /// GET /api/v1/lan/nearby — Return live nearby peers discovered via UDP beacon
@@ -387,7 +385,10 @@ pub async fn push_to_peer(
     Json(payload): Json<PushToPeerRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if payload.photo_ids.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "photo_ids cannot be empty".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "photo_ids cannot be empty".to_string(),
+        ));
     }
 
     let client = reqwest::Client::builder()
@@ -395,17 +396,19 @@ pub async fn push_to_peer(
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let target_url = format!("http://{}:{}/api/v1/photos/upload", payload.peer_ip, payload.peer_port);
+    let target_url = format!(
+        "http://{}:{}/api/v1/photos/upload",
+        payload.peer_ip, payload.peer_port
+    );
     let mut transferred = 0;
     let mut errors: Vec<String> = Vec::new();
 
     for id in &payload.photo_ids {
-        let photo_res: Result<crate::models::Photo, _> = sqlx::query_as::<_, crate::models::Photo>(
-            "SELECT * FROM photos WHERE id = ?"
-        )
-        .bind(id)
-        .fetch_one(&state.db)
-        .await;
+        let photo_res: Result<crate::models::Photo, _> =
+            sqlx::query_as::<_, crate::models::Photo>("SELECT * FROM photos WHERE id = ?")
+                .bind(id)
+                .fetch_one(&state.db)
+                .await;
 
         let photo = match photo_res {
             Ok(p) => p,
@@ -459,7 +462,11 @@ pub async fn push_to_peer(
                 if resp.status().is_success() {
                     transferred += 1;
                 } else {
-                    errors.push(format!("Peer returned status {} for photo {}", resp.status(), id));
+                    errors.push(format!(
+                        "Peer returned status {} for photo {}",
+                        resp.status(),
+                        id
+                    ));
                 }
             }
             Err(e) => {

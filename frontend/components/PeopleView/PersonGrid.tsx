@@ -8,7 +8,8 @@ import {
 import { Person } from './types';
 import { PersonCard } from './PersonCard';
 import { useAllPendingFaces } from './hooks';
-import { resolveUrl } from '../../constants';
+import { resolveUrl, API_BASE } from '../../constants';
+import { usePeopleSettingsStore, PeopleDensity } from '../../store/peopleSettingsStore';
 
 interface PersonGridProps {
   people: Person[];
@@ -21,11 +22,21 @@ interface PersonGridProps {
   onCancelRename: () => void;
   onSaveRename: (personId: number | string) => void;
   onEditNameChange: (value: string) => void;
+  onHidePerson?: (person: Person) => Promise<void> | void;
 }
 
 export type CategoryFilter = 'all' | 'favorites' | 'named' | 'unnamed';
 export type SortMode = 'most_photos' | 'name_asc' | 'recently_added';
 export type ViewMode = 'grid' | 'list' | 'cluster';
+
+/**
+ * DENSITY_GRID_CLASSES - Grid column layout per Settings → People density.
+ */
+const DENSITY_GRID_CLASSES: Record<PeopleDensity, string> = {
+  compact: 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 gap-2.5',
+  cozy: 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5',
+  comfortable: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5',
+};
 
 /**
  * isUnnamedPerson - True when the backend has not resolved a real identity name yet.
@@ -54,11 +65,16 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
   onCancelRename,
   onSaveRename,
   onEditNameChange,
+  onHidePerson,
 }) => {
+  // People tab preferences from Settings → People
+  const { minFaces, cardStyle, density, hideUnnamed, showCounts, defaultSort, hiddenPeople } =
+    usePeopleSettingsStore();
+
   // State
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
-  const [sortMode, setSortMode] = useState<SortMode>('most_photos');
+  const [sortMode, setSortMode] = useState<SortMode>(defaultSort);
   const [isSortDropdownOpen, setIsSortDropdownOpen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [isTriageCollapsed, setIsTriageCollapsed] = useState(false);
@@ -109,7 +125,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
   };
 
   const handleDismissTriage = async (pendingId: number) => {
-    await submitFeedback(pendingId, 'different');
+    await submitFeedback(pendingId, 'reject');
     onRefresh();
   };
 
@@ -131,7 +147,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
   const handleDismissUnassigned = async () => {
     const candidate = unassignedFaces[0];
     if (!candidate) return;
-    await submitFeedback(candidate.id, 'same');
+    await submitFeedback(candidate.id, 'reject');
     onRefresh();
   };
 
@@ -142,13 +158,20 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
     }
   };
 
-  const handleTriggerScan = () => {
+  const handleTriggerScan = async () => {
     setIsScanning(true);
-    onRefresh();
-    fetchPendingFaces();
-    setTimeout(() => {
+    try {
+      await fetch(`${API_BASE}/api/v1/people/cluster`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch (err) {
+      console.error('Failed to trigger face clustering', err);
+    } finally {
+      onRefresh();
+      fetchPendingFaces();
       setIsScanning(false);
-    }, 2000);
+    }
   };
 
   // Filter & Sort Logic
@@ -170,6 +193,16 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
       result = result.filter((p) => isUnnamedPerson(p));
     }
 
+    // Settings → People: minimum recognized faces + unnamed visibility + hidden people
+    const hiddenSet = new Set(hiddenPeople.map((h) => h.id));
+    result = result.filter((p) => {
+      if (hiddenSet.has(String(p.uuid || p.id)) || hiddenSet.has(String(p.id))) {
+        return false;
+      }
+      const appearances = (p.photo_count || 0) + (p.video_count || 0);
+      return appearances >= minFaces && (!hideUnnamed || !isUnnamedPerson(p));
+    });
+
     // Sorting
     result.sort((a, b) => {
       if (sortMode === 'most_photos') {
@@ -187,7 +220,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
     });
 
     return result;
-  }, [people, searchQuery, categoryFilter, sortMode, favoriteIds]);
+  }, [people, searchQuery, categoryFilter, sortMode, favoriteIds, minFaces, hideUnnamed]);
 
   const sortLabel = useMemo(() => {
     switch (sortMode) {
@@ -422,7 +455,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
               No identities matching "{searchQuery}" under {categoryFilter}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
+            <div className={`grid ${DENSITY_GRID_CLASSES[density]}`}>
               <AnimatePresence>
                 {filteredAndSortedPeople.map((person) => {
                   const personKey = person.uuid || person.id;
@@ -436,6 +469,8 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                       isEditing={Boolean(isEdit)}
                       editName={isEdit ? editName : ''}
                       isFavorite={isFav}
+                      variant={cardStyle}
+                      showCounts={showCounts}
                       onToggleFavorite={toggleFavorite}
                       onClick={() => onPersonClick(person)}
                       onStartRename={(e) => {
@@ -458,7 +493,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                         console.log('Set cover requested for', p.name);
                       }}
                       onHide={(p) => {
-                        console.log('Hide requested for', p.name);
+                        void onHidePerson?.(p);
                       }}
                     />
                   );
@@ -610,7 +645,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                             type="button"
                             onClick={() => handleDismissTriage(card.id)}
                             className="w-7 h-7 flex items-center justify-center rounded-md bg-[#2c2928] hover:bg-[#93000a]/20 text-[#998f8a] hover:text-[#ffb4ab] transition-colors cursor-pointer"
-                            title="Reject Match"
+                            title="Not a Face"
                           >
                             <X size={14} />
                           </button>

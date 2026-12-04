@@ -15,7 +15,7 @@ import {
   Layers,
   X
 } from 'lucide-react';
-import { API_BASE } from '../../constants';
+import { API_BASE, withMediaToken } from '../../constants';
 
 interface StorageBreakdown {
   originals_bytes: number;
@@ -559,7 +559,7 @@ export const LibraryHealthView: React.FC = () => {
                     <td className="py-2 px-4">
                       <div className="w-9 h-9 rounded-lg bg-[#100e0d] border border-white/5 overflow-hidden flex items-center justify-center">
                         <img
-                          src={`${API_BASE}/thumbnails/${item.id}.jpg`}
+                          src={withMediaToken(`${API_BASE}/thumbnails/${item.id}.jpg`)}
                           alt=""
                           className="w-full h-full object-cover"
                           onError={(e) => {

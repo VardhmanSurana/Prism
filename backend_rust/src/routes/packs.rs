@@ -67,8 +67,11 @@ pub async fn acknowledge_license(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if payload.acknowledged {
         state.pack_manager.acknowledge_license(&payload.model_id);
-        state.model_manager.acknowledge_license(&payload.model_id).await;
-        
+        state
+            .model_manager
+            .acknowledge_license(&payload.model_id)
+            .await;
+
         // Also persist acknowledgment in SQLite settings table so it survives restarts
         let key = format!("pack_ack_{}", payload.model_id);
         let _ = sqlx::query("INSERT INTO settings (key, value) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'")
@@ -87,4 +90,3 @@ pub async fn acknowledge_license(
         })))
     }
 }
-

@@ -19,10 +19,13 @@ const FPS_OPTIONS = [24, 25, 30, 60];
  * SettingsPanel - Renders settings panel.
  */
 export const SettingsPanel: React.FC = () => {
-  const {
-    projectName, projectWidth, projectHeight, projectFps,
-    tracks, bookmarks, duration,
-  } = useNLEStore();
+  const projectName = useNLEStore((s) => s.projectName);
+  const projectWidth = useNLEStore((s) => s.projectWidth);
+  const projectHeight = useNLEStore((s) => s.projectHeight);
+  const projectFps = useNLEStore((s) => s.projectFps);
+  const tracks = useNLEStore((s) => s.tracks);
+  const bookmarks = useNLEStore((s) => s.bookmarks);
+  const duration = useNLEStore((s) => s.duration);
 
   /**
    * totalClips - Performs total clips.

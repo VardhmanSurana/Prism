@@ -8,7 +8,7 @@ import {
   Users,
   Clapperboard,
   Trash2,
-  Palette,
+  Settings,
   SlidersHorizontal,
   Lock,
   Bot,
@@ -67,8 +67,8 @@ const LIBRARY_ITEMS: NavItemData[] = [
 ];
 
 const UTILITIES_ITEMS: NavItemData[] = [
-  { view: 'appearance', icon: Palette, label: 'Appearance' },
-  { view: 'utilities', icon: SlidersHorizontal, label: 'Utilities' },
+  { view: 'settings', icon: Settings, label: 'Settings' },
+  { view: 'utilities', icon: SlidersHorizontal, label: 'System Utilities' },
   { view: 'locked', icon: Lock, label: 'Locked Folder' },
 ];
 

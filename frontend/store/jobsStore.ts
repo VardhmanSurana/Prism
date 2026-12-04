@@ -53,6 +53,38 @@ interface JobsResponse {
   hardware?: HardwareTelemetry | null;
 }
 
+type JobSnapshot = Pick<
+  JobsState,
+  | 'jobs'
+  | 'counts'
+  | 'isWorkerPaused'
+  | 'isWorkerProcessing'
+  | 'pauseReason'
+  | 'pausedStages'
+  | 'hardware'
+  | 'isLoading'
+  | 'error'
+>;
+
+/**
+ * True when a poll returned nothing that subscribers can observe. `/api/v1/jobs`
+ * hands back fresh arrays and objects every time, so committing an identical
+ * snapshot still re-renders every consumer of the store.
+ */
+function isSameSnapshot(prev: JobSnapshot, next: JobSnapshot): boolean {
+  return (
+    prev.isLoading === next.isLoading &&
+    prev.error === next.error &&
+    prev.isWorkerPaused === next.isWorkerPaused &&
+    prev.isWorkerProcessing === next.isWorkerProcessing &&
+    prev.pauseReason === next.pauseReason &&
+    JSON.stringify(prev.jobs) === JSON.stringify(next.jobs) &&
+    JSON.stringify(prev.counts) === JSON.stringify(next.counts) &&
+    JSON.stringify(prev.pausedStages) === JSON.stringify(next.pausedStages) &&
+    JSON.stringify(prev.hardware) === JSON.stringify(next.hardware)
+  );
+}
+
 interface JobsState {
   jobs: BackgroundJob[];
   counts: JobCounts;
@@ -62,6 +94,8 @@ interface JobsState {
   pausedStages: string[];
   hardware: HardwareTelemetry | null;
   isLoading: boolean;
+  /** True once any poll has committed, so later polls stay silent when idle. */
+  loadedOnce: boolean;
   error: string | null;
 
   fetchJobs: (status?: string) => Promise<void>;
@@ -74,6 +108,16 @@ interface JobsState {
   resumeStage: (stage: string) => Promise<void>;
   prioritizeAlbum: (albumId: number) => Promise<boolean>;
 }
+
+/**
+ * Only the newest poll may commit. Generation guards against a slow response
+ * overwriting fresher data; `pollInFlight` prevents overlapping polls, while
+ * `pendingRefresh` coalesces a refresh requested mid-flight (e.g. right after
+ * a mutation) into one follow-up poll instead of dropping it.
+ */
+let pollGeneration = 0;
+let pollInFlight = false;
+let pendingRefresh = false;
 
 export const useJobsStore = create<JobsState>((set, get) => ({
   jobs: [],
@@ -90,10 +134,23 @@ export const useJobsStore = create<JobsState>((set, get) => ({
   pausedStages: [],
   hardware: null,
   isLoading: false,
+  loadedOnce: false,
   error: null,
 
   fetchJobs: async (status?: string) => {
-    set({ isLoading: true, error: null });
+    if (pollInFlight) {
+      // A mutation-triggered refresh must not be lost just because a periodic
+      // poll is still running; schedule one follow-up poll instead.
+      pendingRefresh = true;
+      return;
+    }
+    pollInFlight = true;
+    pendingRefresh = false;
+    const generation = ++pollGeneration;
+
+    // Only the first fetch has a spinner to feed. Committing `isLoading` on every
+    // poll would notify the store twice per interval.
+    if (!get().loadedOnce) set({ isLoading: true, error: null });
     try {
       const url = status
         ? `${API_BASE}/api/v1/jobs?status=${encodeURIComponent(status)}&limit=50`
@@ -101,7 +158,8 @@ export const useJobsStore = create<JobsState>((set, get) => ({
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: JobsResponse = await res.json();
-      set({
+      if (generation !== pollGeneration) return;
+      const next: JobSnapshot = {
         jobs: data.jobs || [],
         counts: data.counts || { pending: 0, processing: 0, completed: 0, failed: 0, cancelled: 0 },
         isWorkerPaused: !!data.is_worker_paused,
@@ -110,10 +168,36 @@ export const useJobsStore = create<JobsState>((set, get) => ({
         pausedStages: data.paused_stages || [],
         hardware: data.hardware || null,
         isLoading: false,
-      });
+        error: null,
+      };
+      const prev = get();
+      // An idle queue answers with a byte-identical payload in fresh object
+      // identities; committing it re-renders every whole-store subscriber.
+      if (!isSameSnapshot(prev, next)) {
+        set({ ...next, loadedOnce: true });
+      } else if (!prev.loadedOnce) {
+        set({ loadedOnce: true });
+      }
     } catch (err: any) {
-      console.error('Failed to fetch jobs:', err);
-      set({ error: err.message || 'Failed to fetch jobs', isLoading: false });
+      if (generation !== pollGeneration) return;
+      const message = err?.message || 'Failed to fetch jobs';
+      const prev = get();
+      // Polling every few seconds while the backend is unreachable would
+      // otherwise print the same error to the console on every tick.
+      if (prev.error !== message) {
+        console.error('Failed to fetch jobs:', err);
+      }
+      if (prev.error !== message || prev.isLoading) {
+        set({ error: message, isLoading: false });
+      }
+    } finally {
+      if (generation === pollGeneration) {
+        pollInFlight = false;
+        if (pendingRefresh) {
+          pendingRefresh = false;
+          void get().fetchJobs();
+        }
+      }
     }
   },
 

@@ -36,7 +36,11 @@ pub fn calculate_auto_enhance(img: &DynamicImage) -> AutoEnhanceParams {
         let delta = max - min;
 
         let v = max * 255.0;
-        let s = if max == 0.0 { 0.0 } else { (delta / max) * 255.0 };
+        let s = if max == 0.0 {
+            0.0
+        } else {
+            (delta / max) * 255.0
+        };
 
         sum_v += v;
         sum_v_sq += v * v;

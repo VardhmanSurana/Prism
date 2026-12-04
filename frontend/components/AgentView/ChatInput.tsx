@@ -8,12 +8,13 @@ interface ChatInputProps {
   onSend: (text?: string, files?: File[]) => void;
   disabled: boolean;
   onActivate?: () => void;
+  placeholder?: string;
 }
 
 /**
  * ChatInput - Renders chat input.
  */
-export const ChatInput: React.FC<ChatInputProps> = ({ value, onChange, onSend, disabled, onActivate }) => {
+export const ChatInput: React.FC<ChatInputProps> = ({ value, onChange, onSend, disabled, onActivate, placeholder }) => {
   const [files, setFiles] = useState<File[]>([]);
 
   /**
@@ -25,14 +26,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({ value, onChange, onSend, d
   };
 
   return (
-    <div className="px-4 pb-4 pt-2">
+    <div className="px-3 pb-3 pt-2">
       <InputMessage
         value={value}
         onValueChange={onChange}
         onSend={handleSend}
         onActivate={onActivate}
 
-        placeholder="Ask Prism to find photos, upload an image to analyze or search..."
+        placeholder={placeholder ?? "Ask Prism to find photos, upload an image to analyze or search..."}
         disabled={disabled}
         files={files}
         onFilesChange={setFiles}

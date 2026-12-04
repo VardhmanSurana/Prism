@@ -9,16 +9,18 @@ interface SettingsState {
   telemetryEnabled: boolean;
   telemetrySampleRate: number;
   telemetryResponseLogging: boolean;
+  /** Last telemetry write failure, cleared by the next successful write. */
+  telemetryError: string | null;
   fetchTelemetrySettings: () => Promise<void>;
-  setTelemetryEnabled: (enabled: boolean) => Promise<void>;
-  setTelemetrySampleRate: (rate: number) => Promise<void>;
-  setTelemetryResponseLogging: (enabled: boolean) => Promise<void>;
+  setTelemetryEnabled: (enabled: boolean) => Promise<boolean>;
+  setTelemetrySampleRate: (rate: number) => Promise<boolean>;
+  setTelemetryResponseLogging: (enabled: boolean) => Promise<boolean>;
 }
 
 /**
  * useSettingsStore - Hook managing settings store.
  */
-export const useSettingsStore = create<SettingsState>((set) => ({
+export const useSettingsStore = create<SettingsState>((set, get) => ({
   isAgentEnabled: true,
   setAgentEnabled: (enabled) => set({ isAgentEnabled: enabled }),
   fetchSettings: async () => {
@@ -36,6 +38,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   telemetryEnabled: true,
   telemetrySampleRate: 10,
   telemetryResponseLogging: false,
+  telemetryError: null,
   fetchTelemetrySettings: async () => {
     try {
       const res = await fetch(`${API_BASE}/api/v1/settings/telemetry`);
@@ -56,51 +59,60 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     }
   },
   setTelemetryEnabled: async (enabled: boolean) => {
-    set({ telemetryEnabled: enabled });
+    const previous = get().telemetryEnabled;
+    set({ telemetryEnabled: enabled, telemetryError: null });
     try {
       const res = await fetch(`${API_BASE}/api/v1/settings/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        set({ telemetryEnabled: data.enabled ?? enabled });
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      set({ telemetryEnabled: data.enabled ?? enabled, telemetryError: null });
+      return true;
     } catch (e) {
       console.error('Failed to save telemetry enabled setting:', e);
+      set({ telemetryEnabled: previous, telemetryError: 'Failed to save telemetry setting' });
+      return false;
     }
   },
   setTelemetrySampleRate: async (rate: number) => {
-    set({ telemetrySampleRate: rate });
+    const previous = get().telemetrySampleRate;
+    set({ telemetrySampleRate: rate, telemetryError: null });
     try {
       const res = await fetch(`${API_BASE}/api/v1/settings/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sample_rate: rate }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        set({ telemetrySampleRate: data.sample_rate ?? rate });
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      set({ telemetrySampleRate: data.sample_rate ?? rate, telemetryError: null });
+      return true;
     } catch (e) {
       console.error('Failed to save telemetry settings:', e);
+      set({ telemetrySampleRate: previous, telemetryError: 'Failed to save telemetry setting' });
+      return false;
     }
   },
   setTelemetryResponseLogging: async (enabled: boolean) => {
-    set({ telemetryResponseLogging: enabled });
+    const previous = get().telemetryResponseLogging;
+    set({ telemetryResponseLogging: enabled, telemetryError: null });
     try {
       const res = await fetch(`${API_BASE}/api/v1/settings/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ response_logging: enabled }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        set({ telemetryResponseLogging: data.response_logging ?? enabled });
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      set({ telemetryResponseLogging: data.response_logging ?? enabled, telemetryError: null });
+      return true;
     } catch (e) {
       console.error('Failed to save telemetry response logging setting:', e);
+      set({ telemetryResponseLogging: previous, telemetryError: 'Failed to save telemetry setting' });
+      return false;
     }
   },
 }));

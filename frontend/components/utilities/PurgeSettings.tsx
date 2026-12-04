@@ -22,9 +22,12 @@ export const PurgeSettings: React.FC<PurgeSettingsProps> = ({
   return (
     <div className="space-y-4">
       <div>
-        <h4 className="font-serif text-lg text-[#f5f0ed] mb-0.5">Remove Monitored Directory from Library</h4>
+        <h4 className="font-serif text-lg text-[#f5f0ed] mb-0.5">Purge a Directory's Records from the Library</h4>
         <p className="text-xs text-[#a8a29e]">
-          Permanently purge indexed photo records and cached thumbnails of a directory from the database. Original source files remain completely untouched on disk.
+          Permanently removes this folder's library records — the folder itself and everything below it:
+          indexed photos, their cached thumbnails and masks, and for locked photos their encrypted copies.
+          Original source files stay untouched on disk. Records come back on the next scan if the folder is
+          still in your watched folders.
         </p>
       </div>
 

@@ -1,10 +1,9 @@
 import React from 'react';
-import type { HardwareTelemetry } from '@/store/jobsStore';
-import type { InferenceSlotStatus } from './useDashboardStats';
+import type { HardwareSnapshot, InferenceSlotStatus } from './useDashboardStats';
 import { Zap } from 'lucide-react';
 
 interface SystemResourceCardProps {
-  hardware: HardwareTelemetry | null;
+  hardware: HardwareSnapshot | null;
   gpuAvailable?: boolean;
   gpuDevice?: string | null;
   inferenceSlot?: InferenceSlotStatus | null;
@@ -166,8 +165,14 @@ export const SystemResourceCard: React.FC<SystemResourceCardProps> = ({
             </span>
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono text-[#78716c] pt-1 border-t border-white/[0.04]">
-            <span>Inference Slot: {inferenceSlot?.busy ? 'Running' : 'Ready'}</span>
-            <span className="text-[#a8a29e]">{inferenceSlot?.held_seconds ? `${inferenceSlot.held_seconds}s active` : '0ms latency'}</span>
+            <span>Inference Slot: {inferenceSlot ? (inferenceSlot.busy ? 'Running' : 'Ready') : 'No telemetry'}</span>
+            <span className="text-[#a8a29e]">
+              {inferenceSlot?.busy && inferenceSlot.held_seconds
+                ? `${inferenceSlot.held_seconds}s held`
+                : inferenceSlot
+                  ? 'Idle'
+                  : '—'}
+            </span>
           </div>
         </div>
       </div>

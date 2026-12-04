@@ -29,10 +29,7 @@ pub async fn google_takeout_import(
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Multipart error: {}", e)))?
     {
-        let name = field
-            .file_name()
-            .unwrap_or("unknown")
-            .to_string();
+        let name = field.file_name().unwrap_or("unknown").to_string();
 
         let data = field
             .bytes()
@@ -70,9 +67,8 @@ pub async fn google_takeout_import(
             || lower.ends_with(".heic")
             || lower.ends_with(".dng");
 
-        let is_video = lower.ends_with(".mp4")
-            || lower.ends_with(".mov")
-            || lower.ends_with(".m4v");
+        let is_video =
+            lower.ends_with(".mp4") || lower.ends_with(".mov") || lower.ends_with(".m4v");
 
         if !is_image && !is_video {
             continue;

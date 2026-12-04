@@ -19,8 +19,7 @@ fn create_single_session(path: &str, tag: &str, gpu_only: bool) -> Result<NamedS
     let session = if gpu_only {
         crate::services::onnx_helper::build_gpu_session(path, tag)?
     } else {
-        crate::services::onnx_helper::build_session(path, tag)
-            .map_err(|e| e.to_string())?
+        crate::services::onnx_helper::build_session(path, tag).map_err(|e| e.to_string())?
     };
 
     let input_name = session
@@ -52,12 +51,16 @@ fn single_session_cache() -> &'static Mutex<SessionCache> {
     SINGLE_SESSION_CACHE.get_or_init(|| Mutex::new(SessionCache::new()))
 }
 
-fn load_single_session(paths: &[&str], tag: &str, gpu_only: bool) -> Result<Arc<SingleSession>, String> {
+fn load_single_session(
+    paths: &[&str],
+    tag: &str,
+    gpu_only: bool,
+) -> Result<Arc<SingleSession>, String> {
     let cache = single_session_cache();
     if let Some(cached) = cache.lock().unwrap().get(tag) {
-        return cached.clone().ok_or_else(|| {
-            format!("{} model failed to load previously; see earlier log", tag)
-        });
+        return cached
+            .clone()
+            .ok_or_else(|| format!("{} model failed to load previously; see earlier log", tag));
     }
 
     let found = paths.iter().find(|p| Path::new(p).exists()).copied();
@@ -73,7 +76,10 @@ fn load_single_session(paths: &[&str], tag: &str, gpu_only: bool) -> Result<Arc<
         },
         None => None,
     };
-    cache.lock().unwrap().insert(tag.to_string(), loaded.clone());
+    cache
+        .lock()
+        .unwrap()
+        .insert(tag.to_string(), loaded.clone());
     loaded.ok_or_else(|| {
         format!(
             "{} unavailable: download the model first (Model Manager). Expected at {}",
@@ -86,7 +92,12 @@ fn load_single_session(paths: &[&str], tag: &str, gpu_only: bool) -> Result<Arc<
 pub fn unload() -> bool {
     single_session_cache()
         .lock()
-        .map(|mut cache| !cache.is_empty() && { cache.clear(); true })
+        .map(|mut cache| {
+            !cache.is_empty() && {
+                cache.clear();
+                true
+            }
+        })
         .unwrap_or(false)
 }
 
@@ -113,12 +124,16 @@ fn from_chw(shape: &[i64], data: &[f32]) -> Result<image::RgbaImage, String> {
     for y in 0..oh {
         for x in 0..ow {
             let i = y * ow + x;
-            out.put_pixel(x as u32, y as u32, image::Rgba([
-                (data[i].clamp(0.0, 1.0) * 255.0) as u8,
-                (data[plane + i].clamp(0.0, 1.0) * 255.0) as u8,
-                (data[2 * plane + i].clamp(0.0, 1.0) * 255.0) as u8,
-                255,
-            ]));
+            out.put_pixel(
+                x as u32,
+                y as u32,
+                image::Rgba([
+                    (data[i].clamp(0.0, 1.0) * 255.0) as u8,
+                    (data[plane + i].clamp(0.0, 1.0) * 255.0) as u8,
+                    (data[2 * plane + i].clamp(0.0, 1.0) * 255.0) as u8,
+                    255,
+                ]),
+            );
         }
     }
     Ok(out)
@@ -132,11 +147,15 @@ pub fn save_back(img: &image::DynamicImage, photo_path: &str) -> Result<(), Stri
         .unwrap_or("jpg")
         .to_lowercase();
     match ext.as_str() {
-        "png" => img.save_with_format(photo_path, image::ImageFormat::Png)
+        "png" => img
+            .save_with_format(photo_path, image::ImageFormat::Png)
             .map_err(|e| format!("Save PNG failed: {}", e)),
-        "webp" => img.save_with_format(photo_path, image::ImageFormat::WebP)
+        "webp" => img
+            .save_with_format(photo_path, image::ImageFormat::WebP)
             .map_err(|e| format!("Save WebP failed: {}", e)),
-        _ => img.to_rgb8().save_with_format(photo_path, image::ImageFormat::Jpeg)
+        _ => img
+            .to_rgb8()
+            .save_with_format(photo_path, image::ImageFormat::Jpeg)
             .map_err(|e| format!("Save JPEG failed: {}", e)),
     }
 }
@@ -189,7 +208,11 @@ impl UpscaleEngine {
         let rgb = if w.max(h) > MAX_SIDE {
             let k = MAX_SIDE as f32 / w.max(h) as f32;
             image::DynamicImage::ImageRgb8(rgb)
-                .resize((w as f32 * k) as u32, (h as f32 * k) as u32, image::imageops::FilterType::Triangle)
+                .resize(
+                    (w as f32 * k) as u32,
+                    (h as f32 * k) as u32,
+                    image::imageops::FilterType::Triangle,
+                )
                 .to_rgb8()
         } else {
             rgb
@@ -229,16 +252,20 @@ impl UpscaleEngine {
             let mut tile = image::RgbImage::new(TILE as u32, TILE as u32);
             for yy in 0..ch {
                 for xx in 0..cw {
-                    tile.put_pixel(xx as u32, yy as u32, *rgb.get_pixel((tx + xx) as u32, (ty + yy) as u32));
+                    tile.put_pixel(
+                        xx as u32,
+                        yy as u32,
+                        *rgb.get_pixel((tx + xx) as u32, (ty + yy) as u32),
+                    );
                 }
             }
 
-            let tensor = ort::value::Value::from_array(to_chw(&tile))
-                .map_err(|e| e.to_string())?;
+            let tensor = ort::value::Value::from_array(to_chw(&tile)).map_err(|e| e.to_string())?;
 
             let input_name = sess_guard.input_name.clone();
             let output_name = sess_guard.output_name.clone();
-            let outputs = sess_guard.session
+            let outputs = sess_guard
+                .session
                 .run(ort::inputs![input_name.as_str() => tensor])
                 .map_err(|e| format!("ESRGAN inference failed: {}", e))?;
             let (shape, data) = outputs[output_name.as_str()]
@@ -263,7 +290,10 @@ impl UpscaleEngine {
             if idx % 5 == 0 || idx == total_tiles - 1 {
                 info!(
                     "[upscale] tile {}/{} @({},{}) done in {:.2}s",
-                    idx + 1, total_tiles, tx, ty,
+                    idx + 1,
+                    total_tiles,
+                    tx,
+                    ty,
                     t0.elapsed().as_secs_f32()
                 );
             }
@@ -271,11 +301,18 @@ impl UpscaleEngine {
 
         let mut result = image::DynamicImage::ImageRgba8(canvas);
         if scale == 2 {
-            result = result.resize_exact(out_w / 2, out_h / 2, image::imageops::FilterType::Triangle);
+            result =
+                result.resize_exact(out_w / 2, out_h / 2, image::imageops::FilterType::Triangle);
         }
         save_back(&result, photo_path)?;
 
-        info!("Upscaled {} → {}x{} (x{})", photo_path, result.width(), result.height(), scale);
+        info!(
+            "Upscaled {} → {}x{} (x{})",
+            photo_path,
+            result.width(),
+            result.height(),
+            scale
+        );
         Ok(serde_json::json!({
             "success": true,
             "path": photo_path,
@@ -310,11 +347,9 @@ impl FaceRestoreEngine {
     ) -> Result<Value, String> {
         let photo = photo_path.to_string();
         let _slot = crate::services::inference_slot::acquire("gfpgan-restore").await;
-        tokio::task::spawn_blocking(move || {
-            Self::get().restore(&photo, &face_boxes, strength)
-        })
-        .await
-        .map_err(|e| format!("Face restore task panicked: {}", e))?
+        tokio::task::spawn_blocking(move || Self::get().restore(&photo, &face_boxes, strength))
+            .await
+            .map_err(|e| format!("Face restore task panicked: {}", e))?
     }
 
     /// Blocking core: run GFPGAN on each detected face crop and paste it back.
@@ -354,21 +389,30 @@ impl FaceRestoreEngine {
             let y0 = (cy - half).max(0);
             let x1 = (cx + half).min(iw);
             let y1 = (cy + half).min(ih);
-            if x1 - x0 < 8 || y1 - y0 < 8 { continue; }
+            if x1 - x0 < 8 || y1 - y0 < 8 {
+                continue;
+            }
 
             // Crop → resize to model input.
             let crop = image::imageops::crop_imm(
-                &out, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32,
-            ).to_image();
+                &out,
+                x0 as u32,
+                y0 as u32,
+                (x1 - x0) as u32,
+                (y1 - y0) as u32,
+            )
+            .to_image();
             let resized = image::DynamicImage::ImageRgba8(crop.clone())
                 .resize_exact(IN as u32, IN as u32, image::imageops::FilterType::Triangle)
                 .to_rgb8();
 
-            let tensor = ort::value::Value::from_array(to_chw(&resized)).map_err(|e| e.to_string())?;
+            let tensor =
+                ort::value::Value::from_array(to_chw(&resized)).map_err(|e| e.to_string())?;
             let (shape, data) = {
                 let input_name = sess_guard.input_name.clone();
                 let output_name = sess_guard.output_name.clone();
-                let outputs = sess_guard.session
+                let outputs = sess_guard
+                    .session
                     .run(ort::inputs![input_name.as_str() => tensor])
                     .map_err(|e| format!("GFPGAN inference failed: {}", e))?;
                 let (s, d) = outputs[output_name.as_str()]
@@ -378,7 +422,11 @@ impl FaceRestoreEngine {
             };
 
             let restored = image::DynamicImage::ImageRgba8(from_chw(&shape, &data)?)
-                .resize_exact((x1 - x0) as u32, (y1 - y0) as u32, image::imageops::FilterType::Triangle)
+                .resize_exact(
+                    (x1 - x0) as u32,
+                    (y1 - y0) as u32,
+                    image::imageops::FilterType::Triangle,
+                )
                 .to_rgba8();
 
             // Paste back with a feathered border so the seam disappears.
@@ -390,7 +438,9 @@ impl FaceRestoreEngine {
                     let fx = (xx.min(cw - 1 - xx) as f32 / feather).clamp(0.0, 1.0);
                     let fy = (yy.min(ch - 1 - yy) as f32 / feather).clamp(0.0, 1.0);
                     let alpha = fx.min(fy) * strength;
-                    if alpha <= 0.0 { continue; }
+                    if alpha <= 0.0 {
+                        continue;
+                    }
                     let rp = restored.get_pixel(xx as u32, yy as u32);
                     let op = out.get_pixel((x0 + xx) as u32, (y0 + yy) as u32);
                     let mixed: image::Rgba<u8> = image::Rgba([
@@ -407,7 +457,11 @@ impl FaceRestoreEngine {
         let result = image::DynamicImage::ImageRgba8(out);
         save_back(&result, photo_path)?;
 
-        info!("Face restore applied {} faces to {}", face_boxes.len(), photo_path);
+        info!(
+            "Face restore applied {} faces to {}",
+            face_boxes.len(),
+            photo_path
+        );
         Ok(serde_json::json!({
             "success": true,
             "path": photo_path,
@@ -438,11 +492,16 @@ mod tests {
             let path = dir.join("sample_upscale.png");
             let mut img = image::RgbaImage::new(256, 256);
             for (x, y, p) in img.enumerate_pixels_mut() {
-                let v = if (x / 16 + y / 16) % 2 == 0 { 200u8 } else { 40 };
+                let v = if (x / 16 + y / 16) % 2 == 0 {
+                    200u8
+                } else {
+                    40
+                };
                 *p = image::Rgba([v, v, v, 255]);
             }
             image::DynamicImage::ImageRgba8(img)
-                .save_with_format(&path, image::ImageFormat::Png).unwrap();
+                .save_with_format(&path, image::ImageFormat::Png)
+                .unwrap();
 
             eprintln!("[test] running ESRGAN x4 pass (GPU)...");
             let res = UpscaleEngine::get()
@@ -452,7 +511,9 @@ mod tests {
             assert_eq!(res["height"], 1024_u64);
 
             // Invalid scale rejected without inference.
-            assert!(UpscaleEngine::get().upscale(path.to_str().unwrap(), 3).is_err());
+            assert!(UpscaleEngine::get()
+                .upscale(path.to_str().unwrap(), 3)
+                .is_err());
             eprintln!("upscale sample OK");
         } else {
             eprintln!("skip: esrgan model not downloaded");
@@ -466,7 +527,8 @@ mod tests {
                 *p = image::Rgba([180, 140, 120, 255]); // skin-ish flat tone
             }
             image::DynamicImage::ImageRgba8(img)
-                .save_with_format(&path, image::ImageFormat::Png).unwrap();
+                .save_with_format(&path, image::ImageFormat::Png)
+                .unwrap();
 
             let res = FaceRestoreEngine::get()
                 .restore(path.to_str().unwrap(), &[[192, 192, 128, 128]], 1.0)

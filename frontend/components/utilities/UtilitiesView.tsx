@@ -1,17 +1,11 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useUtilities } from '../../hooks/utilities';
 import { API_BASE } from '../../constants';
+import { customConfirm } from '../../services/ConfirmService';
 import { 
   LucideIcon,
   HardDrive, 
-  Cpu, 
   Activity, 
-  Folder,
-  Users,
-  Trash2,
-  Sparkles,
-  Package,
-  Settings,
   Radio,
   Download,
   Search,
@@ -21,23 +15,20 @@ import {
   RefreshCw,
   Database,
   Lock,
+  Trash2,
   X,
-  Check
+  Check,
+  ListChecks
 } from 'lucide-react';
 
-import { SyncSettings } from './SyncSettings';
-import { FaceSettings } from './FaceSettings';
-import { AISettings } from './AISettings';
-import { AdvancedSettings } from './AdvancedSettings';
 import { PurgeSettings } from './PurgeSettings';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { StorageCleanup } from './storageCleanup';
-import { ModelManager } from './ModelManager';
-import { PluginManager } from './PluginManager';
 import { LibraryHealthView } from '../health/LibraryHealthView';
 import { DiagnosticsLogs } from './DiagnosticsLogs';
+import { JobsView } from './jobs/JobsView';
 
-export type UtilitiesTabId = 'health' | 'diagnostics' | 'plugins' | 'models' | 'engine' | 'storage' | 'advanced';
+export type UtilitiesTabId = 'health' | 'jobs' | 'diagnostics' | 'storage';
 
 interface UtilitiesViewProps {
   onResetSuccess?: () => void;
@@ -63,6 +54,14 @@ const TABS: TabDef[] = [
     tag: 'PRAGMA OK'
   },
   { 
+    id: 'jobs', 
+    label: 'Jobs', 
+    displayLabel: 'Background Task Queue & History',
+    description: 'Active imports and analyzer work, retry controls, and completed job history.',
+    icon: ListChecks,
+    tag: 'Live queue'
+  },
+  { 
     id: 'diagnostics', 
     label: 'Diagnostics & Logs', 
     displayLabel: 'Diagnostics & Telemetry Streams',
@@ -71,43 +70,12 @@ const TABS: TabDef[] = [
     tag: 'Live SSE'
   },
   { 
-    id: 'plugins', 
-    label: 'Plugins', 
-    displayLabel: 'Extension Modules & WASM Plugins',
-    description: 'Neural inference plugins, WASM sandboxes, and hardware acceleration extensions.',
-    icon: Package,
-    tag: '4 Active'
-  },
-  { 
-    id: 'models', 
-    label: 'AI Models', 
-    displayLabel: 'Neural Model Weights & Quantization',
-    description: 'ONNX runtime weights, SigLIP2 embeddings, Whisper stems, and FaceNet models.',
-    icon: Sparkles,
-    tag: 'On-device'
-  },
-  { 
-    id: 'engine', 
-    label: 'Engine Configuration', 
-    displayLabel: 'Hardware & Inference Pipeline',
-    description: 'WebGPU acceleration, daemon threads, kernel directory watchers, and proxy bitrates.',
-    icon: Cpu,
-    tag: 'WebGPU'
-  },
-  { 
     id: 'storage', 
     label: 'Storage Cleanup', 
     displayLabel: 'Storage Reclamation & Danger Zone',
     description: 'Atomic SQLite VACUUM, cache pruning, duplicate analysis, and factory expunge.',
     icon: HardDrive,
     tag: '580 GB Free'
-  },
-  { 
-    id: 'advanced', 
-    label: 'Advanced', 
-    displayLabel: 'Low-Level Kernel & SQLite Knobs',
-    description: 'Direct PRAGMA tuners, page size overrides, memory maps, and headless flags.',
-    icon: Settings 
   },
 ];
 
@@ -130,6 +98,10 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
   const [workerCores, setWorkerCores] = useState(6);
   const [proxyQuality, setProxyQuality] = useState('prores-proxy');
   const [originalsDir, setOriginalsDir] = useState('/Volumes/PrismStudio-NVMe/Master_RAW/');
+  const [isSavingEngine, setIsSavingEngine] = useState(false);
+  const [engineSaveError, setEngineSaveError] = useState<string | null>(null);
+  const [maintenanceAction, setMaintenanceAction] = useState<'vacuum' | 'purge' | null>(null);
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -138,24 +110,118 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
     }, 3500);
   };
 
-  useEffect(() => {
-    fetch(`${API_BASE}/api/v1/utilities/diagnostics`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && typeof data.thumbnail_cache_size_bytes === 'number') {
-          const bytes = data.thumbnail_cache_size_bytes;
-          if (bytes === 0) {
-            setHostCacheSize('0 B');
-          } else {
-            const k = 1024;
-            const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-            const i = Math.floor(Math.log(bytes) / Math.log(k));
-            setHostCacheSize(parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]);
-          }
+  /** Refreshes the reported thumbnail cache size from backend diagnostics. */
+  const refreshCacheSize = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/utilities/diagnostics`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data.thumbnail_cache_size_bytes === 'number') {
+        const bytes = data.thumbnail_cache_size_bytes;
+        if (bytes === 0) {
+          setHostCacheSize('0 B');
+        } else {
+          const k = 1024;
+          const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+          const i = Math.floor(Math.log(bytes) / Math.log(k));
+          setHostCacheSize(parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]);
         }
-      })
-      .catch(() => {});
+      }
+    } catch {
+      // Diagnostics are non-critical.
+    }
   }, []);
+
+  useEffect(() => {
+    refreshCacheSize();
+  }, [refreshCacheSize]);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const custom = e as CustomEvent<{ tab?: UtilitiesTabId }>;
+      if (custom.detail?.tab) {
+        setActiveTab(custom.detail.tab);
+      }
+    };
+    window.addEventListener('prism:open-utilities', handler);
+    return () => window.removeEventListener('prism:open-utilities', handler);
+  }, []);
+
+  /** Vacuums the SQLite database after explicit confirmation. */
+  const handleVacuumDatabase = async () => {
+    if (maintenanceAction) return;
+    const confirmed = await customConfirm(
+      'Optimize the database now? This reclaims fragmented free pages and may take a moment.',
+      'Vacuum Database'
+    );
+    if (!confirmed) return;
+    setMaintenanceError(null);
+    setMaintenanceAction('vacuum');
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/settings/vacuum`, { method: 'POST' });
+      if (!res.ok) throw new Error(`Vacuum failed (HTTP ${res.status})`);
+      showToast('Database vacuum completed successfully');
+      refreshCacheSize();
+    } catch (err) {
+      setMaintenanceError(err instanceof Error ? err.message : 'Database vacuum failed');
+    } finally {
+      setMaintenanceAction(null);
+    }
+  };
+
+  /** Purges the regenerable thumbnail/preview cache after confirmation. */
+  const handlePurgeThumbnailCache = async () => {
+    if (maintenanceAction) return;
+    const confirmed = await customConfirm(
+      'Purge all cached WebP thumbnails and preview waveforms? They regenerate on demand.',
+      'Purge Thumbnail Cache'
+    );
+    if (!confirmed) return;
+    setMaintenanceError(null);
+    setMaintenanceAction('purge');
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/settings/clear-cache`, { method: 'POST' });
+      if (!res.ok) throw new Error(`Cache purge failed (HTTP ${res.status})`);
+      const data = await res.json().catch(() => null);
+      showToast(
+        typeof data?.deleted === 'number'
+          ? `Thumbnail cache cleared: ${data.deleted} file(s) removed`
+          : 'Thumbnail cache cleared'
+      );
+      setHostCacheSize('0 B');
+      refreshCacheSize();
+    } catch (err) {
+      setMaintenanceError(err instanceof Error ? err.message : 'Thumbnail cache purge failed');
+    } finally {
+      setMaintenanceAction(null);
+    }
+  };
+
+  /**
+   * Persists this panel's engine fields through the general-settings endpoint.
+   * Reads the current stored settings first so unrelated keys are preserved.
+   */
+  const handleSaveEngineConfig = async () => {
+    setEngineSaveError(null);
+    setIsSavingEngine(true);
+    try {
+      const currentRes = await fetch(`${API_BASE}/api/v1/settings/general`);
+      if (!currentRes.ok) throw new Error(`Failed to read current settings (HTTP ${currentRes.status})`);
+      const current = await currentRes.json();
+      const payload = { ...current, GPU_MODE: gpuMode, PROXY_QUALITY: proxyQuality };
+      const res = await fetch(`${API_BASE}/api/v1/settings/general`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(`Save failed (HTTP ${res.status})`);
+      showToast('Engine configuration saved');
+    } catch (err) {
+      setEngineSaveError(err instanceof Error ? err.message : 'Failed to save engine configuration');
+    } finally {
+      setIsSavingEngine(false);
+    }
+  };
 
   // Keyboard shortcut for Cmd+K to focus search
   useEffect(() => {
@@ -282,7 +348,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
         {/* Left: Breadcrumbs */}
         <div className="flex items-center gap-2 font-mono text-xs text-[#a8a29e]">
           <span className="hover:text-[#e7e1df] transition-colors cursor-pointer" onClick={() => setActiveTab('health')}>
-            Settings &amp; System Utilities
+            System Utilities
           </span>
           <span className="text-[#4d4541]">/</span>
           <span className="text-[#f5f0ed] font-medium tracking-tight">
@@ -451,7 +517,12 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
               )}
 
               {/* ─────────────────────────────────────────────────────────────
-                  TAB 2: DIAGNOSTICS & LOGS
+                  TAB 2: BACKGROUND JOBS
+                 ───────────────────────────────────────────────────────────── */}
+              {activeTab === 'jobs' && <JobsView />}
+
+              {/* ─────────────────────────────────────────────────────────────
+                  TAB 3: DIAGNOSTICS & LOGS
                  ───────────────────────────────────────────────────────────── */}
               {activeTab === 'diagnostics' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
@@ -460,210 +531,23 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
               )}
 
               {/* ─────────────────────────────────────────────────────────────
-                  TAB 3: PLUGINS
-                 ───────────────────────────────────────────────────────────── */}
-              {activeTab === 'plugins' && (
-                <div className="space-y-6 animate-in fade-in duration-200">
-                  <PluginManager />
-                </div>
-              )}
-
-              {/* ─────────────────────────────────────────────────────────────
-                  TAB 4: AI MODELS
-                 ───────────────────────────────────────────────────────────── */}
-              {activeTab === 'models' && (
-                <div className="space-y-6 animate-in fade-in duration-200">
-                  <ModelManager />
-                </div>
-              )}
-
-              {/* ─────────────────────────────────────────────────────────────
-                  TAB 5: ENGINE CONFIGURATION
-                 ───────────────────────────────────────────────────────────── */}
-              {activeTab === 'engine' && (
-                <div className="space-y-6 animate-in fade-in duration-200">
-                  {/* Prism Engine Configuration Box */}
-                  <div className="bg-[#211f1e] border border-white/5 p-6 rounded-2xl flex flex-col gap-6 shadow-sm">
-                    {/* Section 1: Hardware & Inference Acceleration */}
-                    <div className="flex flex-col gap-4">
-                      <div>
-                        <h2 className="font-serif text-xl text-[#f5f0ed]">Hardware &amp; Inference Acceleration</h2>
-                        <p className="text-xs text-[#a8a29e]">Direct GPU pipeline bindings and CPU daemon worker allocations.</p>
-                      </div>
-
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <div className="flex flex-col gap-2">
-                          <label className="text-xs font-medium text-[#f5f0ed]">GPU Acceleration Mode</label>
-                          <select 
-                            value={gpuMode}
-                            onChange={(e) => setGpuMode(e.target.value)}
-                            className="px-4 py-2.5 rounded-xl bg-[#1d1b1a] border border-white/10 text-xs font-mono text-[#e7e1df] focus:outline-none focus:border-white/20 cursor-pointer"
-                          >
-                            <option value="webgpu">WebGPU (Metal / Vulkan Hardware SIMD)</option>
-                            <option value="dx12">DirectX 12 Compute (Native Windows)</option>
-                            <option value="cpu">CPU Fallback (Eigen Multi-threading / AVX-512)</option>
-                          </select>
-                          <span className="text-[11px] text-[#78716c]">
-                            Routes vector embeddings and shader image processing to discrete GPU cores.
-                          </span>
-                        </div>
-
-                        <div className="flex flex-col gap-2">
-                          <label className="text-xs font-medium text-[#f5f0ed]">Concurrent Worker Daemons</label>
-                          <div className="flex items-center gap-3">
-                            <input 
-                              type="range" 
-                              min={1} 
-                              max={10} 
-                              value={workerCores}
-                              onChange={(e) => setWorkerCores(Number(e.target.value))}
-                              className="w-full h-2 bg-[#100e0d] rounded-lg appearance-none cursor-pointer accent-[#e5e2e0]" 
-                            />
-                            <span className="px-3 py-1.5 rounded-full bg-[#2c2928] text-xs font-mono text-[#f5f0ed] shrink-0 border border-white/5">
-                              {workerCores} Cores
-                            </span>
-                          </div>
-                          <span className="text-[11px] text-[#78716c]">
-                            {workerCores} Cores assigned for background extraction (2 Reserved for Host OS latency).
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="w-full h-px bg-white/5"></div>
-
-                    {/* Section 2: Library Watcher & Directory Paths */}
-                    <div className="flex flex-col gap-4">
-                      <div>
-                        <h2 className="font-serif text-xl text-[#f5f0ed]">Library Watcher &amp; Directory Paths</h2>
-                        <p className="text-xs text-[#a8a29e]">Active volume mount-points and low-resolution proxy pipelines.</p>
-                      </div>
-
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <div className="flex flex-col gap-2">
-                          <label className="text-xs font-medium text-[#f5f0ed]">Primary Originals Directory</label>
-                          <div className="flex items-center gap-2">
-                            <input 
-                              type="text" 
-                              value={originalsDir}
-                              onChange={(e) => setOriginalsDir(e.target.value)}
-                              className="w-full px-4 py-2.5 rounded-xl bg-[#1d1b1a] border border-white/10 font-mono text-xs text-[#e7e1df] focus:outline-none focus:border-white/20"
-                            />
-                            <button 
-                              onClick={() => showToast('Opening system folder directory chooser...')}
-                              className="px-4 py-2.5 rounded-xl bg-[#2c2928] hover:bg-[#373433] text-xs font-mono text-[#f5f0ed] border border-white/10 transition-colors shrink-0"
-                            >
-                              Browse...
-                            </button>
-                          </div>
-                          <span className="text-[11px] text-[#78716c]">
-                            Local filesystem root monitored via kernel kqueue / fsevents descriptors.
-                          </span>
-                        </div>
-
-                        <div className="flex flex-col gap-2">
-                          <label className="text-xs font-medium text-[#f5f0ed]">Proxy Generation Quality</label>
-                          <select 
-                            value={proxyQuality}
-                            onChange={(e) => setProxyQuality(e.target.value)}
-                            className="px-4 py-2.5 rounded-xl bg-[#1d1b1a] border border-white/10 text-xs font-mono text-[#e7e1df] focus:outline-none focus:border-white/20 cursor-pointer"
-                          >
-                            <option value="prores-proxy">ProRes 422 Proxy (1080p, 50% Bitrate)</option>
-                            <option value="hevc-10bit">H.265 / HEVC 10-bit (Fast scrubbing)</option>
-                            <option value="av1">AV1 Near-Lossless (High compression)</option>
-                          </select>
-                          <span className="text-[11px] text-[#78716c]">
-                            High-performance intermediate render target for real-time video playback.
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex justify-end gap-3 pt-2 border-t border-white/5">
-                      <button 
-                        onClick={() => {
-                          setGpuMode('webgpu');
-                          setWorkerCores(6);
-                          setProxyQuality('prores-proxy');
-                          setOriginalsDir('/Volumes/PrismStudio-NVMe/Master_RAW/');
-                          showToast('Reverted engine settings to defaults');
-                        }}
-                        className="px-4 py-2 rounded-full bg-[#2c2928] hover:bg-[#373433] text-xs font-mono text-[#a8a29e] hover:text-[#f5f0ed] transition-colors border border-white/5"
-                      >
-                        Discard Changes
-                      </button>
-                      <button 
-                        onClick={() => showToast('Engine configuration saved and applied to runtime')}
-                        className="px-4 py-2 rounded-full bg-[#e5e2e0] hover:bg-white text-[#151312] text-xs font-semibold tracking-tight transition-all shadow-sm"
-                      >
-                        Save Engine Configuration
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Functional Sub-Settings */}
-                  <div className="space-y-6 pt-2">
-                    <AISettings />
-
-                    <div className="p-5 rounded-2xl bg-[#211f1e] border border-white/5">
-                      <div className="flex items-center gap-2 mb-3">
-                        <Folder size={15} className="text-[#a8a29e]" />
-                        <h3 className="font-serif text-lg text-[#f5f0ed]">Watched Territories &amp; Directory Sync</h3>
-                      </div>
-                      <SyncSettings 
-                        syncEnabled={syncEnabled}
-                        onToggleSync={handleToggleSync}
-                        watcherStatus={watcherStatus}
-                        isRescanQueued={isRescanQueued}
-                        onRescanNow={rescanNow}
-                        watchedFolders={watchedFolders}
-                        watchedInput={watchedInput}
-                        setWatchedInput={setWatchedInput}
-                        onBrowseWatched={handleBrowseWatched}
-                        onAddWatchedFolder={handleAddWatchedFolder}
-                        onRemoveWatchedFolder={handleRemoveWatchedFolder}
-                        excludedFolders={excludedFolders}
-                        excludedInput={excludedInput}
-                        setExcludedInput={setExcludedInput}
-                        onBrowseExcluded={handleBrowseExcluded}
-                        onAddExcludedFolder={handleAddExcludedFolder}
-                        onRemoveExcludedFolder={handleRemoveExcludedFolder}
-                      />
-                    </div>
-
-                    <div className="p-5 rounded-2xl bg-[#211f1e] border border-white/5">
-                      <div className="flex items-center gap-2 mb-3">
-                        <Users size={15} className="text-[#a8a29e]" />
-                        <h3 className="font-serif text-lg text-[#f5f0ed]">Face Recognition &amp; Biometrics Triage</h3>
-                      </div>
-                      <FaceSettings 
-                        onTriggerSync={handleTriggerFaceSync}
-                        status={systemStatus}
-                      />
-                    </div>
-
-                    <div className="p-5 rounded-2xl bg-[#211f1e] border border-white/5">
-                      <div className="flex items-center gap-2 mb-3">
-                        <Trash2 size={15} className="text-amber-400" />
-                        <h3 className="font-serif text-lg text-[#f5f0ed]">Territory Pruning &amp; Purge</h3>
-                      </div>
-                      <PurgeSettings 
-                        purgeInput={purgeInput}
-                        setPurgeInput={setPurgeInput}
-                        purgeStatus={purgeStatus}
-                        onBrowse={handlePurgeBrowse}
-                        onPurge={handlePurgeFolder}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* ─────────────────────────────────────────────────────────────
-                  TAB 6: STORAGE CLEANUP & DANGER ZONE
+                  TAB 4: STORAGE CLEANUP & DANGER ZONE
                  ───────────────────────────────────────────────────────────── */}
               {activeTab === 'storage' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
+                  <div className="p-5 rounded-2xl bg-[#211f1e] border border-white/5">
+                    <div className="flex items-center gap-2 mb-3">
+                      <Trash2 size={15} className="text-amber-400" />
+                      <h3 className="font-serif text-lg text-[#f5f0ed]">Territory Pruning &amp; Purge</h3>
+                    </div>
+                    <PurgeSettings
+                      purgeInput={purgeInput}
+                      setPurgeInput={setPurgeInput}
+                      purgeStatus={purgeStatus}
+                      onBrowse={handlePurgeBrowse}
+                      onPurge={handlePurgeFolder}
+                    />
+                  </div>
                   {/* Routine Storage Optimization Block */}
                   <div className="bg-[#211f1e] border border-white/5 p-6 rounded-2xl flex flex-col gap-4 shadow-sm">
                     <div>
@@ -681,11 +565,12 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
                           </p>
                         </div>
                         <button 
-                          onClick={() => showToast('Vacuum completed: reclaimed 1.12 GB fragmented pages')}
-                          className="self-start px-4 py-2 rounded-full bg-[#2c2928] hover:bg-[#373433] text-xs font-mono text-[#f5f0ed] border border-white/10 transition-colors flex items-center gap-2"
+                          onClick={handleVacuumDatabase}
+                          disabled={maintenanceAction !== null}
+                          className="self-start px-4 py-2 rounded-full bg-[#2c2928] hover:bg-[#373433] text-xs font-mono text-[#f5f0ed] border border-white/10 transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Database size={14} />
-                          <span>Vacuum SQLite Database (Reclaim Pages)</span>
+                          <span>{maintenanceAction === 'vacuum' ? 'Vacuuming Database...' : 'Vacuum SQLite Database (Reclaim Pages)'}</span>
                         </button>
                       </div>
 
@@ -698,14 +583,21 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
                           </p>
                         </div>
                         <button 
-                          onClick={() => showToast('Thumbnail and waveform cache cleared')}
-                          className="self-start px-4 py-2 rounded-full bg-[#2c2928] hover:bg-[#373433] text-xs font-mono text-[#f5f0ed] border border-white/10 transition-colors flex items-center gap-2"
+                          onClick={handlePurgeThumbnailCache}
+                          disabled={maintenanceAction !== null}
+                          className="self-start px-4 py-2 rounded-full bg-[#2c2928] hover:bg-[#373433] text-xs font-mono text-[#f5f0ed] border border-white/10 transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Trash2 size={14} />
-                          <span>Purge Cached WebP Previews</span>
+                          <span>{maintenanceAction === 'purge' ? 'Purging Cache...' : 'Purge Cached WebP Previews'}</span>
                         </button>
                       </div>
                     </div>
+
+                    {maintenanceError && (
+                      <p role="alert" className="text-[11px] font-mono text-rose-400">
+                        {maintenanceError}
+                      </p>
+                    )}
                   </div>
 
                   {/* Isolated DANGER ZONE Container */}
@@ -720,7 +612,10 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
                         </div>
                         <div>
                           <h2 className="font-serif text-xl text-[#f5f0ed]">Factory Reset &amp; Library Expunge</h2>
-                          <p className="text-xs text-[#a8a29e]">Revert runtime configurations and destroy relational catalog structures.</p>
+                          <p className="text-xs text-[#a8a29e]">
+                            Wipe the local catalog and the caches Prism generated from it. Folder-scoped removal
+                            lives under Engine Configuration → Territory Pruning &amp; Purge.
+                          </p>
                         </div>
                       </div>
                       <span className="px-3 py-1 rounded-full bg-rose-950/80 border border-rose-500/30 text-rose-300 font-mono text-[11px] self-start sm:self-auto font-medium tracking-wide">
@@ -739,15 +634,24 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
                         <ul className="flex flex-col gap-1.5 text-[#a8a29e] text-xs">
                           <li className="flex items-start gap-2">
                             <span className="text-rose-400 mt-0.5">•</span>
-                            <span>All SQLite database metadata, face clusters, album tags, and collection indices.</span>
+                            <span>
+                              The library index: every indexed photo and video, with its AI analysis, embeddings,
+                              auto-tags, OCR text, and the lexical search index behind them.
+                            </span>
                           </li>
                           <li className="flex items-start gap-2">
                             <span className="text-rose-400 mt-0.5">•</span>
-                            <span>All generated video proxies, neural vector embeddings, and temporary runtime cache files.</span>
+                            <span>
+                              Relational catalog tables: faces and unnamed face clusters, people, albums, events,
+                              video edit projects, agent conversations, and background job history.
+                            </span>
                           </li>
                           <li className="flex items-start gap-2">
                             <span className="text-rose-400 mt-0.5">•</span>
-                            <span>All custom user configuration preferences, telemetry flags, and dynamic plugin states.</span>
+                            <span>
+                              Generated thumbnails and segmentation masks (regenerated on demand), plus the
+                              watched-folder list — so nothing is re-imported on its own afterwards.
+                            </span>
                           </li>
                         </ul>
                       </div>
@@ -762,16 +666,27 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
                           <li className="flex items-start gap-2">
                             <span className="text-emerald-400 mt-0.5">•</span>
                             <span>
-                              Master original RAW digital negatives and ProRes video files on local disk (
-                              <code className="font-mono text-[11px] bg-[#2c2928] px-1.5 py-0.5 rounded text-[#e7e1df]">
-                                /Volumes/PrismStudio-NVMe/Master_RAW/
-                              </code>{' '}
-                              completely untouched).
+                              Every original photo and video on disk. Prism indexes in place — this reset never
+                              copies, moves, or deletes them, and leaves XMP sidecars untouched.
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
                             <span className="text-emerald-400 mt-0.5">•</span>
-                            <span>Embedded camera EXIF, XMP sidecar files, and hardware encryption enclave secure keys.</span>
+                            <span>
+                              Locked Folder encrypted copies (
+                              <code className="font-mono text-[11px] bg-[#2c2928] px-1.5 py-0.5 rounded text-[#e7e1df]">
+                                &lt;file&gt;.prism_enc
+                              </code>
+                              ). Remove those with Territory Pruning &amp; Purge if you want them gone.
+                            </span>
+                          </li>
+                          <li className="flex items-start gap-2">
+                            <span className="text-emerald-400 mt-0.5">•</span>
+                            <span>
+                              Your account, sessions, API key, preferences and telemetry settings, webhooks,
+                              share links, registered external locations, database backups, and regenerable NLE
+                              proxies.
+                            </span>
                           </li>
                         </ul>
                       </div>
@@ -780,26 +695,16 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
                     {/* Action Confirmation Bar */}
                     <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-2">
                       <span className="text-xs font-mono text-[#78716c] text-center sm:text-left">
-                        Typing confirmation or double authorization required before execution payload unlock.
+                        A single confirmation is required, and there is no undo. Your original files and your
+                        account are not affected.
                       </span>
                       <button 
-                        onClick={() => {
-                          setConfirmDialog({
-                            isOpen: true,
-                            title: 'Factory Reset & Library Expunge',
-                            message: 'This will purge all local database indices, embeddings, and face tags. Your master photos on disk will NOT be deleted. Proceed with factory reset?',
-                            type: 'rose',
-                            onConfirm: () => {
-                              handleResetLibrary();
-                              setConfirmDialog((p: any) => ({ ...p, isOpen: false }));
-                            }
-                          });
-                        }}
+                        onClick={handleResetLibrary}
                         disabled={isResetting}
                         className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-rose-900/80 hover:bg-rose-800 text-[#f5f0ed] hover:text-white transition-all text-xs font-mono font-semibold flex items-center justify-center gap-2 shadow-md border border-rose-500/30 disabled:opacity-50"
                       >
                         <Lock size={14} />
-                        <span>{isResetting ? 'Expunging Library...' : 'Erase All Application Data & Reset Factory Defaults'}</span>
+                        <span>{isResetting ? 'Erasing Library Catalog...' : 'Erase Library Catalog & Reset Defaults'}</span>
                       </button>
                     </div>
                   </div>
@@ -808,15 +713,6 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
                   <div className="pt-2">
                     <StorageCleanup />
                   </div>
-                </div>
-              )}
-
-              {/* ─────────────────────────────────────────────────────────────
-                  TAB 7: ADVANCED CONFIGURATION
-                 ───────────────────────────────────────────────────────────── */}
-              {activeTab === 'advanced' && (
-                <div className="space-y-6 animate-in fade-in duration-200">
-                  <AdvancedSettings />
                 </div>
               )}
 

@@ -35,6 +35,12 @@ import { photoSrc } from '../constants';
 /** sessionStorage key for the panel transition (D9: session scope only). */
 const PANEL_KEY = 'prism_media_graph_panel';
 
+export interface MediaGraphFilter {
+  contentTypeNot?: string[];
+  isFavorite?: boolean;
+  dateRange?: string[];
+}
+
 interface MediaGraphState {
   clusters: ClusterSummary[];
   activeClusterId: string | null;
@@ -52,6 +58,8 @@ interface MediaGraphState {
   error?: string;
   /** True when `error` is the 413 contract — the add-a-filter affordance. */
   needsFilter: boolean;
+  /** Active attribute filter for universe pruning before expand (§2.5). */
+  attributeFilter: MediaGraphFilter;
   /** Session id the panel chats/expand with (never persisted — D9). */
   sessionId: string | null;
 
@@ -68,6 +76,8 @@ interface MediaGraphState {
   agentJumpTo(clusterId: string): void;
   setPanel(open: boolean): void;
   setSessionId(id: string | null): void;
+  setAttributeFilter(filter: Partial<MediaGraphFilter>): void;
+  clearAttributeFilter(): void;
   dismissError(): void;
 }
 
@@ -111,6 +121,7 @@ export const useMediaGraphStore = create<MediaGraphState>((set, get) => ({
   busy: false,
   error: undefined,
   needsFilter: false,
+  attributeFilter: {},
   sessionId: null,
 
   /**
@@ -280,6 +291,11 @@ export const useMediaGraphStore = create<MediaGraphState>((set, get) => ({
 
   setSessionId: (id) => set({ sessionId: id }),
 
+  setAttributeFilter: (filter) =>
+    set((s) => ({ attributeFilter: { ...s.attributeFilter, ...filter } })),
+
+  clearAttributeFilter: () => set({ attributeFilter: {} }),
+
   dismissError: () => set({ error: undefined, needsFilter: false }),
 }));
 
@@ -297,11 +313,18 @@ const runExpand = async (
   const state = get();
   const activeId = state.activeClusterId;
   const rounds = deepen ? state.deepenRounds[activeId ?? ''] ?? 0 : 0;
+  const filter = state.attributeFilter;
+  const attributeFilter = {
+    ...(filter.contentTypeNot?.length ? { content_type_not: filter.contentTypeNot } : {}),
+    ...(filter.isFavorite !== undefined ? { is_favorite: filter.isFavorite } : {}),
+    ...(filter.dateRange?.length ? { date_range: filter.dateRange } : {}),
+  };
   const outcome = await expandCluster({
     sessionId: state.sessionId ?? undefined,
     clusterId: cluster.id,
     seedIds: cluster.seedIds,
     active: true,
+    attributeFilter,
     maxNodes: maxNodesFor(rounds),
   });
 

@@ -7,6 +7,7 @@ import React, { useCallback, useMemo } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { Adjustments } from './filterEngine';
 import { EditorSlider } from './ui/EditorSlider';
+import { Switch } from '../../ui/Switch';
 
 // UI Group Definitions
 
@@ -178,18 +179,13 @@ export const DetailPanel: React.FC<DetailPanelProps> = ({ adjustments, onChange 
         {/* Enable Toggle */}
         <div className="pb-5 border-b border-white/5 flex items-center justify-between">
           <span className="text-xs font-semibold text-white/80">Enable Tilt-Shift Blur</span>
-          <button
-            onClick={handleTiltShiftToggle}
-            className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-300 relative focus:outline-none cursor-pointer ${
-              tiltShift.enabled ? 'bg-primary' : 'bg-white/10'
-            }`}
-          >
-            <div
-              className={`w-4 h-4 rounded-full bg-white shadow-md transform transition-transform duration-300 ${
-                tiltShift.enabled ? 'translate-x-4' : 'translate-x-0'
-              }`}
-            />
-          </button>
+          <Switch
+            label=""
+            compact
+            ariaLabel="Enable Tilt-Shift Blur"
+            checked={tiltShift.enabled}
+            onToggle={handleTiltShiftToggle}
+          />
         </div>
 
         {/* Adjustments */}

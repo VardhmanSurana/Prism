@@ -82,6 +82,10 @@ export interface NLEStore {
   addFreezeFrame: (clipId: string, atTime: number) => void;
   /** Attaches a browser-proxy path to a clip once its background encode finishes. */
   setClipProxyPath: (clipId: string, proxyPath: string) => void;
+  /** Attaches or clears the neural keying result for a clip. */
+  setClipKeyer: (clipId: string, keyer: import('@/types/nle').ClipKeyer | null) => void;
+  /** Toggles keyer rendering without discarding the cached matte. */
+  setClipKeyerEnabled: (clipId: string, enabled: boolean) => void;
 
   // Track actions
   addTrack: (type: 'video' | 'audio' | 'text') => void;

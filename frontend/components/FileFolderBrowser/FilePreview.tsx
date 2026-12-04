@@ -7,6 +7,8 @@ interface FilePreviewProps {
     name: string;
     path: string;
     is_video?: boolean;
+    width_px?: number;
+    height_px?: number;
   };
   imgLoading: boolean;
   dimensions: { width: number; height: number } | null;
@@ -18,11 +20,23 @@ interface FilePreviewProps {
  * FilePreview - Renders file preview.
  */
 export const FilePreview: React.FC<FilePreviewProps> = ({ file, imgLoading, dimensions, onLoad, onClose }) => {
-  const previewUrl = resolveUrl('local://' + file.path);
   const isVideo = file.is_video || /\.(mp4|mov|m4v|avi|mkv|webm|3gp)$/i.test(file.name);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isHovering, setIsHovering] = useState(false);
   const [hasInteracted, setHasInteracted] = useState(false);
+  const [failedPath, setFailedPath] = useState<string | null>(null);
+  const originalUrl = resolveUrl('local://' + file.path);
+  const previewUrl =
+    isVideo || failedPath === file.path
+      ? originalUrl
+      : resolveUrl(`local://${file.path}?thumbnail=true&size=480`);
+
+  const reportDimensions = useCallback(
+    (width: number, height: number) => {
+      onLoad(file.width_px ?? width, file.height_px ?? height);
+    },
+    [file.height_px, file.width_px, onLoad],
+  );
 
   useEffect(() => {
     return () => {
@@ -126,18 +140,27 @@ export const FilePreview: React.FC<FilePreviewProps> = ({ file, imgLoading, dime
             playsInline
             onLoadedMetadata={(e) => {
               const video = e.currentTarget;
-              onLoad(video.videoWidth, video.videoHeight);
+              reportDimensions(video.videoWidth, video.videoHeight);
               video.currentTime = 0;
             }}
+            onError={() => reportDimensions(0, 0)}
             className={`max-h-full max-w-full object-contain transition-opacity duration-300 ${imgLoading ? 'opacity-0' : 'opacity-100'}`}
           />
         ) : (
           <img
             src={previewUrl}
             alt={file.name}
+            decoding="async"
             onLoad={(e) => {
               const img = e.currentTarget;
-              onLoad(img.naturalWidth, img.naturalHeight);
+              reportDimensions(img.naturalWidth, img.naturalHeight);
+            }}
+            onError={() => {
+              if (failedPath !== file.path) {
+                setFailedPath(file.path);
+                return;
+              }
+              reportDimensions(0, 0);
             }}
             className={`max-h-full max-w-full object-contain transition-opacity duration-300 ${imgLoading ? 'opacity-0' : 'opacity-100'}`}
           />

@@ -3,7 +3,7 @@ import { Check, Heart, Film } from 'lucide-react';
 import { PhotoItemProps } from './types';
 import { LazyImage } from '../ui/LazyImage';
 import { formatDuration } from '@/utils/formatDuration';
-import { resolveUrl } from '@/constants';
+import { resolveUrl, photoSrc } from '@/constants';
 import { useGalleryLayout } from '@/hooks/useGalleryLayout';
 
 /**
@@ -36,7 +36,9 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
 
   const { settings } = useGalleryLayout();
   const cornerRadius = settings.cornerRadius;
-  const roundedClass = cornerRadius > 0 ? '' : 'rounded-xl';
+  // 0 = sharp (documented default); positive values are applied exactly via
+  // the inline borderRadius below.
+  const roundedClass = cornerRadius > 0 ? 'rounded-xl' : '';
 
   // Determine format badge label
   const formatBadge = (() => {
@@ -81,9 +83,13 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
       }}
       onKeyDown={(e) => {
         if (e.key === ' ') {
+          // Stop the grid container's keydown handler from re-toggling the
+          // same photo (Space is also bound there).
+          e.stopPropagation();
           e.preventDefault();
           onToggleSelection(String(photo.id));
         } else if (e.key === 'Enter') {
+          e.stopPropagation();
           e.preventDefault();
           if (isSelectionMode || e.shiftKey) {
             onToggleSelection(String(photo.id));
@@ -110,6 +116,7 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
       >
         <LazyImage
           src={photo.url || `local://${photo.path}`}
+          srcSet={photo.url ? `${photoSrc(photo, 400)} 1x, ${photoSrc(photo, 800)} 2x` : undefined}
           fallbackSrc={`local://${photo.path}`}
           alt={photo.caption || 'Photo'}
           className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-[1.03]"

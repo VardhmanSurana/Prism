@@ -21,7 +21,9 @@ use crate::services::thumbnail::get_image_info;
 use crate::AppState;
 
 /// Image extensions accepted for in-place indexing.
-pub const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff"];
+pub const IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff",
+];
 
 /// Video extensions accepted for in-place indexing.
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "avi", "mkv", "webm", "3gp"];
@@ -43,6 +45,83 @@ pub fn is_importable_media(path: &Path) -> bool {
 /// is_video_extension - True when the path looks like a video file.
 pub fn is_video_extension(path: &Path) -> bool {
     VIDEO_EXTS.contains(&file_extension(path).as_str())
+}
+
+/// is_sensitive_path - Checks if path or any of its components points to
+/// sensitive system directories, hidden directories, or protected file types.
+pub fn is_sensitive_path(path: &Path) -> bool {
+    if crate::services::media_stream::is_sensitive_filename(path) {
+        return true;
+    }
+
+    for component in path.components() {
+        if let std::path::Component::Normal(comp) = component {
+            let s = comp.to_string_lossy();
+            if s.starts_with('.') && !s.starts_with(".tmp") {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let forbidden = [
+            "/etc", "/proc", "/sys", "/dev", "/run", "/var/run", "/boot", "/root",
+        ];
+        for prefix in &forbidden {
+            if path.starts_with(prefix) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// ensure_importable_media_path - Gate for client-supplied paths before they
+/// are indexed into the library.
+///
+/// Prism indexes media in place. Client-supplied paths are validated:
+/// - Leading `~` is expanded to `$HOME`
+/// - Path must exist, resolve to a regular file, and have a supported media extension
+/// - Sensitive system directories (/etc, /proc, etc.), hidden folders (.ssh, .git),
+///   and sensitive file types (.db, .key, .env, etc.) are strictly denied.
+///
+/// Returns the canonical path on success.
+pub async fn ensure_importable_media_path(
+    _state: &AppState,
+    path: &Path,
+) -> Result<PathBuf, String> {
+    let expanded = expand_tilde(&path.to_string_lossy());
+    let canonical = expanded
+        .canonicalize()
+        .map_err(|e| format!("Invalid path '{}': {}", path.to_string_lossy(), e))?;
+
+    if !canonical.is_file() {
+        return Err(format!("Not a file: {}", canonical.to_string_lossy()));
+    }
+    if is_sensitive_path(&canonical) {
+        return Err("Access denied: sensitive file or directory".to_string());
+    }
+    if !is_importable_media(&canonical) {
+        return Err(format!(
+            "Not a supported media file: {}",
+            canonical.to_string_lossy()
+        ));
+    }
+
+    Ok(canonical)
+}
+
+/// import_file_checked - Validates an untrusted path with
+/// [`ensure_importable_media_path`], then indexes it in place.
+///
+/// HTTP routes that accept a path from the caller (JSON uploads) must use
+/// this instead of [`import_file`], which trusts its input for internal
+/// callers such as the watch-folder indexer.
+pub async fn import_file_checked(state: &AppState, path: &Path) -> Result<(Photo, bool), String> {
+    let canonical = ensure_importable_media_path(state, path).await?;
+    import_file(state, &canonical).await
 }
 
 /// expand_tilde - Expands a leading `~` or `~/` using `$HOME`.
@@ -87,16 +166,26 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
         return Err(format!("File not found: {}", abs_path_str));
     }
 
+    // Never index a non-media file: a photo row is served by `/local` and
+    // `/photos/:id/file`, so only allowlist extensions may enter the library.
+    if !is_importable_media(target_path) {
+        return Err(format!("Not a supported media file: {}", abs_path_str));
+    }
+
     // Dedupe by absolute path; backfill uuid/file_size on legacy rows.
-    if let Ok(Some(mut existing)) = sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE path = ?")
-        .bind(&abs_path_str)
-        .fetch_optional(&state.db)
-        .await
+    if let Ok(Some(mut existing)) =
+        sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE path = ?")
+            .bind(&abs_path_str)
+            .fetch_optional(&state.db)
+            .await
     {
         let file_size = std::fs::metadata(target_path).ok().map(|m| m.len() as i64);
         let sz = existing.file_size.or(file_size);
         if existing.uuid.is_none() || existing.file_size.is_none() {
-            let u = existing.uuid.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+            let u = existing
+                .uuid
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
             sqlx::query("UPDATE photos SET uuid = ?, file_size = ? WHERE id = ?")
                 .bind(&u)
                 .bind(sz)
@@ -107,7 +196,11 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
             existing.uuid = Some(u);
             existing.file_size = sz;
         }
-        let p_key = existing.uuid.as_deref().unwrap_or(&existing.id.to_string()).to_string();
+        let p_key = existing
+            .uuid
+            .as_deref()
+            .unwrap_or(&existing.id.to_string())
+            .to_string();
         existing.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
         return Ok((existing, false));
     }
@@ -124,11 +217,12 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
 
     // Dimensions: images decode through the thumbnail engine; videos keep
     // placeholder dimensions (same fallback as the upload API).
-    let img_info = get_image_info(target_path).unwrap_or_else(|_| crate::services::thumbnail::ImageInfo {
-        width: 1920,
-        height: 1080,
-        aspect_ratio: 1.77,
-    });
+    let img_info =
+        get_image_info(target_path).unwrap_or_else(|_| crate::services::thumbnail::ImageInfo {
+            width: 1920,
+            height: 1080,
+            aspect_ratio: 1.77,
+        });
     let exif = extract_exif(target_path);
     let now_str = chrono::Utc::now().to_rfc3339();
     let new_uuid = Uuid::new_v4().to_string();
@@ -167,9 +261,21 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     let thumb_quality = state.config.thumb_quality.clone();
     tokio::task::spawn_blocking(move || {
         let result = if is_video {
-            crate::services::video_thumb::generate_video_thumbnail(&src, &thumb_dir, id, 400, Some(&thumb_quality))
+            crate::services::video_thumb::generate_video_thumbnail(
+                &src,
+                &thumb_dir,
+                id,
+                400,
+                Some(&thumb_quality),
+            )
         } else {
-            crate::services::thumbnail::generate_thumbnail(&src, &thumb_dir, id, 400, Some(&thumb_quality))
+            crate::services::thumbnail::generate_thumbnail(
+                &src,
+                &thumb_dir,
+                id,
+                400,
+                Some(&thumb_quality),
+            )
         };
         if let Err(err) = result {
             tracing::warn!("Thumbnail generation failed for photo {}: {}", id, err);
@@ -229,10 +335,7 @@ pub async fn import_batch(state: &AppState, paths: &[PathBuf]) -> BatchImportSta
     let mut stats = BatchImportStats::default();
 
     for chunk in paths.chunks(CONCURRENCY) {
-        let results = futures::future::join_all(
-            chunk.iter().map(|p| import_file(state, p)),
-        )
-        .await;
+        let results = futures::future::join_all(chunk.iter().map(|p| import_file(state, p))).await;
         for result in results {
             match result {
                 Ok((_photo, newly_imported)) => {

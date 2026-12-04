@@ -2,6 +2,7 @@ import React from 'react';
 import { RotateCcw, RotateCw, FlipHorizontal, FlipVertical, Check } from 'lucide-react';
 import { Adjustments } from './filterEngine';
 import { EditorSlider } from './ui/EditorSlider';
+import { FocalPointPicker } from './FocalPointPicker';
 
 export const ASPECT_RATIOS = [
   { label: 'Free',  value: NaN       },
@@ -15,12 +16,14 @@ export const ASPECT_RATIOS = [
 ];
 
 interface TransformPanelProps {
+  imageSrc?: string;
   hasCropSelection: boolean;
   isImageCropped: boolean;
   handleApplyCrop: () => void;
   handleResetCrop: () => void;
   currentRatio: number;
   handleSetAspectRatio: (ratio: number) => void;
+  onSetFocalCrop?: (ratio: number, focal: { x: number; y: number }) => void;
   handleRotate: (degree: number) => void;
   straightenAngle: number;
   handleStraighten: (angle: number) => void;
@@ -36,12 +39,14 @@ interface TransformPanelProps {
  * TransformPanel - Renders transform panel.
  */
 export const TransformPanel: React.FC<TransformPanelProps> = ({
+  imageSrc,
   hasCropSelection,
   isImageCropped,
   handleApplyCrop,
   handleResetCrop,
   currentRatio,
   handleSetAspectRatio,
+  onSetFocalCrop,
   handleRotate,
   straightenAngle,
   handleStraighten,
@@ -80,6 +85,19 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
             })}
           </div>
         </div>
+
+        {/* Focal Point Picker & Live Crop Previews */}
+        <FocalPointPicker
+          imageSrc={imageSrc}
+          currentRatio={currentRatio}
+          onSelectCrop={(ratio, focal) => {
+            if (onSetFocalCrop) {
+              onSetFocalCrop(ratio, focal);
+            } else {
+              handleSetAspectRatio(ratio);
+            }
+          }}
+        />
 
         {/* Rotate & Flip */}
         <div className="space-y-6">

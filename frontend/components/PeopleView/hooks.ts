@@ -43,7 +43,21 @@ export function usePeople() {
     );
   }, []);
 
-  return { people, isLoading, fetchPeople, updatePersonName };
+  /**
+   * deletePerson - Removes a person and all their face associations.
+   */
+  const deletePerson = useCallback(async (person: Person) => {
+    const personKey = person.uuid || person.id;
+    const response = await fetch(`${API_BASE}/api/v1/people/${personKey}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to delete person (${response.status})`);
+    }
+    setPeople(prev => prev.filter(p => p.id !== person.id));
+  }, []);
+
+  return { people, isLoading, fetchPeople, updatePersonName, deletePerson };
 }
 
 /**
@@ -195,7 +209,7 @@ function usePendingFaceQueue(endpoint: string | null) {
   /**
    * submitFeedback - Resolves a pending face and drops it from the local queue.
    */
-  const submitFeedback = useCallback(async (pendingId: number, decision: 'same' | 'different') => {
+  const submitFeedback = useCallback(async (pendingId: number, decision: 'same' | 'different' | 'reject') => {
     try {
       const response = await fetch(`${API_BASE}/api/v1/people/pending-faces/${pendingId}/feedback`, {
         method: 'POST',

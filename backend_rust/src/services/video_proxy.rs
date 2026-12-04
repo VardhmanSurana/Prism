@@ -61,10 +61,7 @@ pub fn proxy_path_for(source_path: &str, height: u32) -> PathBuf {
         .and_then(|s| s.to_str())
         .unwrap_or("proxy");
     // Flatten any path separators so proxies stay in a single flat directory.
-    let safe_stem: String = stem
-        .chars()
-        .filter(|c| *c != '/' && *c != '\\')
-        .collect();
+    let safe_stem: String = stem.chars().filter(|c| *c != '/' && *c != '\\').collect();
     proxy_dir().join(format!("{}_proxy_{}p.mp4", safe_stem, height))
 }
 
@@ -112,10 +109,8 @@ pub fn start_or_reuse(source_path: &str, height: u32) -> ProxyStart {
     let spawn_job_id = job_id.clone();
 
     tokio::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || {
-            run_ffmpeg(&source, &spawn_target, height)
-        })
-        .await;
+        let result =
+            tokio::task::spawn_blocking(move || run_ffmpeg(&source, &spawn_target, height)).await;
 
         match result {
             Ok(Ok(())) => set_job(
@@ -152,38 +147,265 @@ pub fn start_or_reuse(source_path: &str, height: u32) -> ProxyStart {
     }
 }
 
+/// Supported H.264 video encoders, prioritized by hardware acceleration capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum H264Encoder {
+    /// macOS VideoToolbox hardware acceleration.
+    #[allow(dead_code)]
+    VideoToolbox,
+    /// NVIDIA NVENC hardware acceleration.
+    Nvenc,
+    /// Linux VA-API hardware acceleration.
+    Vaapi,
+    /// Software fallback using CPU libx264.
+    Libx264,
+}
+
+#[allow(dead_code)]
+impl H264Encoder {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::VideoToolbox => "h264_videotoolbox",
+            Self::Nvenc => "h264_nvenc",
+            Self::Vaapi => "h264_vaapi",
+            Self::Libx264 => "libx264",
+        }
+    }
+}
+
+/// Probes whether a specific encoder is supported and functional with ffmpeg on this machine.
+pub fn probe_encoder(encoder: H264Encoder) -> bool {
+    match encoder {
+        H264Encoder::VideoToolbox => {
+            #[cfg(target_os = "macos")]
+            {
+                let status = std::process::Command::new("ffmpeg")
+                    .args([
+                        "-nostdin",
+                        "-y",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "testsrc=duration=1:size=256x256:rate=1",
+                        "-c:v",
+                        "h264_videotoolbox",
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                matches!(status, Ok(s) if s.success())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                false
+            }
+        }
+        H264Encoder::Nvenc => {
+            let status = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=duration=1:size=256x256:rate=1",
+                    "-c:v",
+                    "h264_nvenc",
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            matches!(status, Ok(s) if s.success())
+        }
+        H264Encoder::Vaapi => {
+            #[cfg(target_os = "linux")]
+            {
+                let device = "/dev/dri/renderD128";
+                if !std::path::Path::new(device).exists() {
+                    return false;
+                }
+                let status = std::process::Command::new("ffmpeg")
+                    .args([
+                        "-nostdin",
+                        "-y",
+                        "-vaapi_device",
+                        device,
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "testsrc=duration=1:size=256x256:rate=1",
+                        "-vf",
+                        "format=nv12,hwupload",
+                        "-c:v",
+                        "h264_vaapi",
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                matches!(status, Ok(s) if s.success())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                false
+            }
+        }
+        H264Encoder::Libx264 => true,
+    }
+}
+
+static DETECTED_ENCODER: OnceLock<H264Encoder> = OnceLock::new();
+
+/// Detects the optimal available H.264 encoder, probing hardware encoders first
+/// and cleanly falling back to software `libx264`. Result is memoized via `OnceLock`.
+pub fn detect_encoder() -> H264Encoder {
+    *DETECTED_ENCODER.get_or_init(|| {
+        if let Ok(mode) = std::env::var("GPU_MODE") {
+            if mode.trim().eq_ignore_ascii_case("cpu") {
+                tracing::info!("[VideoProxy] GPU_MODE=cpu configured; selecting software libx264");
+                return H264Encoder::Libx264;
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            if probe_encoder(H264Encoder::VideoToolbox) {
+                tracing::info!("[VideoProxy] Hardware encoder detected: h264_videotoolbox");
+                return H264Encoder::VideoToolbox;
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            if probe_encoder(H264Encoder::Nvenc) {
+                tracing::info!("[VideoProxy] Hardware encoder detected: h264_nvenc");
+                return H264Encoder::Nvenc;
+            }
+            if probe_encoder(H264Encoder::Vaapi) {
+                tracing::info!("[VideoProxy] Hardware encoder detected: h264_vaapi");
+                return H264Encoder::Vaapi;
+            }
+        }
+
+        tracing::info!("[VideoProxy] Using software encoder: libx264");
+        H264Encoder::Libx264
+    })
+}
+
 /// Blocking ffmpeg invocation: scale to `height` (never upscale), H.264/AAC,
 /// `+faststart` so the browser can stream-and-seek immediately.
-fn run_ffmpeg(source: &str, target: &PathBuf, height: u32) -> Result<(), String> {
+/// Attempts detected hardware encoder first and automatically falls back to software `libx264`.
+pub fn run_ffmpeg(source: &str, target: &PathBuf, height: u32) -> Result<(), String> {
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create proxy dir: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("failed to create proxy dir: {e}"))?;
     }
+
+    let encoder = detect_encoder();
+    if encoder != H264Encoder::Libx264 {
+        match run_ffmpeg_with_encoder(source, target, height, encoder) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                tracing::warn!(
+                    "[VideoProxy] Hardware encoder {:?} failed for '{}': {}. Falling back to libx264.",
+                    encoder,
+                    source,
+                    e
+                );
+                let _ = std::fs::remove_file(target);
+            }
+        }
+    }
+
+    // Software fallback / baseline path
+    run_ffmpeg_with_encoder(source, target, height, H264Encoder::Libx264)
+}
+
+fn run_ffmpeg_with_encoder(
+    source: &str,
+    target: &PathBuf,
+    height: u32,
+    encoder: H264Encoder,
+) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-y"]);
+
+    #[cfg(target_os = "linux")]
+    if encoder == H264Encoder::Vaapi {
+        cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+    }
+
+    cmd.args(["-i", source]);
 
     // `-vf scale=-2:min(ih,height):force_original_aspect_ratio=decrease`
     // downscales only when the source is taller than `height` and keeps an
     // even width for H.264. The comma inside `min(...)` MUST be escaped —
     // ffmpeg's filter parser treats an unescaped comma as a graph separator
     // and exits with "Invalid argument" (status 234).
-    let filter = format!(
+    let scale_filter = format!(
         "scale=-2:min(ih\\,{}):force_original_aspect_ratio=decrease",
         height
     );
 
-    let status = std::process::Command::new("ffmpeg")
-        .args(["-nostdin", "-y", "-i", source])
-        .arg("-vf")
-        .arg(&filter)
-        .args([
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "23",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-movflags", "+faststart",
-        ])
-        .arg(target)
+    let filter = match encoder {
+        H264Encoder::Vaapi => format!("{scale_filter},format=nv12,hwupload"),
+        _ => scale_filter,
+    };
+
+    cmd.arg("-vf").arg(&filter);
+
+    match encoder {
+        H264Encoder::VideoToolbox => {
+            cmd.args([
+                "-c:v",
+                "h264_videotoolbox",
+                "-b:v",
+                "2500k",
+                "-pix_fmt",
+                "yuv420p",
+            ]);
+        }
+        H264Encoder::Nvenc => {
+            cmd.args([
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "fast",
+                "-cq",
+                "26",
+                "-pix_fmt",
+                "yuv420p",
+            ]);
+        }
+        H264Encoder::Vaapi => {
+            cmd.args(["-c:v", "h264_vaapi", "-qp", "26"]);
+        }
+        H264Encoder::Libx264 => {
+            cmd.args([
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            ]);
+        }
+    }
+
+    cmd.args(["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]);
+
+    cmd.arg(target);
+
+    let status = cmd
         .status()
         .map_err(|e| format!("failed to run ffmpeg: {e}"))?;
 
@@ -193,7 +415,10 @@ fn run_ffmpeg(source: &str, target: &PathBuf, height: u32) -> Result<(), String>
         // Best-effort cleanup so a failed encode doesn't leave a truncated file
         // that the reuse fast-path would then serve.
         let _ = std::fs::remove_file(target);
-        Err(format!("ffmpeg exited with status {status}"))
+        Err(format!(
+            "ffmpeg with {:?} exited with status {status}",
+            encoder
+        ))
     }
 }
 
@@ -243,5 +468,30 @@ mod tests {
 
         let _ = std::fs::remove_file(&target);
     }
-}
 
+    #[test]
+    fn test_detect_encoder_returns_valid_variant() {
+        let enc = detect_encoder();
+        assert!(matches!(
+            enc,
+            H264Encoder::VideoToolbox
+                | H264Encoder::Nvenc
+                | H264Encoder::Vaapi
+                | H264Encoder::Libx264
+        ));
+        assert!(!enc.name().is_empty());
+    }
+
+    #[test]
+    fn test_libx264_probe_always_true() {
+        assert!(probe_encoder(H264Encoder::Libx264));
+    }
+
+    #[test]
+    fn run_ffmpeg_fails_gracefully_on_missing_file() {
+        let fake_target = proxy_dir().join(format!("fake_proxy_{}.mp4", uuid::Uuid::new_v4()));
+        let res = run_ffmpeg("/path/does/not/exist_12345.mp4", &fake_target, 360);
+        assert!(res.is_err());
+        assert!(!fake_target.exists());
+    }
+}

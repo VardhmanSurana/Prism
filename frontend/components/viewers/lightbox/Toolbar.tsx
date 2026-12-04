@@ -11,8 +11,10 @@ import {
   Copy,
   Presentation,
   UserCheck,
+  ScanFace,
   Type,
   Share2,
+  Bot,
 } from 'lucide-react';
 import { Photo } from '@/types';
 
@@ -28,6 +30,7 @@ export interface ExtendedToolbarProps {
   canStartSlideshow: boolean;
   faceTaggingActive?: boolean;
   ocrActive?: boolean;
+  askAiActive?: boolean;
   onClose: () => void;
   onSetZoomScale: (scale: number) => void;
   onResetInteraction: () => void;
@@ -40,9 +43,13 @@ export interface ExtendedToolbarProps {
   onStartSlideshow?: () => void;
   onToggleFaceTagging?: () => void;
   onToggleOcr?: () => void;
+  onToggleAskAi?: () => void;
   onOpenShortcutsModal?: () => void;
   onCopyImageToClipboard?: () => void;
   onShare?: () => void;
+  hasFaces?: boolean;
+  onRescanFaces?: () => void;
+  isRescanningFaces?: boolean;
 }
 
 /**
@@ -60,6 +67,7 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
   canStartSlideshow,
   faceTaggingActive,
   ocrActive,
+  askAiActive = false,
   onClose,
   onSetZoomScale,
   onResetInteraction,
@@ -72,9 +80,13 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
   onStartSlideshow,
   onToggleFaceTagging,
   onToggleOcr,
+  onToggleAskAi,
   onOpenShortcutsModal,
   onCopyImageToClipboard,
   onShare,
+  hasFaces = false,
+  onRescanFaces,
+  isRescanningFaces = false,
 }) => {
   const [showMore, setShowMore] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -89,23 +101,6 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
     document.addEventListener('mousedown', handleClick, { passive: true });
     return () => document.removeEventListener('mousedown', handleClick);
   }, [showMore]);
-
-  /**
-   * Formats a byte count into a human-readable size string.
-   * @param bytes - File size in bytes.
-   * @returns Formatted string (KB/MB/GB) or null if undefined/zero.
-   */
-  const formatFileSize = (bytes?: number | null) => {
-    if (!bytes || bytes <= 0) return null;
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  };
-
-  const dims = photo.width && photo.height ? `${photo.width} × ${photo.height}` : null;
-  const size = formatFileSize(metadata?.file_size ?? photo.file_size);
-  const ext = photo.filename?.split('.').pop()?.toUpperCase();
 
   return (
     <div className="h-14 flex items-center justify-between px-6 shrink-0 z-20 bg-[#151312]/95 backdrop-blur-xl border-b border-white/10 font-sans">
@@ -122,20 +117,9 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
         <div className="h-4 w-[1px] bg-white/10" />
 
         <div className="flex items-center gap-3 min-w-0">
-          <span className="text-xs text-zinc-200 font-mono truncate max-w-[220px]" title={photo.filename}>
+          <span className="text-xs text-zinc-200 font-mono truncate max-w-[260px]" title={photo.filename}>
             {photo.filename || `Photo ${currentIndex + 1}`}
           </span>
-          {dims && (
-            <span className="text-[10px] text-zinc-500 font-mono">{dims}</span>
-          )}
-          {size && (
-            <span className="text-[10px] text-zinc-500 font-mono">{size}</span>
-          )}
-          {ext && (
-            <span className="text-[9px] text-[#e5a93c] font-mono uppercase bg-[#e5a93c]/10 border border-[#e5a93c]/20 px-1.5 py-0.5 rounded-md">
-              {ext}
-            </span>
-          )}
         </div>
 
         <div className="h-4 w-[1px] bg-white/10 hidden sm:block" />
@@ -156,6 +140,21 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
 
       {/* Right: Actions */}
       <div className="flex items-center gap-1">
+        {/* Ask AI Toggle */}
+        {onToggleAskAi && (
+          <button
+            onClick={onToggleAskAi}
+            className={`p-2 rounded-xl transition-colors cursor-pointer ${
+              askAiActive
+                ? 'text-[#e5a93c] bg-[#e5a93c]/20 border border-[#e5a93c]/40'
+                : 'text-zinc-400 hover:text-white hover:bg-white/5'
+            }`}
+            title="Ask AI about this photo"
+          >
+            <Bot size={18} />
+          </button>
+        )}
+
         {/* Text Actions Toggle */}
         {onToggleOcr && (
           <button
@@ -273,6 +272,25 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
                 <Copy size={14} className="text-zinc-500" />
                 <span>Copy File Path</span>
               </button>
+
+              {onRescanFaces && (
+                <button
+                  onClick={() => { onRescanFaces(); setShowMore(false); }}
+                  disabled={isRescanningFaces}
+                  className="w-full flex items-center gap-3 px-3.5 py-2 text-xs text-zinc-300 hover:bg-white/5 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <ScanFace size={14} className={`text-zinc-500 ${isRescanningFaces ? 'animate-pulse text-primary' : ''}`} />
+                  <span>
+                    {isRescanningFaces
+                      ? hasFaces
+                        ? 'Rescanning Faces...'
+                        : 'Scanning People...'
+                      : hasFaces
+                        ? 'Rescan Faces'
+                        : 'Scan People'}
+                  </span>
+                </button>
+              )}
 
               {onSetAsCover && (
                 <button

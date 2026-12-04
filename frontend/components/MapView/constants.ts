@@ -1,4 +1,4 @@
-import { API_BASE } from '../../constants';
+import { API_BASE, withMediaToken } from '../../constants';
 
 export interface MapStyle {
   id: string;
@@ -7,6 +7,13 @@ export interface MapStyle {
   attribution: string;
   className?: string;
 }
+
+/**
+ * Tiles are `<img>` requests, so they carry the media credential in the URL.
+ * Resolved on demand rather than above, because the table is built at import
+ * time and the token only exists after sign-in.
+ */
+export const tileUrl = (style: MapStyle): string => withMediaToken(style.url);
 
 export const MAP_STYLES: MapStyle[] = [
   {

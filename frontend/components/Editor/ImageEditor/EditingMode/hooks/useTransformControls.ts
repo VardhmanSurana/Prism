@@ -160,6 +160,22 @@ export function useTransformControls(p: UseTransformControlsParams) {
     }
   }, []);
 
+  const handleSetFocalCrop = useCallback((ratio: number, focal: { x: number; y: number }) => {
+    setCurrentRatio(ratio);
+    if (!isNaN(ratio) && ratio > 0) {
+      let newW = 1;
+      let newH = newW / ratio;
+      if (newH > 1) {
+        newH = 1;
+        newW = newH * ratio;
+      }
+      const newX = Math.max(0, Math.min(1 - newW, focal.x - newW / 2));
+      const newY = Math.max(0, Math.min(1 - newH, focal.y - newH / 2));
+      setCropRect({ x: newX, y: newY, width: newW, height: newH });
+      setHasCropSelection(true);
+    }
+  }, []);
+
   const handleReady = useCallback(() => {
     // Transform system ready
   }, []);
@@ -192,6 +208,7 @@ export function useTransformControls(p: UseTransformControlsParams) {
     handleResetCrop,
     handleRotate,
     handleSetAspectRatio,
+    handleSetFocalCrop,
     handleReady,
     handleFlipH,
     handleFlipV,

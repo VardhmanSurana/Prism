@@ -41,7 +41,22 @@ export interface StageProgress {
   processed: number;
   total: number;
   progress: number;
-  is_processing: boolean;
+  is_processing?: boolean;
+}
+
+export interface HardwareSnapshot {
+  cpu_usage: number;
+  on_battery: boolean;
+  battery_percent: number;
+  cpu_temp_c: number;
+  disk_free_bytes: number;
+  disk_free_gb: number;
+  disk_total_bytes?: number;
+  disk_total_gb?: number;
+  gpu_busy: boolean;
+  external_disconnected: boolean;
+  user_active: boolean;
+  is_throttled: boolean;
 }
 
 export interface BackgroundJobsStatus {
@@ -61,6 +76,20 @@ export interface BackgroundJobsStatus {
     failed: number;
     completed: number;
   };
+  hardware?: HardwareSnapshot | null;
+}
+
+/** Mirrors the watcher status snapshot returned by /api/v1/settings/watcher-status. */
+export interface WatcherStatus {
+  is_scanning: boolean;
+  auto_enabled: boolean;
+  total_imported: number;
+  last_scan_imported: number;
+  last_scan_skipped: number;
+  last_scan_failed: number;
+  last_scan_manual: boolean;
+  last_scan_started_ms: number;
+  last_scan_finished_ms: number;
 }
 
 export interface InferenceSlotStatus {
@@ -87,28 +116,32 @@ export interface DashboardStatsState {
   libraryHealth: LibraryHealth | null;
   pipelineStatus: BackgroundJobsStatus | null;
   hardwareProfile: HardwareProfileResponse | null;
+  watcherStatus: WatcherStatus | null;
   isLoading: boolean;
   error: string | null;
   lastUpdated: Date | null;
   refresh: () => Promise<void>;
 }
 
-export function useDashboardStats(pollIntervalMs = 4000): DashboardStatsState {
+export function useDashboardStats(pollIntervalMs = 8000): DashboardStatsState {
   const [photoStats, setPhotoStats] = useState<PhotoStats | null>(null);
   const [libraryHealth, setLibraryHealth] = useState<LibraryHealth | null>(null);
   const [pipelineStatus, setPipelineStatus] = useState<BackgroundJobsStatus | null>(null);
   const [hardwareProfile, setHardwareProfile] = useState<HardwareProfileResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [watcherStatus, setWatcherStatus] = useState<WatcherStatus | null>(null);
+  // True until the first poll settles, so the dashboard can show a real initial spinner.
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const fetchAll = useCallback(async () => {
     try {
-      const [statsRes, healthRes, jobsStatusRes, hwRes] = await Promise.allSettled([
+      const [statsRes, healthRes, jobsStatusRes, hwRes, watcherRes] = await Promise.allSettled([
         fetch(`${API_BASE}/api/v1/photos/stats`),
         fetch(`${API_BASE}/api/v1/library/health/status`),
         fetch(`${API_BASE}/api/v1/utilities/background-jobs/status`),
         fetch(`${API_BASE}/api/v1/system/hardware`),
+        fetch(`${API_BASE}/api/v1/settings/watcher-status`),
       ]);
 
       if (statsRes.status === 'fulfilled' && statsRes.value.ok) {
@@ -129,6 +162,11 @@ export function useDashboardStats(pollIntervalMs = 4000): DashboardStatsState {
       if (hwRes.status === 'fulfilled' && hwRes.value.ok) {
         const data = await hwRes.value.json();
         setHardwareProfile(data);
+      }
+
+      if (watcherRes.status === 'fulfilled' && watcherRes.value.ok) {
+        const data = await watcherRes.value.json();
+        setWatcherStatus(data);
       }
 
       setError(null);
@@ -156,6 +194,7 @@ export function useDashboardStats(pollIntervalMs = 4000): DashboardStatsState {
     libraryHealth,
     pipelineStatus,
     hardwareProfile,
+    watcherStatus,
     isLoading,
     error,
     lastUpdated,

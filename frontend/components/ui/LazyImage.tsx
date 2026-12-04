@@ -4,6 +4,7 @@ import { resolveUrl } from '../../constants';
 
 interface LazyImageProps {
   src: string;
+  srcSet?: string;
   fallbackSrc?: string;
   alt: string;
   className: string;
@@ -12,7 +13,7 @@ interface LazyImageProps {
 /**
  * LazyImage - Renders lazy image.
  */
-export const LazyImage: FC<LazyImageProps> = memo(function LazyImage({ src, fallbackSrc, alt, className }) {
+export const LazyImage: FC<LazyImageProps> = memo(function LazyImage({ src, srcSet, fallbackSrc, alt, className }) {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [currentSrc, setCurrentSrc] = useState(src);
   const [isUsingFallback, setIsUsingFallback] = useState(false);
@@ -75,6 +76,7 @@ export const LazyImage: FC<LazyImageProps> = memo(function LazyImage({ src, fall
         <img
           ref={imgRef}
           src={displayUrl}
+          srcSet={isUsingFallback ? undefined : srcSet}
           onLoad={() => setStatus('loaded')}
           onError={handleError}
           alt={alt}

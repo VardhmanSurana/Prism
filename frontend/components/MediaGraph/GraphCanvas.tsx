@@ -47,11 +47,28 @@ const EDGE_ALPHA: Record<string, string> = {
 /* ───────────────── thumbnail cache — module-level, shared across repaints ── */
 
 const imageCache = new Map<string, HTMLImageElement>();
+let rafPending = false;
+const repaintListeners = new Set<() => void>();
+
+const notifyImageLoaded = () => {
+  if (rafPending) return;
+  rafPending = true;
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      rafPending = false;
+      repaintListeners.forEach((fn) => fn());
+    });
+  } else {
+    rafPending = false;
+    repaintListeners.forEach((fn) => fn());
+  }
+};
 
 /**
  * getThumbImage - Synchronously claim a slot in the cache, kicking off the
  * (async) load once; repainting until load completes is cheap because a
- * missing image draws as the placeholder circle.
+ * missing image draws as the placeholder circle. Notifies listeners on load
+ * so a settled simulation repaints without waiting for mouse movement.
  */
 const getThumbImage = (node: GraphNode): HTMLImageElement | null => {
   const url = node.thumbUrl;
@@ -62,6 +79,7 @@ const getThumbImage = (node: GraphNode): HTMLImageElement | null => {
   const img = new Image();
   img.decoding = 'async';
   img.referrerPolicy = 'same-origin';
+  img.onload = notifyImageLoaded;
   img.src = url;
   img.crossOrigin = 'anonymous';
   imageCache.set(url, img);
@@ -187,6 +205,23 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({ cluster, onPhotoHover 
   const [hovered, setHovered] = useState<SimNode | null>(null);
   const reducedMotion = useReducedMotion();
   const graphRef = useRef<ForceGraphMethods | undefined>(undefined);
+  const [, setRepaint] = useState(0);
+
+  // Repaint canvas when asynchronously loaded thumbnails complete.
+  useEffect(() => {
+    const handleRepaint = () => {
+      setRepaint((n) => n + 1);
+      try {
+        (graphRef.current as { refresh?: () => void })?.refresh?.();
+      } catch {
+        // no-op
+      }
+    };
+    repaintListeners.add(handleRepaint);
+    return () => {
+      repaintListeners.delete(handleRepaint);
+    };
+  }, []);
 
   // Observe the rail-less region the canvas owns.
   useEffect(() => {

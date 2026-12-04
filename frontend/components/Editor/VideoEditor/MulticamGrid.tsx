@@ -6,7 +6,7 @@
 
 import React from 'react';
 import type { Track, Clip } from '@/types/nle';
-import { API_BASE } from '@/constants';
+import { API_BASE, withMediaToken } from '@/constants';
 import { X } from 'lucide-react';
 
 export interface MulticamGridProps {
@@ -89,9 +89,9 @@ export const MulticamGrid: React.FC<MulticamGridProps> = ({
       <div className="flex-1 grid grid-cols-2 grid-rows-2 gap-2 min-h-0">
         {slots.map((slot) => {
           const streamUrl = slot.activeClip
-            ? `${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(
+            ? withMediaToken(`${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(
                 slot.activeClip.proxyPath || slot.activeClip.sourcePath
-              )}`
+              )}`)
             : null;
 
           return (

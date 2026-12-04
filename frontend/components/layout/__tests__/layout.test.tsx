@@ -67,6 +67,20 @@ describe('layout', () => {
     expect(screen.getByPlaceholderText(/direct image link/i)).toBeTruthy();
   });
 
+  it('renders Header with AccountMenu affordance and toggles options', () => {
+    render(
+      <Header
+        onSearch={vi.fn()}
+        sortMode="newest"
+        onSortChange={vi.fn()}
+      />
+    );
+    const accountBtn = screen.getByRole('button', { name: /this machine|signed in/i });
+    expect(accountBtn).toBeTruthy();
+    fireEvent.click(accountBtn);
+    expect(screen.getByText('Account & Security')).toBeTruthy();
+  });
+
   it('renders Sidebar with navigation', () => {
     render(<Sidebar currentView="gallery" onChangeView={vi.fn()} />);
     expect(screen.getByText('Prism')).toBeTruthy();

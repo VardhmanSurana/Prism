@@ -1633,11 +1633,16 @@ pub async fn focused_retrieval(
         execute_retrieval_in_scope(query, query_lower, state, limit, &v1, &extra).await;
     if retrieval.photos.is_empty() {
         // Gated widening (§3.5 repeats the rule): V₂ = the seeds' centroid
-        // k-NN (≤128) within the session's library — the universe is computed
+        // k-NN (≤128) within the cluster's reachable hub universe — the universe is computed
         // BEFORE any ranking below floor thresholds. `filtered_knn` seeds
         // centroid-mode, so its own hard predicates keep D7 intact.
+        let hubs = crate::services::cluster::hubs_for_ids(state, &focus.seed_ids).await;
+        let mut cluster_universe: Vec<i64> = hubs.into_iter().flat_map(|h| h.member_ids).collect();
+        cluster_universe.extend(&focus.seed_ids);
+        cluster_universe.sort_unstable();
+        cluster_universe.dedup();
         let widened: Vec<i64> =
-            crate::services::agent_search::filtered_knn(&state.db, None, &focus.seed_ids, 128)
+            crate::services::agent_search::filtered_knn(&state.db, None, &cluster_universe, 128)
                 .await
                 .into_iter()
                 .map(|(id, _)| id)

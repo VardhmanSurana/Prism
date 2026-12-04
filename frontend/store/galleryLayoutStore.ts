@@ -2,6 +2,8 @@ import { create } from 'zustand';
 
 const STORAGE_KEY = 'prism_gallery_layout';
 const STORAGE_VERSION = 2;
+/** Legacy Appearance key; density now lives only in this store. */
+const LEGACY_DENSITY_KEY = 'prism_density';
 
 export type RowHeight = 'compact' | 'default' | 'spacious';
 export type PhotoDensity = 'relaxed' | 'default' | 'compact';
@@ -32,8 +34,41 @@ const DENSITY_MAP: Record<PhotoDensity, number> = {
   compact: 5,
 };
 
+const LEGACY_DENSITY_MAP: Record<string, PhotoDensity> = {
+  compact: 'compact',
+  standard: 'default',
+  spacious: 'relaxed',
+};
+
 /**
- * loadSettings - Performs load settings.
+ * defaultSettings - Builds a fresh settings object.
+ */
+function defaultSettings(): GalleryLayoutSettings {
+  return {
+    version: STORAGE_VERSION,
+    rowHeight: 'default',
+    photoDensity: 'default',
+    galleryStyle: 'prism',
+    imageGrouping: 'none',
+    cornerRadius: 0,
+    layoutMode: 'editorial',
+  };
+}
+
+/**
+ * readLegacyDensity - Reads the pre-store `prism_density` value, if present.
+ */
+function readLegacyDensity(): PhotoDensity | null {
+  try {
+    const stored = localStorage.getItem(LEGACY_DENSITY_KEY);
+    return stored ? LEGACY_DENSITY_MAP[stored] ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * loadSettings - Loads persisted layout settings, migrating legacy density once.
  */
 function loadSettings(): GalleryLayoutSettings {
   try {
@@ -42,7 +77,7 @@ function loadSettings(): GalleryLayoutSettings {
       const parsed = JSON.parse(raw) as Partial<GalleryLayoutSettings>;
       if (parsed.version !== STORAGE_VERSION) {
         localStorage.removeItem(STORAGE_KEY);
-        return { version: STORAGE_VERSION, rowHeight: 'default', photoDensity: 'default', galleryStyle: 'prism', imageGrouping: 'none', cornerRadius: 0, layoutMode: 'editorial' };
+        return defaultSettings();
       }
       return {
         version: STORAGE_VERSION,
@@ -55,7 +90,20 @@ function loadSettings(): GalleryLayoutSettings {
       };
     }
   } catch {}
-  return { version: STORAGE_VERSION, rowHeight: 'default', photoDensity: 'default', galleryStyle: 'prism', imageGrouping: 'none', cornerRadius: 0, layoutMode: 'editorial' };
+
+  const legacyDensity = readLegacyDensity();
+  if (legacyDensity) {
+    const migrated = { ...defaultSettings(), photoDensity: legacyDensity };
+    try {
+      saveSettings(migrated);
+      localStorage.removeItem(LEGACY_DENSITY_KEY);
+    } catch {
+      // Storage can be unavailable in tests; the in-memory settings still apply.
+    }
+    return migrated;
+  }
+
+  return defaultSettings();
 }
 
 /**
@@ -81,11 +129,13 @@ interface GalleryLayoutState {
 /**
  * useGalleryLayoutStore - Hook managing gallery layout store.
  */
+const initialSettings = loadSettings();
+
 export const useGalleryLayoutStore = create<GalleryLayoutState>((set) => ({
-  settings: loadSettings(),
-  rowHeightPx: ROW_HEIGHT_MAP[loadSettings().rowHeight],
-  maxRowWidth: DENSITY_MAP[loadSettings().photoDensity],
-  galleryStyle: loadSettings().galleryStyle,
+  settings: initialSettings,
+  rowHeightPx: ROW_HEIGHT_MAP[initialSettings.rowHeight],
+  maxRowWidth: DENSITY_MAP[initialSettings.photoDensity],
+  galleryStyle: initialSettings.galleryStyle,
 
   setRowHeight: (rowHeight) =>
     set((state) => {
@@ -138,6 +188,25 @@ export const useGalleryLayoutStore = create<GalleryLayoutState>((set) => ({
       return { settings: next };
     }),
 }));
+
+/**
+ * migrateLegacyDensity - Applies a late `prism_density` write (for example from
+ * onboarding) and then removes the legacy key so this store stays canonical.
+ */
+export function migrateLegacyDensity(): void {
+  const legacyDensity = readLegacyDensity();
+  if (!legacyDensity) return;
+
+  try {
+    localStorage.removeItem(LEGACY_DENSITY_KEY);
+  } catch {
+    // Ignore storage failures; the store update below still applies.
+  }
+
+  if (useGalleryLayoutStore.getState().settings.photoDensity !== legacyDensity) {
+    useGalleryLayoutStore.getState().setPhotoDensity(legacyDensity);
+  }
+}
 
 /**
  * getRowHeightPx - Retrieves get row height px.

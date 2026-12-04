@@ -19,19 +19,49 @@ pub async fn get_privacy_status() -> Json<Value> {
     }))
 }
 
-
 /// GET /api/v1/privacy/feature/:feature_id — Return detailed privacy info for a specific feature.
-pub async fn get_privacy_feature_detail(
-    Path(feature_id): Path<String>,
-) -> Json<Value> {
+pub async fn get_privacy_feature_detail(Path(feature_id): Path<String>) -> Json<Value> {
     let features = [
-        ("semantic_search", "Semantic Vector Search", "On-device SigLIP embedding generation for natural language image retrieval", "SigLIP-Base-384", vec!["Image vector embeddings", "Local cosine similarity search index"]),
-        ("face_detection", "Face Recognition & Clustering", "Local face bounding box detection and identity grouping", "InsightFace / SCRFD", vec!["Face detection & cropping", "Euclidean vector distance clustering"]),
-        ("ocr_text", "Text & Document OCR", "On-device document classification and optical character recognition", "PP-OCRv4 (ONNX)", vec!["Text extraction from images", "Document indexing"]),
-        ("magic_eraser", "Magic Eraser & Object Removal", "Generative distraction removal and smart neural object erasure", "LaMa / Stable Diffusion", vec!["Canvas mask tensor generation", "Neural eraser pass"]),
+        (
+            "semantic_search",
+            "Semantic Vector Search",
+            "On-device SigLIP embedding generation for natural language image retrieval",
+            "SigLIP-Base-384",
+            vec![
+                "Image vector embeddings",
+                "Local cosine similarity search index",
+            ],
+        ),
+        (
+            "face_detection",
+            "Face Recognition & Clustering",
+            "Local face bounding box detection and identity grouping",
+            "InsightFace / SCRFD",
+            vec![
+                "Face detection & cropping",
+                "Euclidean vector distance clustering",
+            ],
+        ),
+        (
+            "ocr_text",
+            "Text & Document OCR",
+            "On-device document classification and optical character recognition",
+            "PP-OCRv4 (ONNX)",
+            vec!["Text extraction from images", "Document indexing"],
+        ),
+        (
+            "magic_eraser",
+            "Magic Eraser & Object Removal",
+            "Generative distraction removal and smart neural object erasure",
+            "LaMa / Stable Diffusion",
+            vec!["Canvas mask tensor generation", "Neural eraser pass"],
+        ),
     ];
 
-    if let Some((id, label, desc, model, runs_locally)) = features.iter().find(|(id, _, _, _, _)| *id == feature_id.as_str()) {
+    if let Some((id, label, desc, model, runs_locally)) = features
+        .iter()
+        .find(|(id, _, _, _, _)| *id == feature_id.as_str())
+    {
         Json(json!({
             "id": id,
             "label": label,

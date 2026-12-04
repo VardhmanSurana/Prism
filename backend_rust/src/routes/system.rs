@@ -4,8 +4,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::models::{HealthStatus, PhotoStatsResponse};
-use crate::AppState;
 use crate::services::{hardware, inference_slot};
+use crate::AppState;
 
 /// GET /api/v1/system/hardware
 ///
@@ -23,7 +23,6 @@ pub async fn get_hardware_profile(State(state): State<Arc<AppState>>) -> Json<Va
         "inference_slot": inference_slot::status().await,
     }))
 }
-
 
 /// root - Performs root.
 pub async fn root() -> Json<Value> {
@@ -48,20 +47,25 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> Json<HealthStat
 
 /// get_photo_stats - Retrieves get photo stats.
 pub async fn get_photo_stats(State(state): State<Arc<AppState>>) -> Json<PhotoStatsResponse> {
-    let total_photos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND file_type = 'image'")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+    let total_photos: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND file_type = 'image'",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
 
-    let total_videos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND file_type = 'video'")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+    let total_videos: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND file_type = 'video'",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
 
-    let favorites_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_favorite = 1")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+    let favorites_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_favorite = 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
 
     let trash_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 1")
         .fetch_one(&state.db)
@@ -73,10 +77,11 @@ pub async fn get_photo_stats(State(state): State<Arc<AppState>>) -> Json<PhotoSt
         .await
         .unwrap_or(0);
 
-    let storage_used_bytes: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(file_size), 0) FROM photos WHERE is_trash = 0")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+    let storage_used_bytes: i64 =
+        sqlx::query_scalar("SELECT COALESCE(SUM(file_size), 0) FROM photos WHERE is_trash = 0")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
 
     Json(PhotoStatsResponse {
         total_photos,

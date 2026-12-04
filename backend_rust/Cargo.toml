@@ -5,12 +5,12 @@ edition = "2021"
 description = "High-performance Rust backend for Prism local-first photo library"
 
 [dependencies]
-ort = { version = "2.0.0-rc.13", features = ["ndarray", "cuda"] }
+ort = { version = "2.0.0-rc.15", features = ["ndarray", "cuda"] }
+libc = "0.2"
 
 tokenizers = "0.20.0"
 axum = { version = "0.7", features = ["macros", "multipart"] }
 tokio = { version = "1.38", features = ["full"] }
-tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["cors", "fs", "trace", "compression-full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -19,9 +19,11 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.10", features = ["v4", "serde"] }
 reqwest = { version = "0.12", features = ["json", "multipart"] }
 image = "0.25"
+webp = "0.3"
 tokio-stream = { version = "0.1", features = ["sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 mime_guess = "2.0"
+multer = "3"
 exif = { version = "0.5", package = "kamadak-exif" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -32,8 +34,9 @@ http-body-util = "0.1"
 bytes = "1"
 sysinfo = "0.33"
 sha2 = "0.10"
+hmac = "0.12"
 async-trait = "0.1"
-face_id = "0.4"
+face_id = "0.6"
 base64 = "0.22"
 ndarray = "0.17.2"
 argon2 = "0.5"
@@ -45,10 +48,29 @@ mimalloc = { version = "0.1", default-features = false }
 num_cpus = "1.16"
 subtle = "2.6"
 aes-gcm = "0.10"
-bip39 = "2.1"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 notify = "6"
 
 [dev-dependencies]
 tempfile = "3"
+tower = { version = "0.4", features = ["util"] }
+
+# Optimize image codecs in dev builds so `cargo run` previews & thumbnails decode/resize at native speed.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.zune-inflate]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.webp]
+opt-level = 3
+
+[profile.dev.package.libwebp-sys]
+opt-level = 3
 

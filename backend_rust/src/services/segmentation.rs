@@ -1,41 +1,167 @@
-use std::sync::{Arc, Mutex, OnceLock};
 use image::{DynamicImage, GrayImage, Luma};
 use ort::session::Session;
 use ort::value::Value;
 use serde::{Deserialize, Serialize};
-
+use std::sync::{Arc, Mutex, OnceLock};
 
 // ─── ADE20K label map (150 classes) ─────────────────────────────────────────
 const ADE20K_LABELS: &[&str] = &[
-    "wall", "building", "sky", "floor", "tree", "ceiling", "road", "bed",
-    "windowpane", "grass", "cabinet", "sidewalk", "person", "earth", "door",
-    "table", "mountain", "plant", "curtain", "chair", "car", "water", "painting",
-    "sofa", "shelf", "house", "sea", "mirror", "rug", "field", "armchair",
-    "seat", "fence", "desk", "rock", "wardrobe", "lamp", "bathtub", "railing",
-    "cushion", "base", "box", "column", "signboard", "chest", "counter",
-    "sand", "sink", "skyscraper", "fireplace", "refrigerator", "grandstand",
-    "path", "stairs", "runway", "case", "pool table", "pillow", "screen door",
-    "stairway", "river", "bridge", "bookcase", "blind", "coffee table", "toilet",
-    "flower", "book", "hill", "bench", "countertop", "stove", "palm", "kitchen island",
-    "computer", "swivel chair", "boat", "bar", "arcade machine", "hovel", "bus",
-    "towel", "light", "truck", "tower", "chandelier", "awning", "streetlight",
-    "booth", "television", "airplane", "dirt track", "apparel", "pole", "land",
-    "bannister", "escalator", "ottoman", "bottle", "buffet", "poster", "stage",
-    "van", "ship", "fountain", "conveyer belt", "canopy", "washer", "plaything",
-    "swimming pool", "stool", "barrel", "basket", "waterfall", "tent", "bag",
-    "minibike", "cradle", "oven", "ball", "food", "step", "tank", "trade name",
-    "microwave", "pot", "animal", "bicycle", "lake", "dishwasher", "screen",
-    "blanket", "sculpture", "hood", "sconce", "vase", "traffic light", "tray",
-    "ashcan", "fan", "pier", "crt screen", "plate", "monitor", "bulletin board",
-    "shower", "radiator", "glass", "clock", "flag",
+    "wall",
+    "building",
+    "sky",
+    "floor",
+    "tree",
+    "ceiling",
+    "road",
+    "bed",
+    "windowpane",
+    "grass",
+    "cabinet",
+    "sidewalk",
+    "person",
+    "earth",
+    "door",
+    "table",
+    "mountain",
+    "plant",
+    "curtain",
+    "chair",
+    "car",
+    "water",
+    "painting",
+    "sofa",
+    "shelf",
+    "house",
+    "sea",
+    "mirror",
+    "rug",
+    "field",
+    "armchair",
+    "seat",
+    "fence",
+    "desk",
+    "rock",
+    "wardrobe",
+    "lamp",
+    "bathtub",
+    "railing",
+    "cushion",
+    "base",
+    "box",
+    "column",
+    "signboard",
+    "chest",
+    "counter",
+    "sand",
+    "sink",
+    "skyscraper",
+    "fireplace",
+    "refrigerator",
+    "grandstand",
+    "path",
+    "stairs",
+    "runway",
+    "case",
+    "pool table",
+    "pillow",
+    "screen door",
+    "stairway",
+    "river",
+    "bridge",
+    "bookcase",
+    "blind",
+    "coffee table",
+    "toilet",
+    "flower",
+    "book",
+    "hill",
+    "bench",
+    "countertop",
+    "stove",
+    "palm",
+    "kitchen island",
+    "computer",
+    "swivel chair",
+    "boat",
+    "bar",
+    "arcade machine",
+    "hovel",
+    "bus",
+    "towel",
+    "light",
+    "truck",
+    "tower",
+    "chandelier",
+    "awning",
+    "streetlight",
+    "booth",
+    "television",
+    "airplane",
+    "dirt track",
+    "apparel",
+    "pole",
+    "land",
+    "bannister",
+    "escalator",
+    "ottoman",
+    "bottle",
+    "buffet",
+    "poster",
+    "stage",
+    "van",
+    "ship",
+    "fountain",
+    "conveyer belt",
+    "canopy",
+    "washer",
+    "plaything",
+    "swimming pool",
+    "stool",
+    "barrel",
+    "basket",
+    "waterfall",
+    "tent",
+    "bag",
+    "minibike",
+    "cradle",
+    "oven",
+    "ball",
+    "food",
+    "step",
+    "tank",
+    "trade name",
+    "microwave",
+    "pot",
+    "animal",
+    "bicycle",
+    "lake",
+    "dishwasher",
+    "screen",
+    "blanket",
+    "sculpture",
+    "hood",
+    "sconce",
+    "vase",
+    "traffic light",
+    "tray",
+    "ashcan",
+    "fan",
+    "pier",
+    "crt screen",
+    "plate",
+    "monitor",
+    "bulletin board",
+    "shower",
+    "radiator",
+    "glass",
+    "clock",
+    "flag",
 ];
 
 // ─── BiSeNet face-parsing labels (CelebAMask-HQ, 19 classes, index 1..18) ───
 const FACE_PARTS: &[&str] = &[
-    "skin", "l_brow", "r_brow", "l_eye", "r_eye",
-    "eye_g", "l_ear", "r_ear", "ear_r", "nose",
-    "mouth", "u_lip", "l_lip", "neck", "neck_l",
-    "cloth", "hair", "hat",
+    "skin", "l_brow", "r_brow", "l_eye", "r_eye", "eye_g", "l_ear", "r_ear", "ear_r", "nose",
+    "mouth", "u_lip", "l_lip", "neck", "neck_l", "cloth", "hair", "hat",
 ];
 
 // ─── Response types ──────────────────────────────────────────────────────────
@@ -72,8 +198,8 @@ pub struct PortraitMasksResponse {
 // ─── Engine ──────────────────────────────────────────────────────────────────
 
 pub struct SegmentationEngine {
-    u2netp:       Mutex<Option<Session>>,
-    semantic:     Mutex<Option<Session>>,
+    u2netp: Mutex<Option<Session>>,
+    semantic: Mutex<Option<Session>>,
     face_parsing: Mutex<Option<Session>>,
     matte_sessions: Mutex<std::collections::HashMap<String, (Session, std::time::Instant)>>,
 }
@@ -90,7 +216,9 @@ fn load_image_sniffed(path: &str) -> Result<DynamicImage, String> {
 
 impl SegmentationEngine {
     pub fn get() -> Arc<Self> {
-        let mut cache = segmentation_cache().lock().expect("segmentation model cache lock poisoned");
+        let mut cache = segmentation_cache()
+            .lock()
+            .expect("segmentation model cache lock poisoned");
         if let Some(engine) = cache.as_ref() {
             return Arc::clone(engine);
         }
@@ -99,8 +227,8 @@ impl SegmentationEngine {
             SegmentationEngine {
                 // Loading all three models for a single background-mask click
                 // caused avoidable RAM/VRAM spikes. Each is loaded on demand.
-                u2netp:       Mutex::new(None),
-                semantic:     Mutex::new(None),
+                u2netp: Mutex::new(None),
+                semantic: Mutex::new(None),
                 face_parsing: Mutex::new(None),
                 matte_sessions: Mutex::new(std::collections::HashMap::new()),
             }
@@ -121,9 +249,9 @@ impl SegmentationEngine {
     pub fn get_background_mask(
         &self,
         photo_path: &str,
-        photo_id:   i64,
-        masks_dir:  &std::path::Path,
-        model_id:   Option<&str>,
+        photo_id: i64,
+        masks_dir: &std::path::Path,
+        model_id: Option<&str>,
         pack_manager: Option<&crate::services::packs::PackManager>,
     ) -> Result<BackgroundMaskResponse, String> {
         let req_model = model_id.unwrap_or("builtin-u2netp");
@@ -139,7 +267,9 @@ impl SegmentationEngine {
 
         // If mask already generated on disk, return cached URL directly
         if out_path.exists() {
-            return Ok(BackgroundMaskResponse { mask_url: format!("/thumbnails/masks/{}", filename) });
+            return Ok(BackgroundMaskResponse {
+                mask_url: format!("/thumbnails/masks/{}", filename),
+            });
         }
 
         let img = load_image_sniffed(photo_path)?;
@@ -148,7 +278,8 @@ impl SegmentationEngine {
         if is_builtin {
             // Builtin U2Netp execution
             let (h, w) = (320usize, 320usize);
-            let resized = img.resize_exact(w as u32, h as u32, image::imageops::FilterType::Triangle);
+            let resized =
+                img.resize_exact(w as u32, h as u32, image::imageops::FilterType::Triangle);
             let rgb = resized.to_rgb8();
 
             let mut data = vec![0.0f32; 3 * h * w];
@@ -159,17 +290,22 @@ impl SegmentationEngine {
                 data[2 * h * w + idx] = p[2] as f32 / 255.0;
             }
 
-            let tensor = Value::from_array(([1usize, 3, h, w], data))
-                .map_err(|e| e.to_string())?;
+            let tensor = Value::from_array(([1usize, 3, h, w], data)).map_err(|e| e.to_string())?;
             let inputs = ort::inputs!["input.1" => tensor];
             let mut session_guard = self.u2netp.lock().unwrap();
             if session_guard.is_none() {
-                *session_guard = Some(crate::services::onnx_helper::build_tier1_session(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/segmentation/u2netp.onnx"),
-                    "U2NetP",
-                ).map_err(|e| format!("Failed to load U2NetP model: {}", e))?);
+                *session_guard = Some(
+                    crate::services::onnx_helper::build_tier1_session(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("models/segmentation/u2netp.onnx"),
+                        "U2NetP",
+                    )
+                    .map_err(|e| format!("Failed to load U2NetP model: {}", e))?,
+                );
             }
-            let session = session_guard.as_mut().ok_or("U2Netp model session not loaded on this system")?;
+            let session = session_guard
+                .as_mut()
+                .ok_or("U2Netp model session not loaded on this system")?;
             let outputs = session.run(inputs).map_err(|e| e.to_string())?;
 
             let (_, mask_cow) = outputs["1959"]
@@ -184,11 +320,16 @@ impl SegmentationEngine {
                     gray.put_pixel(px as u32, py as u32, Luma([v]));
                 }
             }
-            let out = DynamicImage::ImageLuma8(gray)
-                .resize_exact(orig_w, orig_h, image::imageops::FilterType::Triangle);
+            let out = DynamicImage::ImageLuma8(gray).resize_exact(
+                orig_w,
+                orig_h,
+                image::imageops::FilterType::Triangle,
+            );
 
             out.save(&out_path).map_err(|e| e.to_string())?;
-            return Ok(BackgroundMaskResponse { mask_url: format!("/thumbnails/masks/{}", filename) });
+            return Ok(BackgroundMaskResponse {
+                mask_url: format!("/thumbnails/masks/{}", filename),
+            });
         }
 
         // Generic Capability Pack Model Execution
@@ -198,7 +339,10 @@ impl SegmentationEngine {
             .ok_or_else(|| format!("Model '{}' not found in capability packs", req_model))?;
 
         if !model_path.exists() {
-            return Err(format!("Model '{}' weights not installed at {:?}", req_model, model_path));
+            return Err(format!(
+                "Model '{}' weights not installed at {:?}",
+                req_model, model_path
+            ));
         }
 
         // Ensure ONNX session is in LRU cache
@@ -206,15 +350,24 @@ impl SegmentationEngine {
         if !cache_guard.contains_key(req_model) {
             // Evict oldest if capacity >= 2
             if cache_guard.len() >= 2 {
-                if let Some((oldest_key, _)) = cache_guard.iter()
+                if let Some((oldest_key, _)) = cache_guard
+                    .iter()
                     .min_by_key(|(_, (_, time))| *time)
-                    .map(|(k, _)| (k.clone(), ())) {
-                    tracing::info!("[SegmentationEngine] Evicting matting session '{}' from RAM", oldest_key);
+                    .map(|(k, _)| (k.clone(), ()))
+                {
+                    tracing::info!(
+                        "[SegmentationEngine] Evicting matting session '{}' from RAM",
+                        oldest_key
+                    );
                     cache_guard.remove(&oldest_key);
                 }
             }
 
-            tracing::info!("[SegmentationEngine] Loading matting model '{}' from {:?}", req_model, model_path);
+            tracing::info!(
+                "[SegmentationEngine] Loading matting model '{}' from {:?}",
+                req_model,
+                model_path
+            );
             let session = crate::services::onnx_helper::build_session(&model_path, req_model)
                 .map_err(|e| format!("Failed to load ONNX file {:?}: {}", model_path, e))?;
 
@@ -230,7 +383,11 @@ impl SegmentationEngine {
         let mean = model_def.input.mean;
         let std = model_def.input.std;
 
-        let resized = img.resize_exact(in_w as u32, in_h as u32, image::imageops::FilterType::Triangle);
+        let resized = img.resize_exact(
+            in_w as u32,
+            in_h as u32,
+            image::imageops::FilterType::Triangle,
+        );
         let rgb = resized.to_rgb8();
 
         let mut data = vec![0.0f32; 3 * in_h * in_w];
@@ -260,10 +417,7 @@ impl SegmentationEngine {
         let tensor = Value::from_array((tensor_shape, data))
             .map_err(|e| format!("Failed to create input tensor: {}", e))?;
 
-        let dynamic_input_name = session
-            .inputs()
-            .first()
-            .map(|i| i.name().to_string());
+        let dynamic_input_name = session.inputs().first().map(|i| i.name().to_string());
         let effective_input_name = dynamic_input_name
             .as_deref()
             .unwrap_or(model_def.input.name.as_str());
@@ -271,7 +425,8 @@ impl SegmentationEngine {
         let mut inputs_map = std::collections::HashMap::new();
         inputs_map.insert(effective_input_name, tensor);
 
-        let outputs = session.run(inputs_map)
+        let outputs = session
+            .run(inputs_map)
             .map_err(|e| format!("ORT matting inference failed: {}", e))?;
 
         // 2. Extract output tensor
@@ -314,8 +469,12 @@ impl SegmentationEngine {
             let mut min = f32::INFINITY;
             let mut max = f32::NEG_INFINITY;
             for &v in slice {
-                if v < min { min = v; }
-                if v > max { max = v; }
+                if v < min {
+                    min = v;
+                }
+                if v > max {
+                    max = v;
+                }
             }
             let range = max - min;
             if range > f32::EPSILON {
@@ -349,12 +508,17 @@ impl SegmentationEngine {
             }
         }
 
-        let out = DynamicImage::ImageLuma8(gray)
-            .resize_exact(orig_w, orig_h, image::imageops::FilterType::Triangle);
+        let out = DynamicImage::ImageLuma8(gray).resize_exact(
+            orig_w,
+            orig_h,
+            image::imageops::FilterType::Triangle,
+        );
 
         out.save(&out_path).map_err(|e| e.to_string())?;
 
-        Ok(BackgroundMaskResponse { mask_url: format!("/thumbnails/masks/{}", filename) })
+        Ok(BackgroundMaskResponse {
+            mask_url: format!("/thumbnails/masks/{}", filename),
+        })
     }
 
     // ── Semantic segmentation (SegFormer ADE20K-150) ─────────────────────────
@@ -362,15 +526,15 @@ impl SegmentationEngine {
     pub fn get_semantic_masks(
         &self,
         photo_path: &str,
-        photo_id:   i64,
-        masks_dir:  &std::path::Path,
+        photo_id: i64,
+        masks_dir: &std::path::Path,
     ) -> Result<SemanticMasksResponse, String> {
         let img = load_image_sniffed(photo_path)?;
         let (orig_w, orig_h) = (img.width(), img.height());
         let (h, w) = (512usize, 512usize);
 
         let resized = img.resize_exact(w as u32, h as u32, image::imageops::FilterType::Triangle);
-        let rgb     = resized.to_rgb8();
+        let rgb = resized.to_rgb8();
 
         let mut data = vec![0.0f32; 3 * h * w];
         for (x, y, p) in rgb.enumerate_pixels() {
@@ -380,16 +544,22 @@ impl SegmentationEngine {
             data[2 * h * w + idx] = p[2] as f32 / 255.0;
         }
 
-        let tensor  = Value::from_array(([1usize, 3, h, w], data)).map_err(|e| e.to_string())?;
-        let inputs  = ort::inputs!["pixel_values" => tensor];
+        let tensor = Value::from_array(([1usize, 3, h, w], data)).map_err(|e| e.to_string())?;
+        let inputs = ort::inputs!["pixel_values" => tensor];
         let mut session_guard = self.semantic.lock().unwrap();
         if session_guard.is_none() {
-            *session_guard = Some(crate::services::onnx_helper::build_session(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/segmentation/semantic.onnx"),
-                "Semantic-Seg",
-            ).map_err(|e| format!("Failed to load semantic segmentation model: {}", e))?);
+            *session_guard = Some(
+                crate::services::onnx_helper::build_session(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("models/segmentation/semantic.onnx"),
+                    "Semantic-Seg",
+                )
+                .map_err(|e| format!("Failed to load semantic segmentation model: {}", e))?,
+            );
         }
-        let session = session_guard.as_mut().ok_or("Semantic segmentation model session not loaded on this system")?;
+        let session = session_guard
+            .as_mut()
+            .ok_or("Semantic segmentation model session not loaded on this system")?;
         let outputs = session.run(inputs).map_err(|e| e.to_string())?;
 
         // logits: [1, 150, lh, lw]
@@ -408,7 +578,10 @@ impl SegmentationEngine {
                 let mut best_val = f32::NEG_INFINITY;
                 for c in 0..num_labels {
                     let v = logits_flat[c * lh * lw + py * lw + px];
-                    if v > best_val { best_val = v; best = c; }
+                    if v > best_val {
+                        best_val = v;
+                        best = c;
+                    }
                 }
                 class_map[py * lw + px] = best;
             }
@@ -424,21 +597,29 @@ impl SegmentationEngine {
             let mut gray = GrayImage::new(lw as u32, lh as u32);
             for py in 0..lh {
                 for px in 0..lw {
-                    let v = if class_map[py * lw + px] == label_idx { 255u8 } else { 0u8 };
+                    let v = if class_map[py * lw + px] == label_idx {
+                        255u8
+                    } else {
+                        0u8
+                    };
                     gray.put_pixel(px as u32, py as u32, Luma([v]));
                 }
             }
-            let out = DynamicImage::ImageLuma8(gray)
-                .resize_exact(orig_w, orig_h, image::imageops::FilterType::Nearest);
+            let out = DynamicImage::ImageLuma8(gray).resize_exact(
+                orig_w,
+                orig_h,
+                image::imageops::FilterType::Nearest,
+            );
 
             let safe_name = label_name.replace(' ', "_");
-            let filename  = format!("mask_{}_semantic_{}.png", photo_id, safe_name);
-            out.save(masks_dir.join(&filename)).map_err(|e| e.to_string())?;
+            let filename = format!("mask_{}_semantic_{}.png", photo_id, safe_name);
+            out.save(masks_dir.join(&filename))
+                .map_err(|e| e.to_string())?;
 
             regions.push(Region {
-                id:       format!("{}-{}", safe_name, photo_id),
-                label:    label_name.to_string(),
-                r#type:   "semantic".to_string(),
+                id: format!("{}-{}", safe_name, photo_id),
+                label: label_name.to_string(),
+                r#type: "semantic".to_string(),
                 mask_url: format!("/thumbnails/masks/{}", filename),
             });
         }
@@ -451,15 +632,19 @@ impl SegmentationEngine {
     pub fn get_portrait_masks(
         &self,
         photo_path: &str,
-        photo_id:   i64,
-        masks_dir:  &std::path::Path,
+        photo_id: i64,
+        masks_dir: &std::path::Path,
     ) -> Result<PortraitMasksResponse, String> {
         let mut fp_guard = self.face_parsing.lock().unwrap();
         if fp_guard.is_none() {
-            *fp_guard = Some(crate::services::onnx_helper::build_tier1_session(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/face/face_parsing.onnx"),
-                "Face-Parsing",
-            ).map_err(|e| format!("Failed to load face parsing model: {}", e))?);
+            *fp_guard = Some(
+                crate::services::onnx_helper::build_tier1_session(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("models/face/face_parsing.onnx"),
+                    "Face-Parsing",
+                )
+                .map_err(|e| format!("Failed to load face parsing model: {}", e))?,
+            );
         }
         let session = match fp_guard.as_mut() {
             Some(s) => s,
@@ -471,7 +656,7 @@ impl SegmentationEngine {
         let (h, w) = (512usize, 512usize);
 
         let resized = img.resize_exact(w as u32, h as u32, image::imageops::FilterType::Triangle);
-        let rgb     = resized.to_rgb8();
+        let rgb = resized.to_rgb8();
 
         let mut data = vec![0.0f32; 3 * h * w];
         for (x, y, p) in rgb.enumerate_pixels() {
@@ -481,8 +666,8 @@ impl SegmentationEngine {
             data[2 * h * w + idx] = p[2] as f32 / 255.0;
         }
 
-        let tensor  = Value::from_array(([1usize, 3, h, w], data)).map_err(|e| e.to_string())?;
-        let inputs  = ort::inputs!["input" => tensor];
+        let tensor = Value::from_array(([1usize, 3, h, w], data)).map_err(|e| e.to_string())?;
+        let inputs = ort::inputs!["input" => tensor];
         let outputs = session.run(inputs).map_err(|e| e.to_string())?;
 
         // First output is [1, num_classes, lh, lw]
@@ -501,7 +686,10 @@ impl SegmentationEngine {
                 let mut best_val = f32::NEG_INFINITY;
                 for c in 0..num_labels {
                     let v = out_flat[c * lh * lw + py * lw + px];
-                    if v > best_val { best_val = v; best = c; }
+                    if v > best_val {
+                        best_val = v;
+                        best = c;
+                    }
                 }
                 class_map[py * lw + px] = best;
             }
@@ -527,20 +715,34 @@ impl SegmentationEngine {
             let mut gray = GrayImage::new(lw as u32, lh as u32);
             for py in 0..lh {
                 for px in 0..lw {
-                    let v = if class_map[py * lw + px] == *label_idx { 255u8 } else { 0u8 };
+                    let v = if class_map[py * lw + px] == *label_idx {
+                        255u8
+                    } else {
+                        0u8
+                    };
                     gray.put_pixel(px as u32, py as u32, Luma([v]));
                 }
             }
-            let out = DynamicImage::ImageLuma8(gray)
-                .resize_exact(orig_w, orig_h, image::imageops::FilterType::Nearest);
+            let out = DynamicImage::ImageLuma8(gray).resize_exact(
+                orig_w,
+                orig_h,
+                image::imageops::FilterType::Nearest,
+            );
 
             let filename = format!("mask_{}_face_{}.png", photo_id, part_name);
-            out.save(masks_dir.join(&filename)).map_err(|e| e.to_string())?;
-            masks_map.insert(part_name.to_string(), format!("/thumbnails/masks/{}", filename));
+            out.save(masks_dir.join(&filename))
+                .map_err(|e| e.to_string())?;
+            masks_map.insert(
+                part_name.to_string(),
+                format!("/thumbnails/masks/{}", filename),
+            );
         }
 
         Ok(PortraitMasksResponse {
-            faces: vec![FaceMask { id: format!("face_0-{}", photo_id), masks: masks_map }],
+            faces: vec![FaceMask {
+                id: format!("face_0-{}", photo_id),
+                masks: masks_map,
+            }],
         })
     }
 }
@@ -564,9 +766,14 @@ mod tests {
         std::fs::remove_file(dir.join("mask_1_background.png")).ok();
 
         let engine = SegmentationEngine::get();
-        let mask_res = engine.get_background_mask(photo_path.to_str().unwrap(), 1, &dir, None, None);
+        let mask_res =
+            engine.get_background_mask(photo_path.to_str().unwrap(), 1, &dir, None, None);
         if engine.u2netp.lock().unwrap().is_some() {
-            assert!(mask_res.is_ok(), "Segmentation background mask failed: {:?}", mask_res.err());
+            assert!(
+                mask_res.is_ok(),
+                "Segmentation background mask failed: {:?}",
+                mask_res.err()
+            );
             eprintln!("[test] Segmentation U2NetP OK");
         } else {
             eprintln!("skip: u2netp model not present");
@@ -575,8 +782,11 @@ mod tests {
 
     #[test]
     fn test_bg_removal_on_woman_sample() {
-        let woman_path = "/home/chotaxdon/Work/Projects/Prism/frontend/public/sample_images/woman.png";
-        let artifact_dir = Path::new("/home/chotaxdon/.gemini/antigravity/brain/f8fee3f8-2ef0-45f9-8207-61e475632392");
+        let woman_path =
+            "/home/chotaxdon/Work/Projects/Prism/frontend/public/sample_images/woman.png";
+        let artifact_dir = Path::new(
+            "/home/chotaxdon/.gemini/antigravity/brain/f8fee3f8-2ef0-45f9-8207-61e475632392",
+        );
         if !Path::new(woman_path).exists() {
             eprintln!("skip: woman.png not found at {}", woman_path);
             return;
@@ -587,25 +797,32 @@ mod tests {
         let _ = std::fs::create_dir_all(&mask_dir);
 
         let t0 = std::time::Instant::now();
-        let _res = engine.get_background_mask(woman_path, 9999, &mask_dir, None, None)
+        let _res = engine
+            .get_background_mask(woman_path, 9999, &mask_dir, None, None)
             .expect("Failed to run background removal on woman.png");
         let duration = t0.elapsed();
         eprintln!("[test] Background mask generated in {:.2?}", duration);
 
         // Load original and mask
-        let orig = load_image_sniffed(woman_path).expect("Failed to open original woman.png").to_rgba8();
+        let orig = load_image_sniffed(woman_path)
+            .expect("Failed to open original woman.png")
+            .to_rgba8();
         let mask_path = mask_dir.join("mask_9999_background.png");
-        let mask = load_image_sniffed(mask_path.to_str().unwrap()).expect("Failed to open generated mask").to_luma8();
+        let mask = load_image_sniffed(mask_path.to_str().unwrap())
+            .expect("Failed to open generated mask")
+            .to_luma8();
 
         let (w, h) = (orig.width(), orig.height());
 
         // 1. Save original to artifact directory
         let orig_art = artifact_dir.join("woman_original.png");
-        orig.save_with_format(&orig_art, image::ImageFormat::Png).unwrap();
+        orig.save_with_format(&orig_art, image::ImageFormat::Png)
+            .unwrap();
 
         // 2. Save mask to artifact directory
         let mask_art = artifact_dir.join("woman_bg_mask.png");
-        mask.save_with_format(&mask_art, image::ImageFormat::Png).unwrap();
+        mask.save_with_format(&mask_art, image::ImageFormat::Png)
+            .unwrap();
 
         // 3. Create transparent RGBA cutout
         let mut cutout = image::RgbaImage::new(w, h);
@@ -617,7 +834,9 @@ mod tests {
             }
         }
         let cutout_art = artifact_dir.join("woman_cutout_transparent.png");
-        cutout.save_with_format(&cutout_art, image::ImageFormat::Png).unwrap();
+        cutout
+            .save_with_format(&cutout_art, image::ImageFormat::Png)
+            .unwrap();
 
         // 4. Create Side-by-Side (Left: Original, Right: Cutout on subtle checkerboard pattern)
         let mut side_by_side = image::RgbaImage::new(w * 2, h);
@@ -627,7 +846,11 @@ mod tests {
                 side_by_side.put_pixel(x, y, *orig.get_pixel(x, y));
 
                 // Right: cutout over light checkerboard pattern
-                let check = if (x / 20 + y / 20) % 2 == 0 { 240u8 } else { 200u8 };
+                let check = if (x / 20 + y / 20) % 2 == 0 {
+                    240u8
+                } else {
+                    200u8
+                };
                 let alpha = mask.get_pixel(x, y)[0] as f32 / 255.0;
                 let orig_p = orig.get_pixel(x, y);
                 let r = (orig_p[0] as f32 * alpha + check as f32 * (1.0 - alpha)) as u8;
@@ -642,8 +865,13 @@ mod tests {
         }
 
         let comp_art = artifact_dir.join("woman_bg_removal_comparison.png");
-        side_by_side.save_with_format(&comp_art, image::ImageFormat::Png).unwrap();
-        eprintln!("[test] All visual artifacts generated and saved to {:?}", artifact_dir);
+        side_by_side
+            .save_with_format(&comp_art, image::ImageFormat::Png)
+            .unwrap();
+        eprintln!(
+            "[test] All visual artifacts generated and saved to {:?}",
+            artifact_dir
+        );
     }
 
     #[tokio::test]
@@ -667,7 +895,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let t0 = std::time::Instant::now();
-        let res = engine.get_background_mask(&woman_path, 8888, &dir, Some("isnet-general-use"), Some(&pack_manager));
+        let res = engine.get_background_mask(
+            &woman_path,
+            8888,
+            &dir,
+            Some("isnet-general-use"),
+            Some(&pack_manager),
+        );
         eprintln!("[test] isnet result: {:?} in {:.2?}", res, t0.elapsed());
         assert!(res.is_ok());
     }

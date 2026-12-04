@@ -63,7 +63,10 @@ fn hamming_distance(ha: &str, hb: &str) -> u32 {
         if let (Ok(val_a), Ok(val_b)) = (u64::from_str_radix(ha, 16), u64::from_str_radix(hb, 16)) {
             (val_a ^ val_b).count_ones()
         } else {
-            ha.bytes().zip(hb.bytes()).map(|(x, y)| (x ^ y).count_ones()).sum()
+            ha.bytes()
+                .zip(hb.bytes())
+                .map(|(x, y)| (x ^ y).count_ones())
+                .sum()
         }
     } else {
         u32::MAX
@@ -101,14 +104,21 @@ fn is_in_burst(a: &Photo, b: &Photo, max_delta_sec: f64) -> bool {
 
 fn finalize_cluster(photos: Vec<Photo>) -> BurstCluster {
     let photo_count = photos.len();
-    let start_time = photos.first().and_then(|p| p.date_taken.or(p.date).or(p.upload_date));
-    let end_time = photos.last().and_then(|p| p.date_taken.or(p.date).or(p.upload_date));
+    let start_time = photos
+        .first()
+        .and_then(|p| p.date_taken.or(p.date).or(p.upload_date));
+    let end_time = photos
+        .last()
+        .and_then(|p| p.date_taken.or(p.date).or(p.upload_date));
 
-    let best_photo_id = photos.iter().max_by(|a, b| {
-        let sa = a.blur_score.unwrap_or(0.0);
-        let sb = b.blur_score.unwrap_or(0.0);
-        sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
-    }).map(|p| p.id);
+    let best_photo_id = photos
+        .iter()
+        .max_by(|a, b| {
+            let sa = a.blur_score.unwrap_or(0.0);
+            let sb = b.blur_score.unwrap_or(0.0);
+            sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|p| p.id);
 
     let burst_id = format!("burst_{}", photos[0].id);
 
@@ -136,9 +146,11 @@ pub async fn get_bursts(
     };
     let limit = query.limit.unwrap_or(2000);
 
-    let photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 AND is_locked = 0 ORDER BY COALESCE(date_taken, date, upload_date) ASC, id ASC LIMIT ?"
-    )
+    let photos = sqlx::query_as::<_, Photo>(&format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0 \
+             ORDER BY COALESCE(date_taken, date, upload_date) ASC, id ASC LIMIT ?",
+        crate::models::PHOTO_LIST_COLUMNS
+    ))
     .bind(limit)
     .fetch_all(&state.db)
     .await
@@ -187,7 +199,10 @@ pub async fn update_cull_status(
         return Ok(Json(json!({ "status": "success", "updated_count": 0 })));
     }
 
-    let mut tx = state.db.begin().await
+    let mut tx = state
+        .db
+        .begin()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let mut updated_count = 0;
@@ -223,7 +238,8 @@ pub async fn update_cull_status(
         }
     }
 
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(json!({
@@ -237,15 +253,17 @@ pub async fn update_cull_status(
 pub async fn purge_rejected(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<PurgeRejectedResponse>, (StatusCode, String)> {
-    let mut tx = state.db.begin().await
+    let mut tx = state
+        .db
+        .begin()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let rejected_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM photos WHERE cull_status = 'rejected' AND is_trash = 0"
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rejected_ids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM photos WHERE cull_status = 'rejected' AND is_trash = 0")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let purged_count = rejected_ids.len();
     if purged_count > 0 {
@@ -258,7 +276,8 @@ pub async fn purge_rejected(
         }
     }
 
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let undo_token = uuid::Uuid::new_v4().to_string();
@@ -277,7 +296,10 @@ pub async fn undo_purge(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UndoPurgeRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let mut tx = state.db.begin().await
+    let mut tx = state
+        .db
+        .begin()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let mut restored_count = 0;
@@ -293,7 +315,7 @@ pub async fn undo_purge(
         }
     } else {
         let res = sqlx::query(
-            "UPDATE photos SET is_trash = 0 WHERE cull_status = 'rejected' AND is_trash = 1"
+            "UPDATE photos SET is_trash = 0 WHERE cull_status = 'rejected' AND is_trash = 1",
         )
         .execute(&mut *tx)
         .await
@@ -301,7 +323,8 @@ pub async fn undo_purge(
         restored_count = res.rows_affected() as usize;
     }
 
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(json!({

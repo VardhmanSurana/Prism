@@ -1,5 +1,5 @@
-use sqlx::SqlitePool;
 use serde_json::Value;
+use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
 
 use crate::services::llm_client::LlmClient;
@@ -22,12 +22,16 @@ pub async fn build_event_context(
         return Ok(lines.join("\n"));
     }
 
-    let ids_str = photo_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+    let ids_str = photo_ids
+        .iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
     let q = format!("SELECT date_taken, city, state, country, auto_tags, caption, ocr_text FROM photos WHERE id IN ({})", ids_str);
-    
-    // We should ideally use a proper query builder or bind parameters, 
+
+    // We should ideally use a proper query builder or bind parameters,
     // but this is safe because photo_ids are strictly i64.
-    
+
     #[derive(sqlx::FromRow)]
     struct PhotoMeta {
         date_taken: Option<String>,
@@ -68,9 +72,15 @@ pub async fn build_event_context(
     let mut locations = HashSet::new();
     for p in &photos {
         let mut parts = Vec::new();
-        if let Some(ref c) = p.city { parts.push(c.clone()); }
-        if let Some(ref s) = p.state { parts.push(s.clone()); }
-        if let Some(ref c) = p.country { parts.push(c.clone()); }
+        if let Some(ref c) = p.city {
+            parts.push(c.clone());
+        }
+        if let Some(ref s) = p.state {
+            parts.push(s.clone());
+        }
+        if let Some(ref c) = p.country {
+            parts.push(c.clone());
+        }
         let loc = parts.join(", ");
         if !loc.is_empty() {
             locations.insert(loc);
@@ -91,7 +101,7 @@ pub async fn build_event_context(
         .fetch_all(pool)
         .await
         .unwrap_or_default();
-    
+
     if !people.is_empty() {
         let mut people_names: HashSet<String> = HashSet::new();
         for p in people {
@@ -104,7 +114,11 @@ pub async fn build_event_context(
         if p_list.len() <= 3 {
             lines.push(format!("People: {}", p_list.join(", ")));
         } else {
-            lines.push(format!("People: {} and {} others", p_list[..3].join(", "), p_list.len() - 3));
+            lines.push(format!(
+                "People: {} and {} others",
+                p_list[..3].join(", "),
+                p_list.len() - 3
+            ));
         }
     }
 
@@ -127,7 +141,11 @@ pub async fn build_event_context(
     if !all_tags.is_empty() {
         let mut tags_vec: Vec<_> = all_tags.into_iter().collect();
         tags_vec.sort_by(|a, b| b.1.cmp(&a.1));
-        let top_tags: Vec<_> = tags_vec.into_iter().take(10).map(|(tag, count)| format!("{} ({})", tag, count)).collect();
+        let top_tags: Vec<_> = tags_vec
+            .into_iter()
+            .take(10)
+            .map(|(tag, count)| format!("{} ({})", tag, count))
+            .collect();
         lines.push(format!("Tags: {}", top_tags.join(", ")));
     }
 
@@ -149,7 +167,10 @@ pub async fn build_event_context(
     }
 
     // OCR
-    let ocr_count = photos.iter().filter(|p| p.ocr_text.is_some() && !p.ocr_text.as_ref().unwrap().is_empty()).count();
+    let ocr_count = photos
+        .iter()
+        .filter(|p| p.ocr_text.is_some() && !p.ocr_text.as_ref().unwrap().is_empty())
+        .count();
     if ocr_count > 0 {
         lines.push(format!("Photos with text: {}", ocr_count));
     }
@@ -182,14 +203,17 @@ pub async fn generate_story_for_context(
         "n_predict": 150,
         "temperature": 0.3,
     });
-    
+
     // We should call LlmClient for generation.
     // LlmClient exposes `post_json` ? Wait, LlmClient might expose a way to chat.
     llm_client.preload_agent().await.ok();
-    
+
     // Actually, LlmClient provides `post_json`? I need to check its methods.
-    
-    let base_url = llm_client.server.base_url(crate::services::llm_server::LlmMode::Agent).await?;
+
+    let base_url = llm_client
+        .server
+        .base_url(crate::services::llm_server::LlmMode::Agent)
+        .await?;
     let res = reqwest::Client::new()
         .post(format!("{}/completion", base_url))
         .json(&payload)

@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { SearchBar } from './SearchBar';
+import { NotificationsButton } from './NotificationsButton';
+import { AccountMenu } from './AccountMenu';
 import { WebImportModal } from '@/components/import/WebImportModal';
 import type { ViewMode, Photo, SearchFilters, SortMode } from '@/types';
 import {
@@ -33,6 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSearch,
   sortMode,
   onSortChange,
+  onChangeView,
   onUpload,
   onImportProgress,
   onMonographClick,
@@ -149,6 +152,10 @@ export const Header: React.FC<HeaderProps> = ({
           <BookOpen size={14} className="text-[#e5a93c]" />
           <span className="hidden sm:inline">Monograph View</span>
         </button>
+
+        <NotificationsButton />
+
+        <AccountMenu onChangeView={onChangeView} />
 
         {/* Import Action with Dropdown */}
         <div className="relative" ref={importMenuRef}>

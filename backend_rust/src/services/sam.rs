@@ -83,8 +83,11 @@ fn build_sam() -> Result<SamEngine, String> {
 
     let decoder = crate::services::onnx_helper::build_tier1_session(decoder_path, "SAM-Decoder")
         .map_err(|e| format!("Failed to load SAM decoder: {}", e))?;
-    let decoder_inputs: Vec<String> =
-        decoder.inputs().iter().map(|i| i.name().to_string()).collect();
+    let decoder_inputs: Vec<String> = decoder
+        .inputs()
+        .iter()
+        .map(|i| i.name().to_string())
+        .collect();
 
     info!("[SAM] ready (decoder inputs: {:?})", decoder_inputs);
 
@@ -161,7 +164,14 @@ impl SamEngine {
     ) -> Result<Vec<u8>, String> {
         validate_prompt(points, positive)?;
         let (emb_data, emb_shape) = self.encode(image)?;
-        self.decode(emb_data, emb_shape, image.width(), image.height(), points, positive)
+        self.decode(
+            emb_data,
+            emb_shape,
+            image.width(),
+            image.height(),
+            points,
+            positive,
+        )
     }
 
     fn decode(
@@ -181,7 +191,10 @@ impl SamEngine {
             coords_flat.push(x * sx);
             coords_flat.push(y * sy);
         }
-        let labels_vec: Vec<f32> = positive.iter().map(|&p| if p { 1.0 } else { 0.0 }).collect();
+        let labels_vec: Vec<f32> = positive
+            .iter()
+            .map(|&p| if p { 1.0 } else { 0.0 })
+            .collect();
 
         // Decoder wants batched embeddings; this encoder may emit them
         // unbatched ([256, 64, 64]) — prepend the batch dim when needed.
@@ -189,7 +202,10 @@ impl SamEngine {
             emb_shape.insert(0, 1);
         }
         let emb_arr = ndarray::Array::from_shape_vec(
-            emb_shape.iter().map(|&x| x as usize).collect::<Vec<usize>>(),
+            emb_shape
+                .iter()
+                .map(|&x| x as usize)
+                .collect::<Vec<usize>>(),
             emb_data,
         )
         .map_err(|e| e.to_string())?;
@@ -243,14 +259,21 @@ impl SamEngine {
             for y in 0..mh as usize {
                 for x in 0..mw as usize {
                     let v = mask_data[y * mw_us + x];
-                    low.put_pixel(x as u32, y as u32, image::Luma([if v > 0.0 { 255 } else { 0 }]));
+                    low.put_pixel(
+                        x as u32,
+                        y as u32,
+                        image::Luma([if v > 0.0 { 255 } else { 0 }]),
+                    );
                 }
             }
             (mw, mh, low)
         };
 
-        let full = image::DynamicImage::ImageLuma8(low)
-            .resize_exact(orig_w, orig_h, image::imageops::FilterType::Triangle);
+        let full = image::DynamicImage::ImageLuma8(low).resize_exact(
+            orig_w,
+            orig_h,
+            image::imageops::FilterType::Triangle,
+        );
         let mut buf = std::io::Cursor::new(Vec::new());
         full.write_to(&mut buf, image::ImageFormat::Png)
             .map_err(|e| format!("Failed to encode SAM mask: {}", e))?;
@@ -268,11 +291,7 @@ impl SamEngine {
         // This export takes UNBATCHED HWC input ([H, W, 3]) with raw 0–255
         // RGB — normalization, channel permute and padding are all baked into
         // the graph (Acly/MobileSAM export_image_encoder.py --use-preprocess).
-        let mut input_array = Array3::<f32>::zeros((
-            ENC_SIZE as usize,
-            ENC_SIZE as usize,
-            3,
-        ));
+        let mut input_array = Array3::<f32>::zeros((ENC_SIZE as usize, ENC_SIZE as usize, 3));
         for (px, py, pixel) in rgb.enumerate_pixels() {
             input_array[[py as usize, px as usize, 0]] = pixel[0] as f32;
             input_array[[py as usize, px as usize, 1]] = pixel[1] as f32;
@@ -324,7 +343,11 @@ mod tests {
             let dx = x as f32 - 256.0;
             let dy = y as f32 - 256.0;
             let inside = (dx * dx + dy * dy).sqrt() < 120.0;
-            *p = if inside { [230, 230, 230].into() } else { [20, 20, 20].into() };
+            *p = if inside {
+                [230, 230, 230].into()
+            } else {
+                [20, 20, 20].into()
+            };
         }
         image::DynamicImage::ImageRgb8(img)
             .save_with_format(&path, image::ImageFormat::Png)
@@ -339,7 +362,11 @@ mod tests {
 
         let t1 = std::time::Instant::now();
         let mask2 = eng
-            .segment_points(path.to_str().unwrap(), &[(256.0, 256.0), (10.0, 10.0)], &[true, false])
+            .segment_points(
+                path.to_str().unwrap(),
+                &[(256.0, 256.0), (10.0, 10.0)],
+                &[true, false],
+            )
             .expect("multi-point segmentation failed");
         let warm = t1.elapsed();
 
@@ -347,12 +374,20 @@ mod tests {
         let decoded = image::load_from_memory(&mask1).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (512, 512));
         let luma = decoded.to_luma8();
-        assert_eq!(luma.get_pixel(256, 256)[0], 255, "center should be selected");
+        assert_eq!(
+            luma.get_pixel(256, 256)[0],
+            255,
+            "center should be selected"
+        );
 
         // Negative point on dark corner must shrink/remove selection there.
         let decoded2 = image::load_from_memory(&mask2).unwrap();
         let luma2 = decoded2.to_luma8();
-        assert_eq!(luma2.get_pixel(10, 10)[0], 0, "negative point area stays unselected");
+        assert_eq!(
+            luma2.get_pixel(10, 10)[0],
+            0,
+            "negative point area stays unselected"
+        );
 
         eprintln!(
             "SAM ok — cold {:?}, warm {:?} (encoder skipped on warm call)",
@@ -361,6 +396,8 @@ mod tests {
         assert!(warm < cold, "embedding cache did not skip the encoder");
 
         // Empty prompt rejected.
-        assert!(eng.segment_points(path.to_str().unwrap(), &[], &[]).is_err());
+        assert!(eng
+            .segment_points(path.to_str().unwrap(), &[], &[])
+            .is_err());
     }
 }

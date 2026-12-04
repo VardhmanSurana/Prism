@@ -228,6 +228,17 @@ export const PhotoGrid: React.FC<PhotoGridProps> = ({
   const gridRows = usePhotoGrid(photos, maxRowWidth, containerWidth, rowHeightPx, activeLayoutMode);
   const isCompactView = compact || currentView === 'trash';
 
+  // Keep rendered rows in sync with the density-scaled packing height.
+  const densityScale = maxRowWidth ? 4 / maxRowWidth : 1;
+  const displayRowHeight = useMemo(() => {
+    const baseHeight = activeLayoutMode === 'dense'
+      ? Math.round(rowHeightPx * 0.65)
+      : activeLayoutMode === 'editorial'
+        ? Math.round(rowHeightPx * 1.15)
+        : rowHeightPx;
+    return Math.round(baseHeight * densityScale);
+  }, [activeLayoutMode, rowHeightPx, densityScale]);
+
   const rowItems = useMemo(() => {
     if (isCompactView) {
       if (photos.length === 0) {
@@ -256,11 +267,7 @@ export const PhotoGrid: React.FC<PhotoGridProps> = ({
       if (item.type === 'empty') return EMPTY_ROW_HEIGHT;
       if (item.type === 'header') return HEADER_ROW_HEIGHT;
       if (item.type === 'list-item') return LIST_ITEM_HEIGHT;
-      return activeLayoutMode === 'dense'
-        ? Math.round(rowHeightPx * 0.65)
-        : activeLayoutMode === 'editorial'
-          ? Math.round(rowHeightPx * 1.15)
-          : rowHeightPx;
+      return displayRowHeight;
     },
     overscan: 5,
   });
@@ -504,8 +511,9 @@ export const PhotoGrid: React.FC<PhotoGridProps> = ({
       ref={containerRef}
       role="region"
       aria-label="Photos grid"
+      tabIndex={0}
       onKeyDown={handleGridKeyDown}
-      className="relative w-full font-sans min-h-screen bg-[#0c0a09] text-[#f5f5f4]"
+      className="relative w-full font-sans min-h-screen bg-[#0c0a09] text-[#f5f5f4] outline-none"
     >
       {/* Atmospheric Ambient Background Blobs */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden z-0">
@@ -594,13 +602,7 @@ export const PhotoGrid: React.FC<PhotoGridProps> = ({
                     virtualRowStart={virtualRow.start}
                     virtualRowKey={virtualRow.key}
                     virtualRowIndex={virtualRow.index}
-                    rowHeight={
-                      activeLayoutMode === 'dense'
-                        ? Math.round(rowHeightPx * 0.65)
-                        : activeLayoutMode === 'editorial'
-                          ? Math.round(rowHeightPx * 1.15)
-                          : rowHeightPx
-                    }
+                    rowHeight={displayRowHeight}
                     rowPadding={ROW_PADDING}
                     measureElement={rowVirtualizer.measureElement}
                     dateKey={item.photos[0]?.date?.split('T')[0] ?? (virtualRow.key as string)}

@@ -93,19 +93,21 @@ pub async fn find_project_by_id_or_uuid(
     id_or_uuid: &str,
 ) -> Result<VideoProject, (StatusCode, String)> {
     if let Ok(id) = id_or_uuid.parse::<i64>() {
-        if let Ok(Some(proj)) = sqlx::query_as::<_, VideoProject>("SELECT * FROM video_projects WHERE id = ?")
-            .bind(id)
-            .fetch_optional(db)
-            .await
+        if let Ok(Some(proj)) =
+            sqlx::query_as::<_, VideoProject>("SELECT * FROM video_projects WHERE id = ?")
+                .bind(id)
+                .fetch_optional(db)
+                .await
         {
             return Ok(proj);
         }
     }
 
-    if let Ok(Some(proj)) = sqlx::query_as::<_, VideoProject>("SELECT * FROM video_projects WHERE uuid = ?")
-        .bind(id_or_uuid)
-        .fetch_optional(db)
-        .await
+    if let Ok(Some(proj)) =
+        sqlx::query_as::<_, VideoProject>("SELECT * FROM video_projects WHERE uuid = ?")
+            .bind(id_or_uuid)
+            .fetch_optional(db)
+            .await
     {
         return Ok(proj);
     }
@@ -118,7 +120,7 @@ pub async fn list_projects(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<VideoProject>>, (StatusCode, String)> {
     let projects = sqlx::query_as::<_, VideoProject>(
-        "SELECT * FROM video_projects ORDER BY updated_at DESC, id DESC"
+        "SELECT * FROM video_projects ORDER BY updated_at DESC, id DESC",
     )
     .fetch_all(&state.db)
     .await
@@ -181,7 +183,10 @@ pub async fn get_project(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let project = find_project_by_id_or_uuid(&state.db, &id).await?;
 
-    let parsed_json: Option<Value> = project.project_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
+    let parsed_json: Option<Value> = project
+        .project_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
 
     Ok(Json(json!({
         "id": project.id,
@@ -225,7 +230,9 @@ pub async fn update_project(
     }
     project.status = Some(match payload.status.as_deref() {
         Some(status) => normalize_status(status).to_string(),
-        None => derive_status_from_timeline(project.project_json.as_deref(), project.status.as_deref()),
+        None => {
+            derive_status_from_timeline(project.project_json.as_deref(), project.status.as_deref())
+        }
     });
     project.updated_at = Some(now);
 
@@ -234,7 +241,7 @@ pub async fn update_project(
         UPDATE video_projects
         SET name = ?, width = ?, height = ?, fps = ?, status = ?, project_json = ?, updated_at = ?
         WHERE id = ?
-        "#
+        "#,
     )
     .bind(&project.name)
     .bind(project.width)
@@ -309,7 +316,10 @@ pub async fn probe_video(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let source = payload.source_path;
     if !std::path::Path::new(&source).exists() {
-        return Err((StatusCode::NOT_FOUND, "Source video file not found".to_string()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Source video file not found".to_string(),
+        ));
     }
     let info = tokio::task::spawn_blocking(move || {
         crate::services::video_probe::probe_video_blocking(&source)
@@ -318,7 +328,9 @@ pub async fn probe_video(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
-    Ok(Json(serde_json::to_value(info).unwrap_or_else(|_| json!({}))))
+    Ok(Json(
+        serde_json::to_value(info).unwrap_or_else(|_| json!({})),
+    ))
 }
 
 /// generate_proxy_video - Kick off (or reuse) an async H.264 browser-proxy
@@ -337,7 +349,10 @@ pub async fn generate_proxy_video(
 
     let source = payload.source_path;
     if !std::path::Path::new(&source).exists() {
-        return Err((StatusCode::NOT_FOUND, "Source video file not found".to_string()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Source video file not found".to_string(),
+        ));
     }
 
     let height = payload.target_height.unwrap_or(720).max(1) as u32;
@@ -370,6 +385,55 @@ pub async fn get_proxy_status(
     }
 }
 
+// ---------------------------------------------------------------------------
+// CorridorKey neural keying
+// ---------------------------------------------------------------------------
+
+/// keyer_runtime - Reports whether the local CorridorKey engine is installed.
+pub async fn keyer_runtime(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let runtime = crate::services::corridorkey::runtime_status_async(state.config.clone()).await;
+    Json(serde_json::to_value(runtime).unwrap_or_else(|_| json!({})))
+}
+
+/// keyer_install - Starts (or short-circuits) a runtime engine install.
+pub async fn keyer_install(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let job = crate::services::corridorkey::start_install_job(&state).await?;
+    Ok(Json(
+        serde_json::to_value(job).unwrap_or_else(|_| json!({})),
+    ))
+}
+
+/// keyer_job - Polls an install or keying job.
+pub async fn keyer_job(Path(job_id): Path<String>) -> Result<Json<Value>, (StatusCode, String)> {
+    match crate::services::corridorkey::job_snapshot(&job_id) {
+        Some(job) => Ok(Json(
+            serde_json::to_value(job).unwrap_or_else(|_| json!({})),
+        )),
+        None => Err((StatusCode::NOT_FOUND, "Unknown keyer job".to_string())),
+    }
+}
+
+/// key_clip - Starts (or reuses) a neural keying pass for a clip range.
+pub async fn key_clip(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<crate::services::corridorkey::KeyClipRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let job = crate::services::corridorkey::start_key_job(&state, payload).await?;
+    Ok(Json(
+        serde_json::to_value(job).unwrap_or_else(|_| json!({})),
+    ))
+}
+
+/// cancel_key_job - Requests cancellation of a running keying job.
+pub async fn cancel_key_job(
+    Path(job_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    crate::services::corridorkey::cancel_job(&job_id).map_err(|e| (StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({ "status": "cancelling", "job_id": job_id })))
+}
+
 #[derive(Deserialize)]
 pub struct AnalyzeClipRequest {
     pub photo_id: Option<Value>,
@@ -385,7 +449,11 @@ pub async fn analyze_video_clip(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AnalyzeClipRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let photo_id = payload.photo_id.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
+    let photo_id = payload
+        .photo_id
+        .as_ref()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
     let mut source = payload.source_path.unwrap_or_default();
 
     // Fall back to the photos table when only an id was supplied.
@@ -398,10 +466,16 @@ pub async fn analyze_video_clip(
             .ok_or_else(|| (StatusCode::NOT_FOUND, "Video not found".to_string()))?;
     }
     if source.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "source_path or photo_id required".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "source_path or photo_id required".to_string(),
+        ));
     }
     if !std::path::Path::new(&source).exists() {
-        return Err((StatusCode::NOT_FOUND, "Source video file not found".to_string()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Source video file not found".to_string(),
+        ));
     }
 
     // ffprobe is a process spawn — keep it off the async runtime.
@@ -419,10 +493,7 @@ pub async fn analyze_video_clip(
         (Value::Null, "unavailable", Value::Null)
     } else {
         let start = crate::services::video_proxy::start_or_reuse(&source, 720);
-        let proxy_path = start
-            .proxy_path
-            .map(Value::String)
-            .unwrap_or(Value::Null);
+        let proxy_path = start.proxy_path.map(Value::String).unwrap_or(Value::Null);
         let job_id = if start.job_id.is_empty() {
             Value::Null
         } else {
@@ -485,38 +556,100 @@ pub struct ThumbnailStripRequest {
     pub out_point: Option<f64>,
 }
 
-/// thumbnail_strip - Performs thumbnail strip.
+/// thumbnail_strip - Performs single-pass generation of timeline thumbnail strip.
 pub async fn thumbnail_strip(
     Json(payload): Json<ThumbnailStripRequest>,
 ) -> axum::response::Json<Value> {
-    // ponytail: generate thumbnails at 1s intervals for video strips
-    let path = payload.source_path.clone().unwrap_or_default();
-    let in_point = payload.in_point.unwrap_or(0.0);
-    let out_point = payload.out_point.unwrap_or(60.0);
-    let count = payload.num_thumbnails.unwrap_or(12);
-    let interval = if count > 0 {
-        (out_point - in_point) / count as f64
-    } else {
-        1.0
-    };
-
-    let mut thumbnails = Vec::new();
-    let mut t = in_point;
-    while t < out_point && thumbnails.len() < 50 {
-        let out = std::env::temp_dir().join(format!("thumb_{}_{}.jpg", Uuid::new_v4(), thumbnails.len()));
-        let ts = format!("{:.3}", t);
-        let _ = Command::new("ffmpeg")
-            .args(["-y", "-ss", &ts, "-i", &path, "-frames:v", "1", "-q:v", "8", "-vf", "scale=160:-1", out.to_str().unwrap_or_default()])
-            .output();
-        if out.exists() {
-            thumbnails.push(json!({ "timestamp": t, "path": out.to_string_lossy() }));
+    tokio::task::spawn_blocking(move || {
+        let path = payload.source_path.clone().unwrap_or_default();
+        if path.is_empty() {
+            return Json(json!({ "thumbnails": [] }));
         }
-        t += interval;
-    }
 
-    Json(json!({ "thumbnails": thumbnails }))
+        let in_point = payload.in_point.unwrap_or(0.0).max(0.0);
+        let out_point = payload.out_point.unwrap_or(60.0);
+        if out_point <= in_point {
+            return Json(json!({ "thumbnails": [] }));
+        }
+
+        let count = payload.num_thumbnails.unwrap_or(12).clamp(1, 50);
+        let duration = out_point - in_point;
+        let interval = duration / count as f64;
+        let session_id = Uuid::new_v4();
+        let temp_dir = std::env::temp_dir();
+        let mut thumbnails = Vec::new();
+
+        if count == 1 {
+            let out = temp_dir.join(format!("thumb_{}_0001.jpg", session_id));
+            let ts = format!("{:.3}", in_point);
+            let _ = Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-y",
+                    "-ss",
+                    &ts,
+                    "-i",
+                    &path,
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "8",
+                    "-vf",
+                    "scale=160:-1",
+                    out.to_str().unwrap_or_default(),
+                ])
+                .output();
+            if out.exists() {
+                thumbnails.push(json!({ "timestamp": in_point, "path": out.to_string_lossy() }));
+            }
+        } else {
+            let fps_filter = format!("fps={count}/{duration},scale=160:-1");
+            let pattern = temp_dir.join(format!("thumb_{}_%04d.jpg", session_id));
+            let ss_str = format!("{:.3}", in_point);
+            let t_str = format!("{:.3}", duration);
+
+            let _ = Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-y",
+                    "-ss",
+                    &ss_str,
+                    "-i",
+                    &path,
+                    "-t",
+                    &t_str,
+                    "-vf",
+                    &fps_filter,
+                    "-q:v",
+                    "8",
+                    "-vframes",
+                    &count.to_string(),
+                    pattern.to_str().unwrap_or_default(),
+                ])
+                .output();
+
+            for i in 0..count {
+                let thumb_path = temp_dir.join(format!("thumb_{}_{:04}.jpg", session_id, i + 1));
+                if thumb_path.exists() {
+                    let t = in_point + (i as f64) * interval;
+                    thumbnails
+                        .push(json!({ "timestamp": t, "path": thumb_path.to_string_lossy() }));
+                }
+            }
+        }
+
+        Json(json!({ "thumbnails": thumbnails }))
+    })
+    .await
+    .unwrap_or_else(|_| Json(json!({ "thumbnails": [] })))
 }
 
+/// get_timeline_thumbnails - Alias for thumbnail_strip.
+pub async fn get_timeline_thumbnails(
+    payload: Json<ThumbnailStripRequest>,
+) -> axum::response::Json<Value> {
+    thumbnail_strip(payload).await
+}
 
 // ── NLE endpoints (Python-only, TODO stubs) ────────────────────────────────
 
@@ -534,26 +667,42 @@ pub async fn get_waveform(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let output = Command::new("ffmpeg")
         .args([
-            "-i", &payload.source_path,
-            "-ac", "1", "-ar", "44100",
-            "-f", "f32le", "-",
+            "-i",
+            &payload.source_path,
+            "-ac",
+            "1",
+            "-ar",
+            "44100",
+            "-f",
+            "f32le",
+            "-",
         ])
         .output()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg not found: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("FFmpeg not found: {}", e),
+            )
+        })?;
 
     if !output.status.success() {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, "FFmpeg audio extraction failed".to_string()));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "FFmpeg audio extraction failed".to_string(),
+        ));
     }
 
     let bytes = &output.stdout;
-    let samples: Vec<f32> = bytes.chunks_exact(4)
+    let samples: Vec<f32> = bytes
+        .chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
 
     // Downsample to 200 peaks
     let num_peaks = 200;
     let chunk_size = (samples.len() / num_peaks).max(1);
-    let peaks: Vec<f32> = samples.chunks(chunk_size)
+    let peaks: Vec<f32> = samples
+        .chunks(chunk_size)
         .map(|chunk| chunk.iter().map(|s| s.abs()).fold(0.0f32, f32::max))
         .take(num_peaks)
         .collect();
@@ -578,17 +727,33 @@ pub async fn render_preview(
 
     let output = Command::new("ffmpeg")
         .args([
-            "-y", "-ss", &ts, "-i", source,
-            "-frames:v", "1", "-q:v", "5",
-            "-vf", &format!("scale={}:-1", width),
+            "-y",
+            "-ss",
+            &ts,
+            "-i",
+            source,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "5",
+            "-vf",
+            &format!("scale={}:-1", width),
             output_path.to_str().unwrap_or_default(),
         ])
         .output()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg not found: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("FFmpeg not found: {}", e),
+            )
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg failed: {}", stderr)));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("FFmpeg failed: {}", stderr),
+        ));
     }
 
     Ok(Json(json!({
@@ -601,26 +766,42 @@ pub async fn render_preview(
 pub async fn export_project(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let project_json = payload.get("project_json").and_then(|v| v.as_str()).unwrap_or("{}");
+    let project_json = payload
+        .get("project_json")
+        .and_then(|v| v.as_str())
+        .unwrap_or("{}");
     let project: Value = serde_json::from_str(project_json).unwrap_or(json!({}));
 
-    let tracks = project.get("tracks").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let tracks = project
+        .get("tracks")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut inputs = Vec::new();
     let mut filter_parts = Vec::new();
 
     for track in tracks.iter() {
-        let clips = track.get("clips").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let clips = track
+            .get("clips")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         for clip in clips.iter() {
             if let Some(path) = clip.get("path").and_then(|v| v.as_str()) {
                 inputs.push(path.to_string());
                 let idx = inputs.len() - 1;
-                filter_parts.push(format!("[{}:v]trim=start={}:duration={},setpts=PTS-STARTPTS[v{}]", idx, 0, 4, idx));
+                filter_parts.push(format!(
+                    "[{}:v]trim=start={}:duration={},setpts=PTS-STARTPTS[v{}]",
+                    idx, 0, 4, idx
+                ));
             }
         }
     }
 
     if inputs.is_empty() {
-        return Ok(Json(json!({ "status": "error", "message": "No clips to export" })));
+        return Ok(Json(
+            json!({ "status": "error", "message": "No clips to export" }),
+        ));
     }
 
     let output_path = std::env::temp_dir().join(format!("prism_export_{}.mp4", Uuid::new_v4()));
@@ -633,9 +814,16 @@ pub async fn export_project(
     let filter = if filter_parts.len() == 1 {
         filter_parts.join(";")
     } else {
-        format!("{};{}",
+        format!(
+            "{};{}",
             filter_parts.join(";"),
-            (0..filter_parts.len()).map(|i| format!("[v{}]", i)).collect::<Vec<_>>().join("") + "concat=n=" + &filter_parts.len().to_string() + ":v=1:a=0[outv]"
+            (0..filter_parts.len())
+                .map(|i| format!("[v{}]", i))
+                .collect::<Vec<_>>()
+                .join("")
+                + "concat=n="
+                + &filter_parts.len().to_string()
+                + ":v=1:a=0[outv]"
         )
     };
 
@@ -643,12 +831,19 @@ pub async fn export_project(
     cmd.args(["-c:v", "libx264", "-preset", "fast", "-crf", "23"]);
     cmd.arg(output_path.to_str().unwrap_or_default());
 
-    let output = cmd.output()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg not found: {}", e)))?;
+    let output = cmd.output().map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("FFmpeg not found: {}", e),
+        )
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg export failed: {}", stderr)));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("FFmpeg export failed: {}", stderr),
+        ));
     }
 
     Ok(Json(json!({
@@ -668,7 +863,9 @@ pub struct PreviewFrameRequest {
 }
 
 /// default_width - Performs default width.
-fn default_width() -> u32 { 640 }
+fn default_width() -> u32 {
+    640
+}
 
 /// POST /api/v1/nle/preview/frame — Render a single preview frame via FFmpeg.
 pub async fn preview_frame(
@@ -679,17 +876,33 @@ pub async fn preview_frame(
 
     let output = Command::new("ffmpeg")
         .args([
-            "-y", "-ss", &ts, "-i", &payload.video_path,
-            "-frames:v", "1", "-q:v", "5",
-            "-vf", &format!("scale={}:-1", payload.width),
+            "-y",
+            "-ss",
+            &ts,
+            "-i",
+            &payload.video_path,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "5",
+            "-vf",
+            &format!("scale={}:-1", payload.width),
             output_path.to_str().unwrap_or_default(),
         ])
         .output()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg not found: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("FFmpeg not found: {}", e),
+            )
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg failed: {}", stderr)));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("FFmpeg failed: {}", stderr),
+        ));
     }
 
     Ok(Json(json!({
@@ -719,19 +932,38 @@ pub async fn preview_segment(
 
     let output = Command::new("ffmpeg")
         .args([
-            "-y", "-ss", &start, "-i", &payload.video_path,
-            "-t", &dur,
-            "-vf", &format!("scale={}:-1", payload.width),
-            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+            "-y",
+            "-ss",
+            &start,
+            "-i",
+            &payload.video_path,
+            "-t",
+            &dur,
+            "-vf",
+            &format!("scale={}:-1", payload.width),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "23",
             "-an",
             output_path.to_str().unwrap_or_default(),
         ])
         .output()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg not found: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("FFmpeg not found: {}", e),
+            )
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("FFmpeg failed: {}", stderr)));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("FFmpeg failed: {}", stderr),
+        ));
     }
 
     Ok(Json(json!({
@@ -756,7 +988,7 @@ pub async fn export_xml(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <mlt LC_NUMERIC="C" version="7.0.0" title="Prism Export">
   <profile description="HD 1080p" width="1920" height="1080" progressive="1" sample_aspect_num="1" sample_aspect_den="1" display_aspect_num="16" display_aspect_den="9" frame_rate_num="30" frame_rate_den="1"/>
-  <playlist id="maintrack">"#
+  <playlist id="maintrack">"#,
     );
 
     for track in &payload.tracks {
@@ -775,7 +1007,7 @@ pub async fn export_xml(
     mlt.push_str(
         r#"
   </playlist>
-</mlt>"#
+</mlt>"#,
     );
 
     let output_path = std::env::temp_dir().join(format!("prism_{}.mlt", Uuid::new_v4()));
@@ -790,16 +1022,18 @@ pub async fn export_xml(
 }
 
 /// GET /api/v1/nle/export/:job_id — Get NLE export job status.
-pub async fn get_export_status(
-    Path(job_id): Path<String>,
-) -> Json<Value> {
+pub async fn get_export_status(Path(job_id): Path<String>) -> Json<Value> {
     // ponytail: export jobs are tracked via filesystem, not DB
     let job_dir = std::env::temp_dir().join(format!("prism_export_{}", job_id));
     if job_dir.exists() {
         let output_file = job_dir.join("output.mp4");
         if output_file.exists() {
-            let size = std::fs::metadata(&output_file).map(|m| m.len()).unwrap_or(0);
-            Json(json!({ "job_id": job_id, "status": "completed", "output_path": output_file.to_string_lossy(), "size": size }))
+            let size = std::fs::metadata(&output_file)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            Json(
+                json!({ "job_id": job_id, "status": "completed", "output_path": output_file.to_string_lossy(), "size": size }),
+            )
         } else {
             Json(json!({ "job_id": job_id, "status": "processing" }))
         }
@@ -837,7 +1071,7 @@ pub async fn relink_project(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let proj = find_project_by_id_or_uuid(&state.db, &id_or_uuid).await?;
     let current_json = proj.project_json.unwrap_or_else(|| "{}".to_string());
-    
+
     let updated_json = current_json.replace(&payload.old_base_path, &payload.new_base_path);
     let now = Utc::now();
 
@@ -862,7 +1096,8 @@ pub async fn package_project(
     Path(id_or_uuid): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let proj = find_project_by_id_or_uuid(&state.db, &id_or_uuid).await?;
-    let pkg_dir = std::env::temp_dir().join(format!("prism_pkg_{}_{}", proj.id, Utc::now().timestamp()));
+    let pkg_dir =
+        std::env::temp_dir().join(format!("prism_pkg_{}_{}", proj.id, Utc::now().timestamp()));
     std::fs::create_dir_all(&pkg_dir)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -877,4 +1112,75 @@ pub async fn package_project(
         "project_id": proj.id,
         "project_name": proj.name
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_thumbnail_strip_empty_path() {
+        let req = ThumbnailStripRequest {
+            source_path: None,
+            num_thumbnails: Some(10),
+            speed: None,
+            in_point: Some(0.0),
+            out_point: Some(10.0),
+        };
+        let res = thumbnail_strip(Json(req)).await;
+        let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
+        assert!(thumbs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_thumbnail_strip_invalid_range() {
+        let req = ThumbnailStripRequest {
+            source_path: Some("/tmp/sample.mp4".to_string()),
+            num_thumbnails: Some(10),
+            speed: None,
+            in_point: Some(10.0),
+            out_point: Some(5.0),
+        };
+        let res = thumbnail_strip(Json(req)).await;
+        let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
+        assert!(thumbs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_get_timeline_thumbnails_alias() {
+        let req = ThumbnailStripRequest {
+            source_path: None,
+            num_thumbnails: Some(5),
+            speed: None,
+            in_point: Some(0.0),
+            out_point: Some(5.0),
+        };
+        let res = get_timeline_thumbnails(Json(req)).await;
+        let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
+        assert!(thumbs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_thumbnail_strip_success() {
+        if !std::path::Path::new("/tmp/sample.mp4").exists() {
+            return;
+        }
+        let req = ThumbnailStripRequest {
+            source_path: Some("/tmp/sample.mp4".to_string()),
+            num_thumbnails: Some(5),
+            speed: None,
+            in_point: Some(1.0),
+            out_point: Some(6.0),
+        };
+        let res = thumbnail_strip(Json(req)).await;
+        let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
+        assert_eq!(thumbs.len(), 5);
+        for (i, t) in thumbs.iter().enumerate() {
+            let ts = t.get("timestamp").unwrap().as_f64().unwrap();
+            let expected_ts = 1.0 + (i as f64) * 1.0;
+            assert!((ts - expected_ts).abs() < 1e-4);
+            let path = t.get("path").unwrap().as_str().unwrap();
+            assert!(std::path::Path::new(path).exists());
+        }
+    }
 }

@@ -64,6 +64,22 @@ pub struct AgentMessage {
     pub graph_context: Option<serde_json::Value>,
 }
 
+/// Column list for listing/feed projections of `photos`.
+///
+/// Deliberately narrower than `SELECT *`: `embedding` (768-float JSON),
+/// `embedding_blob` (~3 KB f32), `ocr_bboxes` and `adjustments_json` are never
+/// consumed by a grid/insight response, and naming the columns keeps SQLite from
+/// reading their overflow pages per row. `ocr_text` stays — the lightbox info
+/// panel reads it straight off the listing object.
+pub const PHOTO_LIST_COLUMNS: &str = "id, uuid, filename, path, url, width, height, \
+    aspect_ratio, hash, phash, caption, city, state, country, latitude, longitude, \
+    location, date, date_taken, upload_date, is_favorite, is_locked, is_trash, \
+    mime_type, file_type, device_id, is_external, ai_summary, auto_tags, ocr_text, \
+    blur_score, file_size, content_type, exif_make, exif_model, exif_focal_length, \
+    exif_iso, duration, fps, codec, audio_codec, rotation, video_faces_scanned, \
+    animated_url, event_id, cull_status, rating, burst_group_id, missing_since, \
+    last_verified";
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct Photo {
     pub id: i64,
@@ -95,9 +111,14 @@ pub struct Photo {
     pub is_external: bool,
     pub ai_summary: Option<String>,
     pub auto_tags: Option<String>,
-    pub embedding: Option<String>,
     pub ocr_text: Option<String>,
+    // Absent from the gallery/explore projections: both payloads are large and
+    // only the single-photo detail route needs to read them off disk.
+    #[serde(default)]
+    #[sqlx(default)]
     pub ocr_bboxes: Option<String>,
+    #[serde(default)]
+    #[sqlx(default)]
     pub adjustments_json: Option<String>,
     pub blur_score: Option<f64>,
     pub file_size: Option<i64>,
@@ -134,7 +155,10 @@ pub struct Photo {
 impl Photo {
     /// Returns the primary lookup key (UUID if present, otherwise integer ID string)
     pub fn key(&self) -> String {
-        self.uuid.as_deref().unwrap_or(&self.id.to_string()).to_string()
+        self.uuid
+            .as_deref()
+            .unwrap_or(&self.id.to_string())
+            .to_string()
     }
 
     /// True when this row is a video; MIME is the fallback for legacy rows that
@@ -249,4 +273,3 @@ pub struct ResourceShare {
     pub download_original: bool,
     pub created_at: Option<DateTime<Utc>>,
 }
-

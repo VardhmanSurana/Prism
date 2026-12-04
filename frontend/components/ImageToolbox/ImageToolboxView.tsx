@@ -36,6 +36,11 @@ import { CollageMaker } from '../PhotoView/CollageMaker';
 import { EditingMode } from '../Editor/ImageEditor/EditingMode';
 import { StudioToolboxCatalog } from './StudioToolboxCatalog';
 import {
+  SAMPLE_TOOLBOX_IMAGES,
+  SAMPLE_TOOLBOX_PHOTOS,
+  createUploadedFileFromSample,
+} from './sampleImages';
+import {
   getVideoInfo,
   trimVideoFile,
   compressVideoFile,
@@ -86,6 +91,7 @@ const ToolImageUpload: React.FC<{
 }> = ({ files, onUpload, onRemove, onClear }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [loadingSample, setLoadingSample] = useState<string | null>(null);
 
   /**
    * handleFiles - Handles files.
@@ -112,30 +118,98 @@ const ToolImageUpload: React.FC<{
     handleFiles(e.dataTransfer.files);
   }, [handleFiles]);
 
+  const handleSelectSample = async (sample: typeof SAMPLE_TOOLBOX_IMAGES[0]) => {
+    try {
+      setLoadingSample(sample.filename);
+      const uploaded = await createUploadedFileFromSample(sample);
+      onUpload([uploaded]);
+    } catch (err) {
+      console.error('Failed to load sample image:', err);
+    } finally {
+      setLoadingSample(null);
+    }
+  };
+
+  const handleLoadAllSamples = async () => {
+    try {
+      setLoadingSample('all');
+      const loaded = await Promise.all(
+        SAMPLE_TOOLBOX_IMAGES.map(s => createUploadedFileFromSample(s))
+      );
+      onUpload(loaded);
+    } catch (err) {
+      console.error('Failed to load all sample images:', err);
+    } finally {
+      setLoadingSample(null);
+    }
+  };
+
   if (files.length === 0) {
     return (
-      <div
-        onClick={() => fileInputRef.current?.click()}
-        onDragOver={e => { e.preventDefault(); setIsDragOver(true); }}
-        onDragLeave={() => setIsDragOver(false)}
-        onDrop={handleDrop}
-        className={`border-2 border-dashed rounded-[10px] flex flex-col items-center justify-center p-10 cursor-pointer transition-colors duration-200 ease-out gap-3 ${
-          isDragOver
-            ? 'border-white/20 bg-white/5'
-            : 'border-white/10 hover:border-white/25 hover:bg-white/5'
-        }`}
-      >
-        <Upload className="w-10 h-10 text-neutral-500" />
-        <p className="text-xs font-medium text-neutral-300">Click or drag images here</p>
-        <p className="text-[11px] text-neutral-500">Supports JPEG, PNG, WebP, AVIF</p>
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept="image/*"
-          onChange={e => handleFiles(e.target.files)}
-          className="hidden"
-        />
+      <div className="space-y-4">
+        <div
+          onClick={() => fileInputRef.current?.click()}
+          onDragOver={e => { e.preventDefault(); setIsDragOver(true); }}
+          onDragLeave={() => setIsDragOver(false)}
+          onDrop={handleDrop}
+          className={`border-2 border-dashed rounded-[10px] flex flex-col items-center justify-center p-8 cursor-pointer transition-colors duration-200 ease-out gap-2.5 ${
+            isDragOver
+              ? 'border-white/20 bg-white/5'
+              : 'border-white/10 hover:border-white/25 hover:bg-white/5'
+          }`}
+        >
+          <Upload className="w-8 h-8 text-neutral-500" />
+          <p className="text-xs font-medium text-neutral-300">Click or drag images here</p>
+          <p className="text-[11px] text-neutral-500">Supports JPEG, PNG, WebP, AVIF</p>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*"
+            onChange={e => handleFiles(e.target.files)}
+            className="hidden"
+          />
+        </div>
+
+        {/* Sample Images Palette */}
+        <div className="rounded-xl border border-white/5 bg-neutral-950/50 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-neutral-400 flex items-center gap-1.5">
+              <Sparkles size={13} className="text-[#e5a93c]" />
+              Sample Images (public/sample_images)
+            </span>
+            <button
+              type="button"
+              onClick={handleLoadAllSamples}
+              disabled={loadingSample !== null}
+              className="text-[10px] font-mono uppercase tracking-wider text-[#e5a93c] hover:underline cursor-pointer disabled:opacity-50"
+            >
+              {loadingSample === 'all' ? 'Loading…' : `Load All (${SAMPLE_TOOLBOX_IMAGES.length})`}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
+            {SAMPLE_TOOLBOX_IMAGES.map((sample) => (
+              <button
+                key={sample.filename}
+                type="button"
+                onClick={() => handleSelectSample(sample)}
+                disabled={loadingSample !== null}
+                className="group relative aspect-square rounded-lg overflow-hidden border border-white/10 hover:border-[#e5a93c] bg-neutral-900 transition-all text-left flex flex-col justify-end p-1.5 cursor-pointer disabled:opacity-50 active:scale-95 shadow-sm"
+                title={`Load ${sample.name}`}
+              >
+                <img
+                  src={sample.url}
+                  alt={sample.name}
+                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+                <span className="relative z-10 text-[9px] font-mono text-white/90 truncate leading-tight">
+                  {sample.filename}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -170,6 +244,25 @@ const ToolImageUpload: React.FC<{
           onChange={e => handleFiles(e.target.files)}
           className="hidden"
         />
+      </div>
+
+      {/* Quick-add sample images strip */}
+      <div className="flex items-center gap-1.5 overflow-x-auto py-1 custom-scrollbar">
+        <span className="text-[10px] text-neutral-500 shrink-0 font-medium flex items-center gap-1">
+          <Sparkles size={11} className="text-[#e5a93c]" /> Samples:
+        </span>
+        {SAMPLE_TOOLBOX_IMAGES.map((sample) => (
+          <button
+            key={sample.filename}
+            type="button"
+            onClick={() => handleSelectSample(sample)}
+            disabled={loadingSample !== null}
+            className="px-2 py-0.5 rounded bg-white/5 border border-white/10 hover:border-[#e5a93c]/50 text-[10px] text-neutral-400 hover:text-white transition-colors shrink-0 flex items-center gap-1"
+          >
+            <img src={sample.url} alt="" className="w-2.5 h-2.5 rounded-full object-cover" />
+            <span>{sample.filename}</span>
+          </button>
+        ))}
       </div>
       <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-48 overflow-y-auto custom-scrollbar p-1">
         {files.map(file => (
@@ -1242,7 +1335,7 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
     return (
       <div className="bg-[#151312] min-h-screen">
         <StudioToolboxCatalog
-          photos={photos}
+          photos={SAMPLE_TOOLBOX_PHOTOS}
           activeCategory={toolCategory}
           onCategoryChange={setToolCategory}
           onLaunchTool={(tool, category) => {
@@ -1255,8 +1348,8 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
         />
 
         {/* Modals */}
-        <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} />
-        <CollageMaker photos={photos} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
+        <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} initialPhotos={SAMPLE_TOOLBOX_PHOTOS} />
+        <CollageMaker photos={SAMPLE_TOOLBOX_PHOTOS} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
         {isWebEditorOpen && webPreview && (
           <EditingMode
             src={webPreview}
@@ -2153,6 +2246,27 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
                   </button>
                 </div>
 
+                {/* Sample Presets */}
+                <div className="flex items-center gap-1.5 overflow-x-auto py-1 custom-scrollbar">
+                  <span className="text-[10px] text-neutral-500 shrink-0 font-medium flex items-center gap-1">
+                    <Sparkles size={11} className="text-[#e5a93c]" /> Samples:
+                  </span>
+                  {SAMPLE_TOOLBOX_IMAGES.map((s) => (
+                    <button
+                      key={s.filename}
+                      type="button"
+                      onClick={() => {
+                        setWebUrl(window.location.origin + s.url);
+                        setWebPreview(s.url);
+                      }}
+                      className="px-2 py-1 rounded-md bg-white/5 border border-white/10 hover:border-[#e5a93c]/50 text-[10px] text-neutral-300 hover:text-white transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <img src={s.url} alt="" className="w-3.5 h-3.5 rounded-full object-cover" />
+                      <span>{s.name}</span>
+                    </button>
+                  ))}
+                </div>
+
                 {webError && (
                   <div className="px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-md text-xs text-red-400">
                     {webError}
@@ -2778,8 +2892,8 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
       </div>
 
       {/* Modals */}
-      <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} />
-      <CollageMaker photos={photos} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
+      <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} initialPhotos={SAMPLE_TOOLBOX_PHOTOS} />
+      <CollageMaker photos={SAMPLE_TOOLBOX_PHOTOS} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
       {isWebEditorOpen && webPreview && (
         <EditingMode
           src={webPreview}

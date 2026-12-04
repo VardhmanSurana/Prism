@@ -17,6 +17,7 @@ interface Page {
 interface PhotoBookProps {
   isOpen: boolean;
   onClose: () => void;
+  initialPhotos?: Photo[];
 }
 
 const PAGE_SIZES: Record<PageSize, { width: number; height: number; label: string; dims: string }> = {
@@ -87,7 +88,7 @@ function capacityOf(layout: PageLayout): number {
 /**
  * PhotoBook - Renders photo book.
  */
-export const PhotoBook: React.FC<PhotoBookProps> = ({ isOpen, onClose }) => {
+export const PhotoBook: React.FC<PhotoBookProps> = ({ isOpen, onClose, initialPhotos }) => {
   const [pages, setPages] = useState<Page[]>([]);
   const [layout, setLayout] = useState<PageLayout>('1-per-page');
   const [pageSize, setPageSize] = useState<PageSize>('a4');
@@ -95,13 +96,17 @@ export const PhotoBook: React.FC<PhotoBookProps> = ({ isOpen, onClose }) => {
   const [isExporting, setIsExporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Start every session with a blank document; images are only added
-  // explicitly by the user from local storage.
+  // When initialPhotos is provided (e.g. from Toolbox sample images),
+  // pre-populate the pages; otherwise start with a blank document.
   useEffect(() => {
     if (isOpen) {
-      setPages([]);
+      if (initialPhotos && initialPhotos.length > 0) {
+        setPages(createPages(initialPhotos, layout));
+      } else {
+        setPages([]);
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, initialPhotos, layout]);
 
   /**
    * handleLayoutChange - Re-flows the currently selected images into the new layout.

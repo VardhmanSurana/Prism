@@ -96,7 +96,11 @@ fn run_ffmpeg(cmd: &mut Command) -> Result<(), String> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<&str> = stderr.lines().collect();
     let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
-    Err(format!("ffmpeg exited with {}: {}", output.status, tail.trim()))
+    Err(format!(
+        "ffmpeg exited with {}: {}",
+        output.status,
+        tail.trim()
+    ))
 }
 
 /// generate_video_thumbnail - Extracts a representative frame as a JPEG
@@ -157,15 +161,24 @@ pub fn generate_video_thumbnail_with_duration(
         .arg("-i")
         .arg(source_path)
         .args([
-            "-frames:v", "1",
-            "-vf", &filter,
-            "-q:v", ffmpeg_q,
-            "-f", "image2",
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-q:v",
+            ffmpeg_q,
+            "-f",
+            "image2",
         ])
         .arg(&temp_jpg);
 
     let ffmpeg_res = run_ffmpeg(&mut cmd);
-    if ffmpeg_res.is_ok() && temp_jpg.exists() && std::fs::metadata(&temp_jpg).map(|m| m.len() > 0).unwrap_or(false) {
+    if ffmpeg_res.is_ok()
+        && temp_jpg.exists()
+        && std::fs::metadata(&temp_jpg)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    {
         if let Err(_e) = std::fs::rename(&temp_jpg, &thumb_path) {
             let _ = std::fs::copy(&temp_jpg, &thumb_path);
             let _ = std::fs::remove_file(&temp_jpg);
@@ -178,7 +191,8 @@ pub fn generate_video_thumbnail_with_duration(
     // Fallback: extract single frame as PNG and resize with image crate
     let frame_path = temp_path(thumb_dir, photo_id, "frame", "png");
     let mut fallback_cmd = Command::new("ffmpeg");
-    fallback_cmd.args(["-nostdin", "-y", "-ss"])
+    fallback_cmd
+        .args(["-nostdin", "-y", "-ss"])
         .arg(format!("{timestamp:.3}"))
         .arg("-i")
         .arg(source_path)
@@ -190,8 +204,8 @@ pub fn generate_video_thumbnail_with_duration(
         return Err(err);
     }
 
-    let decoded = image::open(&frame_path)
-        .map_err(|e| format!("could not decode extracted frame: {e}"));
+    let decoded =
+        image::open(&frame_path).map_err(|e| format!("could not decode extracted frame: {e}"));
     let _ = std::fs::remove_file(&frame_path);
 
     let resized = decoded?.thumbnail(effective_max_dim, effective_max_dim);
@@ -231,9 +245,7 @@ pub fn generate_animated_preview(
 
     // The comma inside `min(...)` must be escaped — ffmpeg's filter parser
     // treats an unescaped comma as a graph separator (exit status 234).
-    let filter = format!(
-        "fps={PREVIEW_FPS},scale=min({PREVIEW_MAX_WIDTH}\\,iw):-2:flags=lanczos"
-    );
+    let filter = format!("fps={PREVIEW_FPS},scale=min({PREVIEW_MAX_WIDTH}\\,iw):-2:flags=lanczos");
 
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-nostdin", "-y", "-ss"])

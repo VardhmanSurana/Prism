@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { MapPin, Edit2, Save, X, Calendar, Camera, Type, FileText, Check, Copy, Loader2, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { MapPin, Edit2, Save, X, Calendar, Camera, Type, FileText, Check, Copy, Loader2, Sparkles, Users, Plus, Pencil } from 'lucide-react';
+import { ChangeLocationModal } from './ChangeLocationModal';
 import { useNavigate } from 'react-router-dom';
 import { Photo } from '@/types';
 import { API_BASE, resolveUrl } from '@/constants';
@@ -33,20 +34,139 @@ const formatFileSize = (bytes?: number | null): string => {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 };
 
+/**
+ * Renders a 24x24 circular avatar cropped strictly to a person's face bbox
+ * (falling back to the full thumbnail when no face box is available).
+ */
+const FaceCropAvatar: React.FC<{
+  src: string;
+  alt: string;
+  faceBoxJson?: string | null;
+  photoWidth?: number | null;
+  photoHeight?: number | null;
+  className?: string;
+}> = ({ src, alt, faceBoxJson, photoWidth, photoHeight, className = 'w-20 h-20 rounded-xl' }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [croppedReady, setCroppedReady] = useState(false);
+
+  useEffect(() => {
+    setCroppedReady(false);
+    if (!faceBoxJson || !src) return;
+    let parsed: { x: number; y: number; w: number; h: number } | null = null;
+    try {
+      const raw = JSON.parse(faceBoxJson);
+      if (Array.isArray(raw) && raw.length >= 4) {
+        parsed = { x: Number(raw[0]), y: Number(raw[1]), w: Number(raw[2]), h: Number(raw[3]) };
+      } else if (raw && typeof raw === 'object' && 'x' in raw) {
+        parsed = { x: Number(raw.x), y: Number(raw.y), w: Number(raw.w), h: Number(raw.h) };
+      }
+    } catch {
+      return;
+    }
+    if (!parsed || parsed.w <= 0 || parsed.h <= 0) return;
+
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx || !parsed) return;
+
+      const natW = img.naturalWidth;
+      const natH = img.naturalHeight;
+      if (natW <= 0 || natH <= 0) return;
+
+      let nx = parsed.x;
+      let ny = parsed.y;
+      let nw = parsed.w;
+      let nh = parsed.h;
+
+      if (nx > 1 || ny > 1 || nw > 1 || nh > 1) {
+        const refW = photoWidth && photoWidth > 0 ? photoWidth : natW;
+        const refH = photoHeight && photoHeight > 0 ? photoHeight : natH;
+        const maxDim = Math.max(refW, refH);
+        const workScale = maxDim > 2048 ? 2048 / maxDim : 1;
+        const workW = Math.round(refW * workScale);
+        const workH = Math.round(refH * workScale);
+        const useWork = workScale < 1 && nx + nw <= workW + 2 && ny + nh <= workH + 2;
+        const denomW = useWork ? workW : refW;
+        const denomH = useWork ? workH : refH;
+        nx /= denomW;
+        ny /= denomH;
+        nw /= denomW;
+        nh /= denomH;
+      }
+
+      // Square crop centered on the face with ~25% breathing room.
+      const cx = (nx + nw / 2) * natW;
+      const cy = (ny + nh / 2) * natH;
+      const side = Math.max(nw * natW, nh * natH) * 1.35;
+      const sx = Math.max(0, Math.min(natW - side, cx - side / 2));
+      const sy = Math.max(0, Math.min(natH - side, cy - side / 2));
+      const sSize = Math.min(side, natW - sx, natH - sy);
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, sx, sy, sSize, sSize, 0, 0, canvas.width, canvas.height);
+      setCroppedReady(true);
+    };
+    img.src = src;
+    return () => {
+      cancelled = true;
+    };
+  }, [src, faceBoxJson, photoWidth, photoHeight]);
+
+  return (
+    <div className={`relative overflow-hidden bg-black/30 shrink-0 ${className}`}>
+      <canvas
+        ref={canvasRef}
+        width={160}
+        height={160}
+        aria-label={alt}
+        className={`w-full h-full block ${croppedReady ? 'opacity-100' : 'opacity-0'}`}
+      />
+      {!croppedReady && (
+        <img
+          src={src}
+          alt={alt}
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+      )}
+    </div>
+  );
+};
+
 interface InfoPanelProps {
   photo: Photo;
   metadata: Photo | null;
   onMetadataUpdated?: () => void;
+  hasFaces?: boolean;
+  isFaceTaggingActive?: boolean;
+  onToggleFaceTagging?: () => void;
+  onRescanFaces?: () => void;
+  onHoverPerson?: (personId: number | null) => void;
 }
 
 /**
  * Side panel showing technical details, editable metadata, OCR text, people and map.
  * Syncs local form state from photo/metadata and exposes save/OCR actions.
  */
-export const InfoPanel: React.FC<InfoPanelProps> = ({ photo, metadata, onMetadataUpdated }) => {
+export const InfoPanel: React.FC<InfoPanelProps> = ({
+  photo,
+  metadata,
+  onMetadataUpdated,
+  hasFaces = false,
+  isFaceTaggingActive = false,
+  onToggleFaceTagging,
+  onRescanFaces,
+  onHoverPerson,
+}) => {
   const navigate = useNavigate();
   const { logAction } = useTelemetry();
   const [isEditing, setIsEditing] = useState(false);
+  const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isCaptionEditing, setIsCaptionEditing] = useState(false);
   const [captionDraft, setCaptionDraft] = useState('');
@@ -409,11 +529,6 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({ photo, metadata, onMetadat
           </section>
         )}
 
-        <section className="space-y-2 pt-6 border-t border-white/5">
-          <h3 className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">File Path</h3>
-          <p className="text-[9px] text-gray-500 font-mono break-all leading-relaxed bg-white/5 p-3 rounded-lg border border-white/5">{photo.path}</p>
-        </section>
-
         {metadata?.summary && (
           <section className="space-y-2 pt-6 border-t border-white/5">
             <h3 className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">AI Summary</h3>
@@ -474,34 +589,137 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({ photo, metadata, onMetadat
           )}
         </section>
 
-        {metadata?.people && metadata.people.length > 0 && (
-          <section className="space-y-3 pt-6 border-t border-white/5">
-            <h3 className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">People in Photo</h3>
-            <div className="flex flex-wrap gap-2">
-              {metadata.people.map((person: any) => (
-                <button
-                  key={person.uuid || person.id}
-                  onClick={() => navigate(`/people?personId=${person.uuid || person.id}`)}
-                  className="flex items-center gap-2 bg-surface hover:bg-surfaceHover border border-white/5 hover:border-primary/30 rounded-full pr-3 pl-1 py-1 transition-all group"
-                >
-                  <img
-                    src={resolveUrl(person.cover_face_thumbnail)}
-                    alt={person.name}
-                    className="w-6 h-6 rounded-full object-cover bg-black/20"
-                  />
-                  <span className="text-xs font-medium text-gray-300 group-hover:text-white transition-colors">{person.name}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
+        {(() => {
+          const peopleList =
+            (metadata?.people && metadata.people.length > 0
+              ? metadata.people
+              : photo.people) || [];
+          const isVideo =
+            photo.file_type === 'video' ||
+            photo.mime_type?.startsWith('video/') ||
+            /\.(mp4|mov|m4v|avi|mkv|webm)$/i.test(photo.filename || '');
 
-        {(photo.location || metadata?.location || photo.latitude || metadata?.latitude || photo.longitude || metadata?.longitude) && (
-          <section className="space-y-4 pt-6 border-t border-white/5">
+          return (
+            <section className="space-y-3 pt-6 border-t border-white/5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[10px] font-bold text-gray-500 uppercase tracking-[0.2em] flex items-center gap-1.5 whitespace-nowrap">
+                  <Users size={12} className="shrink-0" />
+                  <span>People</span>
+                </h3>
+                {!isVideo && (
+                  <div className="flex items-center gap-1">
+                    {onRescanFaces && (
+                      <button
+                        type="button"
+                        onClick={onRescanFaces}
+                        title={hasFaces ? 'Rescan faces' : 'Scan people'}
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                      >
+                        <Plus size={14} />
+                      </button>
+                    )}
+                    {onToggleFaceTagging && (
+                      <button
+                        type="button"
+                        onClick={onToggleFaceTagging}
+                        title={isFaceTaggingActive ? 'Done tagging' : 'Tag / edit people'}
+                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                          isFaceTaggingActive
+                            ? 'text-primary bg-primary/15'
+                            : 'text-gray-400 hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {peopleList.length > 0 ? (
+                <div className="flex flex-wrap gap-3">
+                  {peopleList.map((person: any) => {
+                    const isUnnamed =
+                      !person.name ||
+                      person.name.startsWith('Person #') ||
+                      person.name.startsWith('Cluster #');
+                    return (
+                      <button
+                        key={person.uuid || person.id}
+                        type="button"
+                        onMouseEnter={() =>
+                          onHoverPerson?.(typeof person.id === 'number' ? person.id : null)
+                        }
+                        onMouseLeave={() => onHoverPerson?.(null)}
+                        onClick={() => navigate(`/people?personId=${person.uuid || person.id}`)}
+                        className="flex flex-col items-start w-20 group cursor-pointer text-left"
+                      >
+                        {person.cover_face_thumbnail ? (
+                          <FaceCropAvatar
+                            src={resolveUrl(person.cover_face_thumbnail)}
+                            alt={person.name}
+                            faceBoxJson={person.face_box_json}
+                            photoWidth={metadata?.width || photo.width}
+                            photoHeight={metadata?.height || photo.height}
+                            className="w-20 h-20 rounded-xl border border-white/10 group-hover:border-primary/50 transition-colors"
+                          />
+                        ) : (
+                          <div className="w-20 h-20 rounded-xl bg-white/10 border border-white/10 flex items-center justify-center text-lg font-bold text-gray-300">
+                            {(person.name || '?').slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
+                        <span
+                          className={`mt-1.5 w-full text-xs font-medium truncate transition-colors ${
+                            isUnnamed
+                              ? 'text-gray-500 italic group-hover:text-gray-300'
+                              : 'text-gray-200 group-hover:text-white'
+                          }`}
+                        >
+                          {person.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-gray-500 italic">
+                  {hasFaces
+                    ? 'Faces detected — click the pencil icon to tag them.'
+                    : 'No recognized people in this media.'}
+                </p>
+              )}
+            </section>
+          );
+        })()}
+
+        <section className="space-y-3 pt-6 border-t border-white/5">
+          <div className="flex items-center justify-between">
             <h3 className="text-[10px] font-bold uppercase tracking-[0.3em] text-gray-500 flex items-center gap-2">
               <MapPin size={12} />
               Location
             </h3>
+            <button
+              type="button"
+              onClick={() => setIsLocationModalOpen(true)}
+              title="Change location"
+              className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Pencil size={13} />
+            </button>
+          </div>
+
+          {!(photo.location || metadata?.location || photo.latitude || metadata?.latitude || photo.longitude || metadata?.longitude) && (
+            <button
+              type="button"
+              onClick={() => setIsLocationModalOpen(true)}
+              className="w-full py-2.5 px-3 rounded-xl border border-dashed border-white/10 hover:border-white/25 text-xs text-gray-400 hover:text-white transition-colors text-left cursor-pointer"
+            >
+              Add a location...
+            </button>
+          )}
+
+          {(photo.location || metadata?.location || photo.latitude || metadata?.latitude || photo.longitude || metadata?.longitude) && (
+            <div className="space-y-3">
 
             {(() => {
               const lat = metadata?.latitude || photo.latitude;
@@ -569,9 +787,22 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({ photo, metadata, onMetadat
                 </p>
               )}
             </div>
-          </section>
-        )}
+            </div>
+          )}
+        </section>
       </div>
+
+      {isLocationModalOpen && (
+        <ChangeLocationModal
+          photoId={photo.id}
+          initialLat={metadata?.latitude ?? photo.latitude}
+          initialLng={metadata?.longitude ?? photo.longitude}
+          onClose={() => setIsLocationModalOpen(false)}
+          onSaved={() => {
+            onMetadataUpdated?.();
+          }}
+        />
+      )}
     </div>
   );
 };

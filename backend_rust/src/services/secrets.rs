@@ -6,8 +6,8 @@
 //! auto-generated on first startup at `<database_dir>/.prism-vault.key`
 //! with 0600 permissions, so no user setup and no .env file is required.
 
-use aes_gcm::aead::OsRng;
 use aes_gcm::aead::rand_core::RngCore;
+use aes_gcm::aead::OsRng;
 use base64::Engine;
 use sqlx::SqlitePool;
 
@@ -114,6 +114,8 @@ pub fn mask(value: &str) -> String {
 pub fn generate_secure_api_key() -> String {
     let mut random_bytes = [0u8; 24];
     OsRng.fill_bytes(&mut random_bytes);
-    format!("prism_live_{}", crate::services::vault_crypto::to_hex(&random_bytes))
+    format!(
+        "prism_live_{}",
+        crate::services::vault_crypto::to_hex(&random_bytes)
+    )
 }
-

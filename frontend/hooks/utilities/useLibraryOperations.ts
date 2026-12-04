@@ -50,7 +50,11 @@ export const useLibraryOperations = ({ onConfirm, onResetSuccess }: UseLibraryOp
   const handleResetLibrary = () => {
     onConfirm({
       title: 'Reset Library',
-      message: 'Completely clear the photo library? This will remove all indexed photos, thumbnails, and encrypted Locked Folder files. Your original files will NOT be deleted.',
+      message:
+        'Erase the library catalog? This removes every indexed photo and video, its AI analysis and face data, ' +
+        'albums, events and edit projects, the generated thumbnail cache, and your watched-folder list — so ' +
+        'nothing is re-imported on its own afterwards. Your original files stay on disk untouched, and Locked ' +
+        'Folder encrypted copies are left as they are. This cannot be undone.',
       onConfirm: executeReset,
       type: 'rose'
     });

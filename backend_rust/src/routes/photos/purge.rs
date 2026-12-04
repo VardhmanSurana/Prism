@@ -120,5 +120,7 @@ pub async fn purge_photo(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    Ok(Json(json!({ "status": "success", "purged_uuid": photo.uuid })))
+    Ok(Json(
+        json!({ "status": "success", "purged_uuid": photo.uuid }),
+    ))
 }

@@ -41,6 +41,9 @@ pub struct AdvancedConfig {
     /// Thumbnail quality: "fast" (60%/256px), "balanced" (85%/400px), "quality" (95%/800px).
     #[serde(default = "default_thumb_quality")]
     pub thumb_quality: String,
+    /// Thumbnail storage format: "jpeg" (default) or "webp".
+    #[serde(default = "default_thumb_format")]
+    pub thumb_format: String,
 }
 
 fn default_true() -> bool {
@@ -53,6 +56,10 @@ fn default_check_interval() -> u32 {
 
 fn default_thumb_quality() -> String {
     "balanced".to_string()
+}
+
+fn default_thumb_format() -> String {
+    "jpeg".to_string()
 }
 
 impl Default for AdvancedConfig {
@@ -69,6 +76,7 @@ impl Default for AdvancedConfig {
             updater_android_manifest_url: None,
             updater_desktop_manifest_url: None,
             thumb_quality: "balanced".to_string(),
+            thumb_format: "jpeg".to_string(),
         }
     }
 }
@@ -132,4 +140,9 @@ pub fn apply_overrides(loaded: &AdvancedConfig, config: &mut crate::config::Conf
             config.thumb_quality = q;
         }
     }
+    let fmt = loaded.thumb_format.trim().to_lowercase();
+    if fmt == "webp" || fmt == "jpeg" {
+        config.thumb_format = fmt;
+    }
+    crate::services::thumbnail::set_runtime_thumb_format(&config.thumb_format);
 }

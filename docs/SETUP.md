@@ -110,6 +110,40 @@ Start with Tauri desktop shell:
 
 **Note:** Requires Tauri CLI and system dependencies. See [Tauri prerequisites](https://tauri.app/v1/guides/getting-started/prerequisites).
 
+### First Sign-In
+
+Both modes above run the server on your machine, and the server trusts its own loopback address:
+`http://localhost:3005` and `http://localhost:8269` need no password, and the desktop app never
+shows a login screen.
+
+Opening the same server from another device — a phone on your Wi-Fi at
+`http://<server-ip>:8269`, a laptop over the LAN — is where sign-in starts. The first time, that
+device sees a **setup form**, not a login form: the username and password typed there create the
+administrator account and close the form for everyone (`409 already_initialized`).
+
+Because "first client wins" is the tradeoff made for a frictionless first run, claim the account
+yourself before the port is reachable:
+
+```bash
+# 1. On the server machine, open the setup form and claim it
+xdg-open http://127.0.0.1:8269/
+# 2. Only then open the firewall / hand out the LAN URL
+sudo ufw allow 8269/tcp
+```
+
+If you are restoring an older install whose `admin` account was created with a generated password
+nobody was shown, set a known one from the server machine:
+
+```bash
+curl -X POST http://127.0.0.1:8269/api/v1/auth/recover-admin \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","new_password":"…"}'
+```
+
+Unsigned-in clients can reach `/health`, the sign-in endpoints, and anonymous share links —
+nothing else. Every device that signs in gets its own row under
+*Utilities → Security*, revocable individually or all at once.
+
 ### Docker Mode
 
 Run the backend as a Docker container:
@@ -122,6 +156,14 @@ This will:
 1. Build the backend Docker image
 2. Start the container on port `8269`
 3. Create persistent volumes for data
+
+> [!IMPORTANT]
+> Inside a container the loopback address belongs to the container, so "the machine running the
+> server" is no longer your desktop: connect to `http://localhost:8269` once, claim the account,
+> and use that password everywhere. Alternatively set `PRISM_ADMIN_USERNAME` /
+> `PRISM_ADMIN_PASSWORD` in `.env` and the account exists before the first request. See
+> [`prism-server/README.md`](../prism-server/README.md) for the reverse-proxy settings that keep
+> `X-Forwarded-For` from turning every browser into the server itself.
 
 ## Configuration
 
@@ -138,7 +180,7 @@ UPLOAD_DIR=uploads
 THUMBNAILS_DIR=thumbnails
 
 # Security
-API_KEY=your-secret-api-key  # Optional
+API_KEY=your-secret-api-key  # Optional: an X-API-Key credential for scripts
 
 # AI Features
 GPU_MODE=cpu  # cpu, cuda, metal

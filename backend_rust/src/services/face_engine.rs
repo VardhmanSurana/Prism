@@ -11,6 +11,20 @@ use tracing::info;
 use super::ml_client::DetectedFace;
 use super::onnx_helper;
 
+/// SCRFD score above which a detection is trusted enough to store. The crate
+/// default (0.5) lets face-like patterns through — fruit bunches, outlets,
+/// shadows — which then pollute the people clusters downstream.
+const FACE_DETECTION_THRESHOLD: f32 = 0.6;
+/// Plausible face-box aspect ratio range. Elongated boxes are almost never
+/// faces; they are the classic false-positive shape. Still roll-tolerant: a
+/// square face rolled 60° reaches a ~2.0 axis-aligned ratio.
+const MIN_FACE_ASPECT: f32 = 0.5;
+const MAX_FACE_ASPECT: f32 = 2.0;
+/// Minimum face-box side in pixels: absolute floor plus a fraction of the
+/// smaller image dimension (boxes smaller than this yield garbage embeddings).
+const MIN_FACE_ABS_SIDE_PX: f32 = 16.0;
+const MIN_FACE_SIZE_RATIO: f32 = 0.008;
+
 /// FaceEngine holding SCRFD detector and ArcFace embedder.
 /// Gender and age estimation is completely omitted to save memory and compute.
 pub struct FaceEngine {
@@ -20,7 +34,10 @@ pub struct FaceEngine {
 
 impl FaceEngine {
     /// Performs detection and 512-d embedding extraction without gender/age estimation.
-    pub fn analyze(&self, img: &DynamicImage) -> Result<Vec<(FaceIdDetectedFace, Vec<f32>)>, String> {
+    pub fn analyze(
+        &self,
+        img: &DynamicImage,
+    ) -> Result<Vec<(FaceIdDetectedFace, Vec<f32>)>, String> {
         let rgb_img = img.to_rgb8();
 
         // 1. Detect faces and landmarks
@@ -30,6 +47,31 @@ impl FaceEngine {
             .map_err(|_| "SCRFD detector mutex poisoned".to_string())?
             .detect(img)
             .map_err(|e| format!("Face detection failed: {}", e))?;
+
+        if detections.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Geometric plausibility filter: reject elongated or microscopic boxes
+        // before landmark alignment and embedding — they are junk detections,
+        // and filtering here also saves the wasted crops/inference.
+        let (img_w, img_h) = (img.width() as f32, img.height() as f32);
+        let min_side_px = (img_w.min(img_h) * MIN_FACE_SIZE_RATIO).max(MIN_FACE_ABS_SIDE_PX);
+        let detections: Vec<FaceIdDetectedFace> = detections
+            .into_iter()
+            .filter(|det| {
+                let (w, h) = (det.bbox.width(), det.bbox.height());
+                if w <= 0.0 || h <= 0.0 {
+                    return false;
+                }
+                let ratio = w / h;
+                if !(MIN_FACE_ASPECT..=MAX_FACE_ASPECT).contains(&ratio) {
+                    return false;
+                }
+                let (w_px, h_px) = (w * img_w, h * img_h);
+                w_px.min(h_px) >= min_side_px
+            })
+            .collect();
 
         if detections.is_empty() {
             return Ok(Vec::new());
@@ -90,7 +132,11 @@ fn engine_cache() -> &'static Mutex<Option<Arc<FaceEngine>>> {
 }
 
 pub fn is_loaded() -> bool {
-    ENGINE.get().and_then(|m| m.lock().ok()).map(|opt| opt.is_some()).unwrap_or(false)
+    ENGINE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|opt| opt.is_some())
+        .unwrap_or(false)
 }
 
 /// Helper to search for local model path with fallback variants.
@@ -116,16 +162,27 @@ fn find_model_path(relative: &str) -> Option<PathBuf> {
 
 /// Build or load SCRFD detector from local file or HuggingFace.
 async fn load_detector(model_path: Option<&Path>) -> Result<ScrfdDetector, String> {
+    let env = onnx_helper::ort_env()
+        .map_err(|e| format!("Failed to initialize ORT environment: {}", e))?;
+
     if let Some(path) = model_path {
-        info!("[FaceEngine] Loading local SCRFD detector from: {}", path.display());
+        info!(
+            "[FaceEngine] Loading local SCRFD detector from: {}",
+            path.display()
+        );
         if onnx_helper::is_cuda_usable() {
             let ep = [ort::ep::CUDA::default().build()];
             match ScrfdDetector::builder(path)
+                .score_threshold(FACE_DETECTION_THRESHOLD)
                 .with_execution_providers(&ep)
+                .with_environment(env)
                 .build()
             {
                 Ok(detector) => {
-                    info!("[FaceEngine] SCRFD detector loaded with CUDA GPU acceleration from {}", path.display());
+                    info!(
+                        "[FaceEngine] SCRFD detector loaded with CUDA GPU acceleration from {}",
+                        path.display()
+                    );
                     return Ok(detector);
                 }
                 Err(e) => {
@@ -134,19 +191,32 @@ async fn load_detector(model_path: Option<&Path>) -> Result<ScrfdDetector, Strin
             }
         }
         return ScrfdDetector::builder(path)
+            .score_threshold(FACE_DETECTION_THRESHOLD)
+            .with_environment(env)
             .build()
             .map(|det| {
-                info!("[FaceEngine] SCRFD detector loaded on CPU from {}", path.display());
+                info!(
+                    "[FaceEngine] SCRFD detector loaded on CPU from {}",
+                    path.display()
+                );
                 det
             })
-            .map_err(|e| format!("Failed to load local SCRFD detector from {}: {}", path.display(), e));
+            .map_err(|e| {
+                format!(
+                    "Failed to load local SCRFD detector from {}: {}",
+                    path.display(),
+                    e
+                )
+            });
     }
 
     info!("[FaceEngine] Local SCRFD detector not found, downloading/loading from HuggingFace...");
     if onnx_helper::is_cuda_usable() {
         let ep = [ort::ep::CUDA::default().build()];
         match ScrfdDetector::from_hf()
+            .score_threshold(FACE_DETECTION_THRESHOLD)
             .with_execution_providers(&ep)
+            .with_environment(env)
             .build()
             .await
         {
@@ -161,6 +231,8 @@ async fn load_detector(model_path: Option<&Path>) -> Result<ScrfdDetector, Strin
     }
 
     ScrfdDetector::from_hf()
+        .score_threshold(FACE_DETECTION_THRESHOLD)
+        .with_environment(env)
         .build()
         .await
         .map(|det| {
@@ -172,16 +244,26 @@ async fn load_detector(model_path: Option<&Path>) -> Result<ScrfdDetector, Strin
 
 /// Build or load ArcFace embedder from local file or HuggingFace.
 async fn load_embedder(model_path: Option<&Path>) -> Result<ArcFaceEmbedder, String> {
+    let env = onnx_helper::ort_env()
+        .map_err(|e| format!("Failed to initialize ORT environment: {}", e))?;
+
     if let Some(path) = model_path {
-        info!("[FaceEngine] Loading local ArcFace embedder from: {}", path.display());
+        info!(
+            "[FaceEngine] Loading local ArcFace embedder from: {}",
+            path.display()
+        );
         if onnx_helper::is_cuda_usable() {
             let ep = [ort::ep::CUDA::default().build()];
             match ArcFaceEmbedder::builder(path)
                 .with_execution_providers(&ep)
+                .with_environment(env)
                 .build()
             {
                 Ok(embedder) => {
-                    info!("[FaceEngine] ArcFace embedder loaded with CUDA GPU acceleration from {}", path.display());
+                    info!(
+                        "[FaceEngine] ArcFace embedder loaded with CUDA GPU acceleration from {}",
+                        path.display()
+                    );
                     return Ok(embedder);
                 }
                 Err(e) => {
@@ -190,12 +272,22 @@ async fn load_embedder(model_path: Option<&Path>) -> Result<ArcFaceEmbedder, Str
             }
         }
         return ArcFaceEmbedder::builder(path)
+            .with_environment(env)
             .build()
             .map(|emb| {
-                info!("[FaceEngine] ArcFace embedder loaded on CPU from {}", path.display());
+                info!(
+                    "[FaceEngine] ArcFace embedder loaded on CPU from {}",
+                    path.display()
+                );
                 emb
             })
-            .map_err(|e| format!("Failed to load local ArcFace embedder from {}: {}", path.display(), e));
+            .map_err(|e| {
+                format!(
+                    "Failed to load local ArcFace embedder from {}: {}",
+                    path.display(),
+                    e
+                )
+            });
     }
 
     info!("[FaceEngine] Local ArcFace embedder not found, downloading/loading from HuggingFace...");
@@ -203,6 +295,7 @@ async fn load_embedder(model_path: Option<&Path>) -> Result<ArcFaceEmbedder, Str
         let ep = [ort::ep::CUDA::default().build()];
         match ArcFaceEmbedder::from_hf()
             .with_execution_providers(&ep)
+            .with_environment(env)
             .build()
             .await
         {
@@ -217,6 +310,7 @@ async fn load_embedder(model_path: Option<&Path>) -> Result<ArcFaceEmbedder, Str
     }
 
     ArcFaceEmbedder::from_hf()
+        .with_environment(env)
         .build()
         .await
         .map(|emb| {
@@ -228,7 +322,11 @@ async fn load_embedder(model_path: Option<&Path>) -> Result<ArcFaceEmbedder, Str
 
 /// get_engine - Retrieves engine or initializes it lazily.
 async fn get_engine() -> Result<Arc<FaceEngine>, String> {
-    if let Some(engine) = engine_cache().lock().map_err(|_| "face model cache lock poisoned".to_string())?.as_ref() {
+    if let Some(engine) = engine_cache()
+        .lock()
+        .map_err(|_| "face model cache lock poisoned".to_string())?
+        .as_ref()
+    {
         return Ok(Arc::clone(engine));
     }
 
@@ -236,8 +334,8 @@ async fn get_engine() -> Result<Arc<FaceEngine>, String> {
 
     let det_path = find_model_path("face/scrfd_500m_kps.onnx")
         .or_else(|| find_model_path("face/det_10g.onnx"));
-    let rec_path = find_model_path("face/w600k_mbf.onnx")
-        .or_else(|| find_model_path("face/w600k_r50.onnx"));
+    let rec_path =
+        find_model_path("face/w600k_mbf.onnx").or_else(|| find_model_path("face/w600k_r50.onnx"));
 
     let detector = load_detector(det_path.as_deref()).await?;
     let embedder = load_embedder(rec_path.as_deref()).await?;
@@ -248,7 +346,9 @@ async fn get_engine() -> Result<Arc<FaceEngine>, String> {
     });
 
     info!("[FaceEngine] Face engine ready (detection + landmark alignment + embeddings)");
-    let mut cache = engine_cache().lock().map_err(|_| "face model cache lock poisoned".to_string())?;
+    let mut cache = engine_cache()
+        .lock()
+        .map_err(|_| "face model cache lock poisoned".to_string())?;
     Ok(Arc::clone(cache.get_or_insert(engine)))
 }
 
@@ -309,8 +409,14 @@ mod tests {
         let rec_path = find_model_path("face/w600k_mbf.onnx")
             .or_else(|| find_model_path("face/w600k_r50.onnx"));
 
-        assert!(det_path.is_some(), "SCRFD detector model should be found locally");
-        assert!(rec_path.is_some(), "ArcFace embedder model should be found locally");
+        assert!(
+            det_path.is_some(),
+            "SCRFD detector model should be found locally"
+        );
+        assert!(
+            rec_path.is_some(),
+            "ArcFace embedder model should be found locally"
+        );
         assert!(det_path.unwrap().exists());
         assert!(rec_path.unwrap().exists());
     }
@@ -335,7 +441,10 @@ mod tests {
             .await
             .expect("scan_faces should succeed on woman.png");
 
-        assert!(!faces.is_empty(), "Should detect at least 1 face in woman.png");
+        assert!(
+            !faces.is_empty(),
+            "Should detect at least 1 face in woman.png"
+        );
         let first = &faces[0];
         assert!(first.confidence >= 0.5, "Confidence score should be >= 0.5");
 
@@ -344,16 +453,27 @@ mod tests {
         assert!(bbox[2] > 0, "width must be > 0");
         assert!(bbox[3] > 0, "height must be > 0");
 
-        let embedding: Vec<f32> = serde_json::from_str(&first.embedding_json).expect("valid embedding_json");
-        assert_eq!(embedding.len(), 512, "ArcFace embedding must be 512 dimensions");
+        let embedding: Vec<f32> =
+            serde_json::from_str(&first.embedding_json).expect("valid embedding_json");
+        assert_eq!(
+            embedding.len(),
+            512,
+            "ArcFace embedding must be 512 dimensions"
+        );
 
         // Verify L2 normalization: sum(x^2) should be ~1.0
         let norm_sq: f32 = embedding.iter().map(|x| x * x).sum();
-        assert!((norm_sq - 1.0).abs() < 0.01, "Embedding should be L2-normalized, norm_sq = {}", norm_sq);
+        assert!(
+            (norm_sq - 1.0).abs() < 0.01,
+            "Embedding should be L2-normalized, norm_sq = {}",
+            norm_sq
+        );
 
         // Test unload
-        assert!(unload(), "unload() should return true when engine was cached");
+        assert!(
+            unload(),
+            "unload() should return true when engine was cached"
+        );
         assert!(!unload(), "subsequent unload() should return false");
     }
 }
-

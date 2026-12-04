@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::AppState;
 use super::find_photo_by_id_or_uuid;
+use crate::AppState;
 
 /// toggle_favorite - Performs toggle favorite.
 pub async fn toggle_favorite(
@@ -25,7 +25,9 @@ pub async fn toggle_favorite(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(json!({ "id": photo.id, "uuid": photo.uuid, "is_favorite": new_fav })))
+    Ok(Json(
+        json!({ "id": photo.id, "uuid": photo.uuid, "is_favorite": new_fav }),
+    ))
 }
 
 /// toggle_trash - Performs toggle trash.
@@ -43,7 +45,9 @@ pub async fn toggle_trash(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(json!({ "id": photo.id, "uuid": photo.uuid, "is_trash": new_trash })))
+    Ok(Json(
+        json!({ "id": photo.id, "uuid": photo.uuid, "is_trash": new_trash }),
+    ))
 }
 
 /// restore_photo - Performs restore photo.
@@ -59,7 +63,9 @@ pub async fn restore_photo(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(json!({ "id": photo.id, "uuid": photo.uuid, "is_trash": false })))
+    Ok(Json(
+        json!({ "id": photo.id, "uuid": photo.uuid, "is_trash": false }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -143,21 +149,27 @@ pub async fn bulk_update_adjustments(
                 .is_ok()
             {
                 updated_count += 1;
-                if let Ok(Some(path_str)) = sqlx::query_scalar::<_, String>("SELECT path FROM photos WHERE id = ?")
-                    .bind(n)
-                    .fetch_optional(&state.db)
-                    .await
+                if let Ok(Some(path_str)) =
+                    sqlx::query_scalar::<_, String>("SELECT path FROM photos WHERE id = ?")
+                        .bind(n)
+                        .fetch_optional(&state.db)
+                        .await
                 {
                     let photo_path = std::path::Path::new(&path_str);
                     if photo_path.exists() {
-                        let _ = crate::services::xmp::write_xmp_sidecar(photo_path, &payload.adjustments);
+                        let _ = crate::services::xmp::write_xmp_sidecar(
+                            photo_path,
+                            &payload.adjustments,
+                        );
                     }
                 }
             }
         }
     }
 
-    Ok(Json(json!({ "status": "success", "updated_count": updated_count })))
+    Ok(Json(
+        json!({ "status": "success", "updated_count": updated_count }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -199,7 +211,9 @@ pub async fn tag_photo_face(
         }
     };
 
-    let fbox = payload.face_box.unwrap_or_else(|| r#"{"x":0.25,"y":0.25,"w":0.5,"h":0.5}"#.to_string());
+    let fbox = payload
+        .face_box
+        .unwrap_or_else(|| r#"{"x":0.25,"y":0.25,"w":0.5,"h":0.5}"#.to_string());
 
     sqlx::query("INSERT OR REPLACE INTO photo_people (photo_id, person_id, confidence, face_box_json) VALUES (?, ?, 1.0, ?)")
         .bind(photo.id)

@@ -35,6 +35,8 @@ export const useImportProcess = ({ onUpload, onImportProgress }: UseImportProces
     const CONCURRENCY_LIMIT = 8;
     for (let i = 0; i < filePaths.length; i += CONCURRENCY_LIMIT) {
       const chunk = filePaths.slice(i, i + CONCURRENCY_LIMIT);
+      const chunkPhotos: Photo[] = [];
+
       await Promise.allSettled(
         chunk.map(async (path) => {
           let attempts = 0;
@@ -52,7 +54,9 @@ export const useImportProcess = ({ onUpload, onImportProgress }: UseImportProces
               if (response.ok) {
                 const p = await response.json() as RawPhoto;
                 if (p && p.id) {
-                  uploadedPhotos.push(normalizePhoto(p));
+                  const normalized = normalizePhoto(p);
+                  uploadedPhotos.push(normalized);
+                  chunkPhotos.push(normalized);
                 }
                 success = true;
               } else if (response.status === 429) {
@@ -61,7 +65,8 @@ export const useImportProcess = ({ onUpload, onImportProgress }: UseImportProces
                 console.warn(`[IMPORT LOOP] Rate limited (429) for ${path}. Retrying in ${waitTime}ms (Attempt ${attempts}/${MAX_ATTEMPTS})`);
                 await new Promise(resolve => setTimeout(resolve, waitTime));
               } else {
-                console.error(`[IMPORT LOOP] Failed to import: ${path}. Status: ${response.status}`);
+                const errorText = await response.text().catch(() => '');
+                console.error(`[IMPORT LOOP] Failed to import: ${path}. Status: ${response.status}. Reason: ${errorText}`);
                 break; // Don't retry other errors
               }
             } catch (e) {
@@ -81,14 +86,21 @@ export const useImportProcess = ({ onUpload, onImportProgress }: UseImportProces
           });
         })
       );
+
+      // Stream newly imported photos to the gallery immediately after each chunk
+      if (chunkPhotos.length > 0) {
+        onUpload(chunkPhotos);
+      }
     }
 
     setTimeout(() => {
       onImportProgress({ is_scanning: false, total_files: 0, processed_files: 0, progress: 0 });
     }, 2000);
 
-    if (uploadedPhotos.length > 0) {
-      onUpload(uploadedPhotos);
+    console.info(`[IMPORT LOOP] Finished importing. Successfully indexed ${uploadedPhotos.length} / ${total} photos.`);
+
+    if (total > 0 && uploadedPhotos.length === 0) {
+      console.warn(`[IMPORT LOOP] 0 photos imported out of ${total} files.`);
     }
   };
 

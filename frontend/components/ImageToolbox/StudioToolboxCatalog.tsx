@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { photoSrc } from '@/constants';
 import { Photo } from '@/types';
+import { SAMPLE_TOOLBOX_IMAGES } from './sampleImages';
 
 export type ToolTab =
   | 'pdf'
@@ -44,20 +45,15 @@ export type ToolTab =
   | 'video-compress'
   | 'subtitles';
 
-/** Bundled local sample images used when no library photo is available (offline-safe). */
-const FALLBACK_PROOF_IMAGES = [
-  '/sample_images/nature.png',
-  '/sample_images/pet.png',
-  '/sample_images/woman.png',
-  '/sample_images/ai_benchmark_sample.jpg',
-];
+/** Verified local sample images from frontend/public/sample_images. */
+const PROOF_IMAGES = SAMPLE_TOOLBOX_IMAGES.map(img => img.url);
 
 /**
- * proofImageFallback - Swaps a failed proof-plate image for a local bundled sample.
+ * proofImageFallback - Swaps a failed proof-plate image for a local sample image.
  */
 const proofImageFallback = (idx: number) => (e: React.SyntheticEvent<HTMLImageElement>) => {
   const el = e.currentTarget;
-  const fallback = FALLBACK_PROOF_IMAGES[idx % FALLBACK_PROOF_IMAGES.length];
+  const fallback = PROOF_IMAGES[idx % PROOF_IMAGES.length];
   if (el.src !== fallback && !el.dataset.fallbackApplied) {
     el.dataset.fallbackApplied = '1';
     el.src = fallback;
@@ -107,14 +103,8 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
     timestamp: false,
   });
 
-  // Sample archival proof images: resolve library photos through photoSrc so
-  // backend-relative thumbnails render correctly, falling back to bundled local
-  // sample images (offline-safe, no remote CDN dependency).
-  const proofImages = [0, 1, 2, 3].map(idx => {
-    const photo = photos[idx];
-    const resolved = photo ? photoSrc(photo) : '';
-    return resolved || FALLBACK_PROOF_IMAGES[idx % FALLBACK_PROOF_IMAGES.length];
-  });
+  // Archival proof images exclusively from sample_images
+  const proofImages = [0, 1, 2, 3].map(idx => PROOF_IMAGES[idx % PROOF_IMAGES.length]);
 
   const paletteSwatches = [
     { hex: '#1B1917', name: 'Basalt Deep' },

@@ -4,6 +4,7 @@ import { Search, Calendar } from 'lucide-react';
 import { Photo } from '../../types';
 import { useAgentView } from './useAgentView';
 import { AgentBanner } from './AgentBanner';
+import { resolveUrl } from '../../constants';
 import { MessageReveal } from './MessageReveal';
 import { AgentDiagnostics } from './AgentDiagnostics';
 import { SuggestionsPanel } from './SuggestionsPanel';
@@ -109,7 +110,7 @@ export const AgentView: React.FC<{ onPhotoClick: (photo: Photo) => void }> = ({ 
                 }`}>
                   {m.attachedImage && (
                     <div className="mb-2 max-w-[200px] rounded-xl overflow-hidden border border-black/10 shadow-sm">
-                      <img src={m.attachedImage.url} alt="Uploaded attachment" className="w-full h-auto object-cover max-h-48" />
+                      <img src={resolveUrl(m.attachedImage.url)} alt="Uploaded attachment" className="w-full h-auto object-cover max-h-48" />
                     </div>
                   )}
                   <MessageReveal text={m.content} role={m.role} />

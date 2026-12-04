@@ -342,6 +342,35 @@ fn centroid_of(blobs: &BTreeMap<i64, Vec<f32>>) -> Option<Vec<f32>> {
     Some(acc)
 }
 
+/// rank_blobs_knn - In-memory brute-force cosine ranking of pre-loaded blobs.
+/// Score-first sort (sim desc, id asc), cutoff at KNN_SIM_FLOOR.
+pub fn rank_blobs_knn(blobs: &BTreeMap<i64, Vec<f32>>, query: &[f32], k: usize) -> Vec<(i64, f32)> {
+    if k == 0 || query.is_empty() {
+        return vec![];
+    }
+    let mut scored: Vec<(i64, f32)> = blobs
+        .iter()
+        .filter_map(|(id, blob)| {
+            // Same scored-path contract as `dot_product_blob`: SigLIP vectors
+            // are L2-normalized, so the SIMD dot product IS the cosine; a
+            // length mismatch can never score.
+            if blob.len() != query.len() {
+                return None;
+            }
+            let score = dot_product_simd(query, blob);
+            (score > KNN_SIM_FLOOR).then_some((*id, score))
+        })
+        .collect();
+    // Score-first sort (ties resolved by smaller id, never insertion order).
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    scored.truncate(k);
+    scored
+}
+
 /// filtered_knn - Brute-force cosine k-NN restricted to a filtered universe
 /// (media-graph M2, spec §3.4 / D5). HNSW cannot express `id IN (universe)`,
 /// so `VectorIndex` is deliberately NOT consulted here — and
@@ -375,29 +404,5 @@ pub async fn filtered_knn(
             None => return vec![],
         },
     };
-    if query.is_empty() {
-        return vec![];
-    }
-
-    let mut scored: Vec<(i64, f32)> = blobs
-        .iter()
-        .filter_map(|(id, blob)| {
-            // Same scored-path contract as `dot_product_blob`: SigLIP vectors
-            // are L2-normalized, so the SIMD dot product IS the cosine; a
-            // length mismatch can never score.
-            if blob.len() != query.len() {
-                return None;
-            }
-            let score = dot_product_simd(&query, blob);
-            (score > KNN_SIM_FLOOR).then_some((*id, score))
-        })
-        .collect();
-    // Score-first sort (ties resolved by smaller id, never insertion order).
-    scored.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    scored.truncate(k);
-    scored
+    rank_blobs_knn(&blobs, &query, k)
 }

@@ -2,10 +2,6 @@
 
 #[allow(unused_imports)]
 pub use crate::services::worker::{
-    JobScheduler as HardwareScheduler,
-    JobScheduler,
-    SystemMonitor,
-    SystemState,
-    HardwareMetricsSnapshot,
-    WorkerStatusSnapshot,
+    HardwareMetricsSnapshot, JobScheduler as HardwareScheduler, JobScheduler, SystemMonitor,
+    SystemState, WorkerStatusSnapshot,
 };

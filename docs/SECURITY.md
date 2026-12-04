@@ -35,11 +35,85 @@ Locked Folder provides a protected, access-restricted enclave for your most priv
 | `POST /api/v1/vault/lock` | Lock the vault session |
 | `GET /api/v1/vault/status` | Initialization, unlock state, escrow flag, locked photo count |
 
+## Sign-in
+
+Any device that is not the machine running the server has to sign in before it can read the
+library. The machine running the server does not.
+
+| You connect from | What you need |
+|---|---|
+| The server itself (`127.0.0.1`, `::1`, `tauri://localhost`) | nothing — loopback is trusted |
+| Another device on the LAN, a phone, a browser over a domain | username and password |
+| A script or integration | username and password, or `X-API-Key` if key protection is on |
+
+The desktop app and `./run-web.sh` on the server machine behave exactly as they did before:
+same URLs, same cache keys, no login screen.
+
+### First account
+
+Prism ships no default password. While the user table is empty, the first client that reaches
+`POST /api/v1/auth/setup` chooses the administrator username and password. **Anyone on the
+network can be that client.** Claim the account from `http://localhost:8269` first — before
+other devices connect — and the setup screen closes behind it (a second claimer gets `409`).
+Until someone claims it, the server logs a warning on every boot and the app shows a banner.
+
+This is a deliberate trade: a self-hosted photo library that demands a preconfiguration step
+is a library nobody self-hosts. It is mitigated, not hidden — single-winner transaction, a
+per-IP rate limit on setup, the claiming address recorded on the account, the startup warning,
+and the banner.
+
+If you upgraded from a build that created an `admin` with a password no one was ever shown,
+reset it from the server machine:
+
+```bash
+curl -X POST http://127.0.0.1:8269/api/v1/auth/recover-admin \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","new_password":"…"}'
+```
+
+Loopback only (`403 loopback_only` from anywhere else), and it revokes every session that
+account had.
+
+### Sessions
+
+- **30 days, sliding**, capped at 90 days from creation. Activity past a day pushes the expiry.
+- **Revocation is immediate.** Logout, sign-out-everywhere, and a password change take effect on
+  the next request, not at token expiry — sessions are opaque random strings looked up in the
+  database, deliberately not JWTs.
+- Changing a password keeps the device that changed it signed in and signs out every other one.
+- Each session records a device label, IP, and user agent; they are listed under
+  *Utilities → Security*, with a revoke button per row.
+- Expired and long-revoked rows are swept every six hours.
+
+### Media in a gallery that cannot send headers
+
+`<img>`, `<video>`, and `EventSource` cannot attach `Authorization`, so image and stream URLs
+carry `?auth_token=…` — an HMAC-SHA256 signature over `{user_id}:{session_id}:{expires_at}`,
+valid for `GET`/`HEAD` only, for 7 days, and cross-checked against a session-liveness cache
+that is at most 60 seconds stale. A token cannot outlive its session by more than a minute.
+
+**Accepted tradeoff: a media credential appears in a URL.** That means browser history, and any
+proxy access log that prints the full request line. Mitigations: the trace layer records the
+path only (never the query), so `backend.log` stays clean; responses carrying a media token are
+`private` with no stored variant under a token that has already been rotated; the token is
+read-only and cannot be replayed as a write credential; and reverse proxies should log
+`$uri`/`$request_uri` without the query (a `log_format` example is in
+[`prism-server/README.md`](../prism-server/README.md)). Loopback clients never receive or send
+one, so the desktop app has no exposure to this at all.
+
+### Tokens in `localStorage`, not cookies
+
+Tauri's origin is `tauri://localhost`, which makes the API cross-site; `SameSite=Lax` cookies
+are dropped there and `SameSite=None` requires TLS that Prism does not run. So tokens live in
+`localStorage`, where a successful XSS can read them. The CSP is the control that prevents the
+XSS. A remote attacker who has already achieved script execution in your browser has, at that
+point, the library anyway.
+
 ## API Security
 
 ### API Key Authentication
 
-Optional API key protection for the backend:
+An **additional** credential for scripts, not a replacement for sign-in:
 
 ```bash
 # Set API key
@@ -49,6 +123,10 @@ export API_KEY=your-secret-key
 X-API-Key: your-secret-key
 ```
 
+Turning key protection on does not lock out the web UI, and does not make the header mandatory
+on every request — a session or loopback trust is accepted in its place. This is a change from
+earlier documentation, which described the key as required on every request.
+
 ### Rate Limiting
 
 Built-in rate limiting for expensive endpoints:
@@ -56,6 +134,21 @@ Built-in rate limiting for expensive endpoints:
 - **Video endpoints** — 20 requests per minute
 - **Inpainting** — 20 requests per minute
 - **Per-IP tracking** — Separate limits per client
+- **Login** — 5 failures per IP+username and 20 per IP per 15 minutes, answered with
+  `429 too_many_attempts` and a `Retry-After` header; the client shows a countdown rather than
+  letting you hammer the hash
+- **Setup** — 5 claims per IP per 15 minutes
+
+Password verification is Argon2id at crate defaults, run in `spawn_blocking` so a login attempt
+cannot block the async runtime.
+
+### Forwarded headers
+
+`X-Forwarded-For` **can only remove trust, never grant it.** A request that arrives from
+loopback while naming another address is treated as that other address — this is what stops a
+reverse proxy from making every browser look like the server itself. A request from a non-loopback
+peer is judged on its peer address; its `X-Forwarded-For` is kept only as a rate-limit label.
+Behind a proxy, set `X-Forwarded-For` and do not strip it, or you have published the library.
 
 ### CORS Policy
 
@@ -127,14 +220,44 @@ connect-src 'self' http://127.0.0.1:8269;
   <img src="diagrams/security-threat-model.svg" alt="Prism Threat Model and Protective Boundaries" width="100%" />
 </p>
 
+### Accepted risks
+
+These are the tradeoffs the sign-in design makes on purpose. They are written down rather than
+left for someone to discover:
+
+- **Loopback is trusted completely.** Any process that can connect to `127.0.0.1:8269` is
+  answered as the server itself: it can read the whole library and reset the administrator
+  password through `/auth/recover-admin`. That is the local-first contract — your machine is
+  yours — but on a shared or hosted machine it is too much. Turn **Trust this machine** off in
+  *Utilities → Security* (`auth_trust_loopback`) and the server asks for a sign-in like any
+  other device.
+- **The first client to reach `/auth/setup` owns the library.** See *First account* above. The
+  window closes on the first successful claim and a losing claimer gets `409`, but between
+  `docker compose up` and your first click the address is a race.
+- **Media credentials appear in URLs.** GET/HEAD only, session-linked, revoked within about a
+  minute of the session dying, path-only logging in Prism itself. Proxy access logs and browser
+  history are outside our control — configure the proxy to log `$uri`.
+- **Session tokens live in `localStorage`.** Readable by any XSS that lands in the SPA; CSP is
+  the mitigation, and no cookie jar exists to hide them in because the Tauri origin makes the
+  API cross-site.
+- **Anonymous share links carry no credential.** `/shares/{token}` stays public on purpose — a
+  recipient must be able to open a QR code without an account — so a share URL is a bearer
+  capability. Expiry, download caps, and EXIF/GPS stripping are the controls.
+- **Telemetry beacons are uncredentialed.** `navigator.sendBeacon` cannot set headers, so the
+  fire-and-forget events it drops do not carry a session. They are local-only and opt-in.
+
 ## Best Practices
 
 ### For Users
-1. **Use Strong Passwords** — For Locked Folder and API keys
-2. **Encrypt Backups** — When backing up your library
-3. **Keep Software Updated** — For security patches
-4. **Review Permissions** — Check what Prism can access
-5. **Enable Telemetry Only If Needed** — It's off by default
+1. **Use Strong Passwords** — For sign-in, the Locked Folder, and API keys
+2. **Claim the admin account from the server itself** — before other devices can reach the port
+3. **Review signed-in devices** — *Utilities → Security* lists every session with its IP; revoke
+   the ones you do not recognise, or sign out everywhere
+4. **Turn off loopback trust on a shared machine** — see *Accepted risks*
+5. **Encrypt Backups** — When backing up your library
+6. **Keep Software Updated** — For security patches
+7. **Review Permissions** — Check what Prism can access
+8. **Enable Telemetry Only If Needed** — It's off by default
 
 ### For Developers
 1. **Never Commit Secrets** — Use environment variables
@@ -189,6 +312,8 @@ We will:
 - [x] No cloud dependencies
 - [x] Encrypted Locked Folder
 - [x] API key authentication
+- [x] Sign-in required for every non-loopback client
+- [x] Revocable server-side sessions (30 d sliding, 90 d cap)
 - [x] Rate limiting
 - [x] Strict CSP
 - [x] No telemetry by default

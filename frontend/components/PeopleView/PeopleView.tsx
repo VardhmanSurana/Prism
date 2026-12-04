@@ -15,7 +15,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   const [searchParams, setSearchParams] = useSearchParams();
   const personIdParam = searchParams.get('personId');
 
-  const { people, isLoading: peopleLoading, fetchPeople, updatePersonName } = usePeople();
+  const { people, isLoading: peopleLoading, fetchPeople, deletePerson } = usePeople();
   const [selectedPerson, setSelectedPerson] = React.useState<Person | null>(null);
 
   const { photos: personPhotos, isLoading: photosLoading, fetchPhotos: fetchPersonPhotos } = usePersonPhotos(selectedPerson);
@@ -76,6 +76,36 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     onPhotosLoaded?.([]);
   }, [setSearchParams, onPhotosLoaded]);
 
+  /**
+   * handleDeletePerson - Removes a person, then returns to the people grid.
+   */
+  const handleDeletePerson = useCallback(
+    async (person: Person) => {
+      await deletePerson(person);
+      setSelectedPerson(null);
+      setSearchParams({});
+      onPhotosLoaded?.([]);
+      fetchPeople();
+    },
+    [deletePerson, setSearchParams, onPhotosLoaded, fetchPeople]
+  );
+
+  /**
+   * handleNotAFace - Dismisses a person card as a false detection (e.g. a
+   * fruit bunch), so it never re-enters clustering.
+   */
+  const handleNotAFace = useCallback(
+    async (person: Person) => {
+      const confirmed = window.confirm(
+        `Remove "${person.name}" from People as a false detection? Its faces will be marked as not-a-face and never re-clustered.`
+      );
+      if (!confirmed) return;
+      await deletePerson(person);
+      fetchPeople();
+    },
+    [deletePerson, fetchPeople]
+  );
+
   if (selectedPerson) {
     return (
       <PersonDetail
@@ -85,6 +115,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
         onBack={handleBack}
         onPhotoClick={onPhotoClick}
         onRefreshPhotos={fetchPersonPhotos}
+        onDelete={handleDeletePerson}
       />
     );
   }
@@ -101,6 +132,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
       onCancelRename={cancelRename}
       onSaveRename={saveRename}
       onEditNameChange={setEditName}
+      onHidePerson={handleNotAFace}
     />
   );
 };

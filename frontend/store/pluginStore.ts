@@ -40,6 +40,15 @@ export interface PluginFeatureDefinition {
 }
 
 export const PLUGIN_FEATURES_REGISTRY: Record<string, PluginFeatureDefinition[]> = {
+  'corridorkey-keyer': [
+    {
+      key: 'video-keying',
+      name: 'Neural Video Keying',
+      description: 'CorridorKey green/blue screen matte extraction with despill and despeckle, rendered per clip.',
+      icon: 'KeyRound',
+      defaultEnabled: true,
+    },
+  ],
   'ai-vision-studio': [
     {
       key: 'background',

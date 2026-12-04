@@ -1,9 +1,9 @@
+use crate::db::DbPool;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use crate::db::DbPool;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info};
 
@@ -449,8 +449,12 @@ impl ModelManager {
                 .file_name()
                 .unwrap_or_default();
             let alt_matting_path = self.models_dir.join("matting").join(file_name);
-            let alt_pack_path = self.models_dir.join("packs/background-removal").join(file_name);
-            let plugin_path = std::path::Path::new("plugins/ai-vision-studio/models").join(file_name);
+            let alt_pack_path = self
+                .models_dir
+                .join("packs/background-removal")
+                .join(file_name);
+            let plugin_path =
+                std::path::Path::new("plugins/ai-vision-studio/models").join(file_name);
 
             let effective_path = if primary_path.exists() {
                 primary_path
@@ -489,7 +493,10 @@ impl ModelManager {
     }
 
     pub async fn acknowledge_license(&self, model_id: &str) {
-        self.acknowledged_licenses.write().await.insert(model_id.to_string());
+        self.acknowledged_licenses
+            .write()
+            .await
+            .insert(model_id.to_string());
     }
 
     pub async fn list_models(&self) -> Vec<ModelInfoResponse> {
@@ -591,17 +598,32 @@ impl ModelManager {
                 if let Some(parent) = target_path.parent() {
                     if let Err(e) = tokio::fs::create_dir_all(parent).await {
                         error!("[ModelManager] Failed to create dir {:?}: {}", parent, e);
-                        Self::set_error(&active_progress, &model.id, &format!("Failed to create directories: {}", e)).await;
+                        Self::set_error(
+                            &active_progress,
+                            &model.id,
+                            &format!("Failed to create directories: {}", e),
+                        )
+                        .await;
                         return;
                     }
                 }
 
-                let part_path = target_path.with_extension(format!("{}.part", target_path.extension().unwrap_or_default().to_string_lossy()));
+                let part_path = target_path.with_extension(format!(
+                    "{}.part",
+                    target_path
+                        .extension()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ));
 
                 let mut response = match client.get(&file_def.url).send().await {
                     Ok(resp) if resp.status().is_success() => resp,
                     Ok(resp) => {
-                        let err_msg = format!("HTTP error {} downloading {}", resp.status(), file_def.rel_path);
+                        let err_msg = format!(
+                            "HTTP error {} downloading {}",
+                            resp.status(),
+                            file_def.rel_path
+                        );
                         error!("[ModelManager] {}", err_msg);
                         Self::set_error(&active_progress, &model.id, &err_msg).await;
                         return;
@@ -643,18 +665,24 @@ impl ModelManager {
                             let sample_elapsed = now.duration_since(last_sample_time).as_secs_f64();
 
                             if sample_elapsed >= 0.2 {
-                                let bytes_delta = total_downloaded_across_files.saturating_sub(last_sample_bytes);
+                                let bytes_delta =
+                                    total_downloaded_across_files.saturating_sub(last_sample_bytes);
                                 let speed_bps = (bytes_delta as f64) / sample_elapsed.max(0.001);
                                 let elapsed_sec = start_time.elapsed().as_secs();
 
-                                let remaining_bytes = model.total_size_bytes.saturating_sub(total_downloaded_across_files);
+                                let remaining_bytes = model
+                                    .total_size_bytes
+                                    .saturating_sub(total_downloaded_across_files);
                                 let eta_sec = if speed_bps > 1000.0 {
                                     Some((remaining_bytes as f64 / speed_bps).ceil() as u64)
                                 } else {
                                     None
                                 };
 
-                                let pct = ((total_downloaded_across_files as f64 / model.total_size_bytes as f64) * 100.0).min(99.9) as f32;
+                                let pct = ((total_downloaded_across_files as f64
+                                    / model.total_size_bytes as f64)
+                                    * 100.0)
+                                    .min(99.9) as f32;
 
                                 {
                                     let mut guard = active_progress.write().await;
@@ -667,7 +695,8 @@ impl ModelManager {
                                         p.updated_at_ms = std::time::SystemTime::now()
                                             .duration_since(UNIX_EPOCH)
                                             .unwrap_or_default()
-                                            .as_millis() as u64;
+                                            .as_millis()
+                                            as u64;
                                     }
                                 }
 
@@ -698,7 +727,10 @@ impl ModelManager {
                         if std::io::copy(&mut f, &mut hasher).is_ok() {
                             let computed = format!("{:x}", hasher.finalize());
                             if !computed.eq_ignore_ascii_case(expected_hash) {
-                                let err_msg = format!("Checksum mismatch for {:?}. Expected: {}, Got: {}", file_def.rel_path, expected_hash, computed);
+                                let err_msg = format!(
+                                    "Checksum mismatch for {:?}. Expected: {}, Got: {}",
+                                    file_def.rel_path, expected_hash, computed
+                                );
                                 error!("[ModelManager] {}", err_msg);
                                 tokio::fs::remove_file(&part_path).await.ok();
                                 Self::set_error(&active_progress, &model.id, &err_msg).await;
@@ -762,7 +794,11 @@ impl ModelManager {
     }
 
     /// set_error - Performs set error.
-    async fn set_error(progress_map: &Arc<RwLock<HashMap<String, ModelProgress>>>, model_id: &str, error: &str) {
+    async fn set_error(
+        progress_map: &Arc<RwLock<HashMap<String, ModelProgress>>>,
+        model_id: &str,
+        error: &str,
+    ) {
         let mut guard = progress_map.write().await;
         if let Some(p) = guard.get_mut(model_id) {
             p.status = "error".to_string();
@@ -804,10 +840,17 @@ impl ModelManager {
 
         for file_def in &model.files {
             let target_path = self.models_dir.join(&file_def.rel_path);
-            let part_path = target_path.with_extension(format!("{}.part", target_path.extension().unwrap_or_default().to_string_lossy()));
+            let part_path = target_path.with_extension(format!(
+                "{}.part",
+                target_path
+                    .extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            ));
 
             if target_path.exists() {
-                std::fs::remove_file(&target_path).map_err(|e| format!("Failed to delete {:?}: {}", target_path, e))?;
+                std::fs::remove_file(&target_path)
+                    .map_err(|e| format!("Failed to delete {:?}: {}", target_path, e))?;
             }
             if part_path.exists() {
                 std::fs::remove_file(&part_path).ok();

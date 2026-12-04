@@ -14,13 +14,124 @@ http://127.0.0.1:8269/api/v1
   <img src="diagrams/api-route-topology.svg" alt="Prism API Authentication and Dispatch Flow" width="100%" />
 </p>
 
-### API Key (Optional)
+Every request to a gated prefix needs a credential unless it comes from the machine running the
+server. Gated prefixes: `/api/v1`, `/admin`, `/local`, `/transcode`, `/hls/playlist`,
+`/thumbnails`. Public by design: `/health`, `/api/v1/auth/{status,setup,login,recover-admin}`,
+`GET`/`HEAD` on `/api/v1/shares/{token}`, and LAN discovery (`/lan/nearby`,
+`/lan/network-info`, `/lan/pair/request`).
 
-If `API_KEY` is configured, include it in the header:
+| Credential | Send it as | Works for |
+|---|---|---|
+| Loopback trust | nothing — judged from the peer address | everything |
+| Session token | `Authorization: Bearer <token>` | everything |
+| Media token | `?auth_token=<token>` on the URL | `GET` and `HEAD` only |
+| API key | `X-API-Key: <key>` | everything, when key protection is on |
+
+A missing, expired, or revoked credential answers `401` with the reason in both a header and the
+body:
+
+```
+HTTP/1.1 401 Unauthorized
+X-Prism-Auth-Reason: session_expired
+
+{ "error": "unauthorized", "reason": "session_expired" }
+```
+
+`session_missing | session_expired | session_revoked | unauthorized | invalid_api_key` are the
+reasons a client should act on. Anything else is an answer about the credential, not a signal to
+sign out.
+
+### Session endpoints
+
+**`GET /api/v1/auth/status`** — what this caller needs to do, not what the server demands:
+
+```json
+{
+  "has_users": true,
+  "needs_setup": false,
+  "auth_required": false,
+  "is_loopback": true,
+  "trust_loopback": true,
+  "trusted": true,
+  "session": { "kind": "loopback", "id": null, "username": "server", "role": "admin",
+               "expires_at": null, "label": null }
+}
+```
+
+**`POST /api/v1/auth/setup`** `{ username, password, email? }` — claims the account while
+`users` is empty. After the first claim it answers `409 already_initialized` (`reason`:
+`setup_taken`, or `username_taken` if the name is gone). Rate limited to 5 per IP per 15 minutes
+for non-loopback callers.
+
+**`POST /api/v1/auth/login`** `{ username, password }` → `200`:
+
+```json
+{
+  "token": "…64 hex…",
+  "media_token": "…payload.mac…",
+  "media_expires_at": 1762000000,
+  "user": { "id": 1, "uuid": "…", "username": "…", "email": "…", "role": "admin",
+            "created_at": "2026-10-27 12:00:00" }
+}
+```
+
+`401 invalid_credentials` on a wrong password (the same answer for an unknown username, at the
+same speed — a throwaway hash is verified so a miss costs as much as a hit). `429
+too_many_attempts` with `Retry-After` and `retry_after_secs` after 5 failures for that
+IP+username, or 20 for that IP, in 15 minutes. A successful login clears the counters.
+
+**`POST /api/v1/auth/logout`** — revokes the session that made the request. Always `204`, even
+with nothing to revoke.
+
+**`POST /api/v1/auth/media-token`** → `{ "media_token": "…", "media_expires_at": … }`. Session
+credentials only: a media token cannot mint another one, and loopback/API-key clients need none.
+
+**`GET /api/v1/auth/session`** — `{ kind, user_id, username, role, is_admin, session, user }`.
+
+**`GET /api/v1/auth/sessions`** — live sessions for this account (an admin sees every account):
+`[{ id, user_id, username, role, current, label, client_ip, created_at, last_seen_at,
+expires_at }]`, timestamps in unix seconds.
+
+**`DELETE /api/v1/auth/sessions/:id`** → `204`. Someone else's row is `403 not_yours` unless you
+are admin.
+
+**`POST /api/v1/auth/sessions/revoke-all`** → `{ "status": "success", "sessions_revoked": n }`,
+keeping the caller's own session so the click that triggered it survives.
+
+**`POST /api/v1/auth/password`** `{ current_password, new_password }` → `200` and
+`sessions_revoked`. Every other device is signed out; this one stays. `401 invalid_credentials`
+if `current_password` is wrong, `400 password_too_short` under 8 characters.
+
+**`POST /api/v1/auth/recover-admin`** `{ new_password, username? }` — **loopback only** (`403
+loopback_only`). Sets the first administrator's password and revokes its sessions. Exists because
+earlier builds created an `admin` whose generated password was never shown to anyone:
+
+```bash
+curl -X POST http://127.0.0.1:8269/api/v1/auth/recover-admin \
+  -H 'Content-Type: application/json' -d '{"new_password":"…"}'
+```
+
+**`GET|POST /api/v1/auth/users`**, **`DELETE /api/v1/auth/users/:id`** — admin-only account
+management. `POST` takes `{ username, password, email?, role? }`; deleting an account cascades
+to its sessions. Replaces the old unauthenticated `/api/v1/register`.
+
+**`GET /api/v1/auth/settings`** → `{ trust_loopback, caller_is_loopback, caller_kind,
+api_key_protection }`. **`POST /api/v1/auth/settings`** `{ trust_loopback }` — loopback-only: it
+decides who needs a credential at all, so it is not reachable with a token someone might hold
+remotely.
+
+### API Key
+
+An **additional** credential for scripts — not a replacement for sign-in, and not required on
+every request:
 
 ```
 X-API-Key: your-secret-key
 ```
+
+Enable it in *Utilities → Security* (`settings.api_key_enabled`); the value is stored in the
+encrypted vault and may be generated or replaced there. `API_KEY` in the environment seeds it.
+A wrong key answers `401 invalid_api_key`.
 
 ## System Endpoints
 

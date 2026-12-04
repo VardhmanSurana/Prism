@@ -94,6 +94,26 @@ export interface Clip {
   linkedId?: string;
   // Multi-cam camera angle
   cameraAngle?: number;
+  // Neural keying result (matte + despilled foreground), rendered by plugins
+  keyer?: ClipKeyer;
+}
+
+export type KeyerScreenColor = 'auto' | 'green' | 'blue';
+
+/** Result of a neural keying pass, persisted with the project document. */
+export interface ClipKeyer {
+  enabled: boolean;
+  /** Grayscale H.264 matte streamed by the backend keyer cache. */
+  mattePath: string;
+  /** Despilled foreground plate with the source audio muxed back in. */
+  foregroundPath?: string;
+  hasAudio: boolean;
+  screenColor: KeyerScreenColor;
+  despill: number;
+  despeckle: boolean;
+  generatedAt: string;
+  /** Content hash of source + range + settings, used for cache reuse. */
+  sourceHash: string;
 }
 
 export interface ClipAudioEQ {

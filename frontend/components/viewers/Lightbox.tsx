@@ -2,9 +2,10 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, ZoomIn, ZoomOut } from 'lucide-react';
 import { Photo } from '@/types';
-import { API_BASE, resolveUrl } from '@/constants';
+import { API_BASE, resolveUrl, withMediaToken } from '@/constants';
 import { eventService } from '@/services/EventService';
 import { customConfirm } from '@/services/ConfirmService';
+import { showToast } from '@/services/ToastService';
 
 import { useLightboxGestures } from '@/hooks/useLightboxGestures';
 import { useImageHighRes } from '@/hooks/useImageHighRes';
@@ -21,6 +22,7 @@ import { Filmstrip } from './lightbox/Filmstrip';
 import { VideoPlayer } from './lightbox/VideoPlayer';
 import { SlideshowControls } from './lightbox/SlideshowControls';
 import { FaceTaggingOverlay } from './lightbox/FaceTaggingOverlay';
+import { usePeopleSettingsStore } from '../../store/peopleSettingsStore';
 import { TextActionsOverlay } from './lightbox/TextActionsOverlay';
 import { AskAIPanel } from './lightbox/AskAIPanel';
 import { EditingMode } from '@/components/Editor/ImageEditor/EditingMode';
@@ -92,7 +94,14 @@ export const Lightbox: React.FC<LightboxProps> = ({
   }, [photo.uuid, photo.id, setSearchParams]);
   const [isNLEOpen, setIsNLEOpen] = useState(false);
   const [editedPhotoUrl, setEditedPhotoUrl] = useState<string | null>(null);
-  const [isFaceTaggingActive, setIsFaceTaggingActive] = useState(false);
+  const defaultShowFaces = usePeopleSettingsStore((s) => s.showFaceBoxesInLightbox);
+  const [isFaceTaggingActive, setIsFaceTaggingActive] = useState(defaultShowFaces);
+  const [hoveredPersonId, setHoveredPersonId] = useState<number | null>(null);
+  const [isRescanningFaces, setIsRescanningFaces] = useState(false);
+  const [facesRevision, setFacesRevision] = useState(0);
+  useEffect(() => {
+    setIsFaceTaggingActive(defaultShowFaces);
+  }, [defaultShowFaces]);
   const [isOcrActive, setIsOcrActive] = useState(false);
   const [hasFaces, setHasFaces] = useState(false);
   const [isAskAIOpen, setIsAskAIOpen] = useState(false);
@@ -311,6 +320,27 @@ export const Lightbox: React.FC<LightboxProps> = ({
     }
   }, [showInfo, fetchMetadata]);
 
+  const handleRescanFaces = useCallback(async () => {
+    if (isVideo || isRescanningFaces) return;
+    logAction('Lightbox', 'rescan_faces', { photoId: photo.id });
+    setIsRescanningFaces(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/people/scan/${photo.id}`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setHasFaces((data.faces_detected ?? 0) > 0);
+        setFacesRevision((v) => v + 1);
+        await fetchMetadata();
+      }
+    } catch (e) {
+      logError('Lightbox', 'rescan_faces_failed', e, { photoId: photo.id });
+    } finally {
+      setIsRescanningFaces(false);
+    }
+  }, [isVideo, isRescanningFaces, photo.id, fetchMetadata, logAction, logError]);
+
   /**
    * handleTrash - Handles trash.
    */
@@ -341,22 +371,37 @@ export const Lightbox: React.FC<LightboxProps> = ({
     onToggleFavorite?.(photo.id);
   }, [photo.id, onToggleFavorite, logAction]);
 
-  // Zero-Latency Preloading Strategy: pre-fetch adjacent 3 photos into hidden Image buffers
+  // Zero-Latency Preloading Strategy: warm exactly what the viewer renders
+  // first for the neighbours — the disk-cached 2048px mid-tier image (or the
+  // poster frame for videos). Prefetching full originals competed with the
+  // current photo's download, and preloading a video file through `new Image()`
+  // pulled the entire clip just to fail decoding it. The wait for
+  // `highResStatus` matters on a cold cache: each 2048 is a server-side full
+  // decode, and the neighbours must never delay the photo being opened.
   useEffect(() => {
     if (!photos || photos.length === 0) return;
-    const adjacentIndices = [
-      currentIndex - 3, currentIndex - 2, currentIndex - 1,
-      currentIndex + 1, currentIndex + 2, currentIndex + 3
-    ].filter(idx => idx >= 0 && idx < photos.length);
+    if (highRes.highResStatus === 'loading') return;
+    const adjacentIndices = [currentIndex - 1, currentIndex + 1]
+      .filter(idx => idx >= 0 && idx < photos.length);
 
     adjacentIndices.forEach(idx => {
       const target = photos[idx];
-      if (target && (target.url || target.id)) {
-        const img = new Image();
-        img.src = target.url || `${API_BASE}/api/v1/photos/${target.id}/file`;
-      }
+      if (!target) return;
+
+      const key = target.uuid || target.id;
+      if (!key) return;
+
+      const isVideo = target.type === 'video' || target.file_type === 'video';
+      const size = isVideo ? 800 : 2048;
+      const buster = target.hash ? `&h=${target.hash}` : '';
+      const url = withMediaToken(
+        `${API_BASE}/api/v1/photos/${key}/thumbnail?size=${size}${buster}`
+      );
+
+      const img = new Image();
+      img.src = url;
     });
-  }, [photos, currentIndex]);
+  }, [photos, currentIndex, highRes.highResStatus]);
 
   // Copy Image Blob to OS Clipboard
   /**
@@ -365,18 +410,19 @@ export const Lightbox: React.FC<LightboxProps> = ({
   const handleCopyToClipboard = useCallback(async () => {
     logAction('Lightbox', 'copy_to_clipboard', { photoId: photo.id });
     try {
-      const rawImgUrl = editedPhotoUrl || highRes.currentHighResUrl || photo.url || (photo.path ? `local://${photo.path}` : `${API_BASE}/api/v1/photos/${photo.id}/file`);
+      const rawImgUrl = editedPhotoUrl || highRes.highResUrl || photo.url || (photo.path ? `local://${photo.path}` : `${API_BASE}/api/v1/photos/${photo.id}/file`);
       const imgUrl = resolveUrl(rawImgUrl);
       const res = await fetch(imgUrl);
       const blob = await res.blob();
       await navigator.clipboard.write([
         new ClipboardItem({ [blob.type || 'image/png']: blob })
       ]);
-      alert('copied to clipboard!');
+      showToast('Copied to clipboard', { variant: 'success' });
     } catch (err) {
       logError('Lightbox', 'copy_to_clipboard_failed', err, { photoId: photo.id });
+      showToast('Failed to copy image to clipboard', { variant: 'error' });
     }
-  }, [editedPhotoUrl, highRes.currentHighResUrl, photo, logAction, logError]);
+  }, [editedPhotoUrl, highRes.highResUrl, photo, logAction, logError]);
 
   // Keyboard: slideshow-aware & shortcut overlay ('?')
   useEffect(() => {
@@ -386,8 +432,11 @@ export const Lightbox: React.FC<LightboxProps> = ({
     const handleKey = (e: KeyboardEvent) => {
       if (isEditing || isNLEOpen) return;
 
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      if (target?.isContentEditable) return;
+      if (target?.closest?.('[role="slider"], [role="button"]')) return;
 
       // Slideshow mode bindings
       if (slideshowActive) {
@@ -440,9 +489,15 @@ export const Lightbox: React.FC<LightboxProps> = ({
         setIsOcrActive(prev => !prev);
         return;
       }
-      if (!isVideo && zoomScale === 1) {
-        if (e.key === 'ArrowRight') handleNext();
-        if (e.key === 'ArrowLeft') handlePrev();
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleNext();
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handlePrev();
+        return;
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -471,20 +526,20 @@ export const Lightbox: React.FC<LightboxProps> = ({
     width: '100%',
     height: '100%',
     maxWidth: '100%',
-    maxHeight: slideshowActive ? '90vh' : '80vh',
-  }), [aspect, slideshowActive]);
+    maxHeight: '100%',
+  }), [aspect]);
 
   /**
    * editingSrc - Performs editing src.
    */
   const editingSrc = useMemo(() => {
-    const raw = editedPhotoUrl || highRes.currentHighResUrl || (photo.path ? `local://${photo.path}` : photo.url) || `/api/v1/photos/${photo.id}/file`;
+    const raw = editedPhotoUrl || highRes.highResUrl || (photo.path ? `local://${photo.path}` : photo.url) || `/api/v1/photos/${photo.id}/file`;
     if (!raw) return '';
     if (raw.startsWith('blob:') || raw.startsWith('data:')) return raw;
     const resolved = resolveUrl(raw);
     const sep = resolved.includes('?') ? '&' : '?';
     return `${resolved}${sep}nocache=${photo.id}`;
-  }, [photo.id, photo.url, photo.path, editedPhotoUrl, highRes.currentHighResUrl]);
+  }, [photo.id, photo.url, photo.path, editedPhotoUrl, highRes.highResUrl]);
 
   const variants = slideVariants[slideshowTransition] ?? slideVariants.fade;
   const useKenBurns =
@@ -521,6 +576,7 @@ export const Lightbox: React.FC<LightboxProps> = ({
           canStartSlideshow={canStartSlideshow}
           faceTaggingActive={isFaceTaggingActive}
           ocrActive={isOcrActive}
+          askAiActive={isAskAIOpen}
           onClose={onClose}
           onSetZoomScale={setZoomScale}
           onResetInteraction={resetInteraction}
@@ -541,15 +597,28 @@ export const Lightbox: React.FC<LightboxProps> = ({
           onStartSlideshow={handleStartSlideshow}
           onToggleFaceTagging={hasFaces ? () => { logAction('Lightbox', 'toggle_face_tagging', { photoId: photo.id }); setIsFaceTaggingActive(prev => !prev); } : undefined}
           onToggleOcr={!isVideo ? () => { logAction('Lightbox', 'toggle_ocr', { photoId: photo.id }); setIsOcrActive(prev => !prev); } : undefined}
+          onToggleAskAi={!isVideo ? () => { logAction('Lightbox', 'open_ask_ai', { photoId: photo.id }); setIsAskAIOpen(prev => !prev); } : undefined}
           onCopyImageToClipboard={handleCopyToClipboard}
           onShare={onShare ? () => onShare(photo) : undefined}
+          hasFaces={hasFaces}
+          onRescanFaces={!isVideo ? handleRescanFaces : undefined}
+          isRescanningFaces={isRescanningFaces}
         />
       )}
 
       {/* Main content area */}
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         {showInfo && !chromeHidden && (
-          <InfoPanel photo={photo} metadata={metadata} onMetadataUpdated={fetchMetadata} />
+          <InfoPanel
+            photo={photo}
+            metadata={metadata}
+            onMetadataUpdated={fetchMetadata}
+            hasFaces={hasFaces}
+            isFaceTaggingActive={isFaceTaggingActive}
+            onToggleFaceTagging={() => setIsFaceTaggingActive((v) => !v)}
+            onRescanFaces={!isVideo ? handleRescanFaces : undefined}
+            onHoverPerson={setHoveredPersonId}
+          />
         )}
 
         <div
@@ -613,10 +682,13 @@ export const Lightbox: React.FC<LightboxProps> = ({
                 />
               )}
 
-              {/* Face Tagging Overlay */}
-              {isFaceTaggingActive && !isVideo && (
+              {/* Face Tagging & Hover Overlay */}
+              {!isVideo && (isFaceTaggingActive || hasFaces) && (
                 <FaceTaggingOverlay
                   photo={photo}
+                  isTaggingMode={isFaceTaggingActive}
+                  highlightedPersonId={hoveredPersonId}
+                  refreshKey={facesRevision}
                   onClose={() => setIsFaceTaggingActive(false)}
                   onTagUpdated={fetchMetadata}
                   containerRef={containerRef}
@@ -637,10 +709,10 @@ export const Lightbox: React.FC<LightboxProps> = ({
             />
           )}
 
-          {/* Floating Zoom Controls at bottom of image */}
+          {/* Floating Zoom Controls at bottom right */}
           {!chromeHidden && !isVideo && (
             <div
-              className="absolute bottom-6 left-1/2 -translate-x-1/2 z-30 pointer-events-auto"
+              className="absolute bottom-6 right-6 z-30 pointer-events-auto"
               onPointerDown={(e) => e.stopPropagation()}
               onPointerMove={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
@@ -730,18 +802,6 @@ export const Lightbox: React.FC<LightboxProps> = ({
             photo={photo}
             onClose={() => setIsAskAIOpen(false)}
           />
-        )}
-
-        {/* Floating Ask AI Button */}
-        {!chromeHidden && !isVideo && !isAskAIOpen && (
-          <button
-            onClick={() => { logAction('Lightbox', 'open_ask_ai', { photoId: photo.id }); setIsAskAIOpen(true); }}
-            className="absolute bottom-6 right-6 z-40 flex items-center gap-2 px-3.5 py-2 rounded-full shadow-xl transition-all duration-200 backdrop-blur-xl border bg-[#1d1b1a]/90 text-zinc-300 border-white/10 hover:border-[#e5a93c]/40 hover:text-[#e5a93c] hover:bg-[#1d1b1a] cursor-pointer"
-            title="Ask AI about this photo"
-          >
-            <Sparkles size={15} className="text-[#e5a93c]" />
-            <span className="text-xs font-medium tracking-wide">Ask AI</span>
-          </button>
         )}
       </div>
 

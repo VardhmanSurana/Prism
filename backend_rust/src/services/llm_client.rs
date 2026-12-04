@@ -28,7 +28,10 @@ pub struct VisionResult {
 impl LlmClient {
     /// preload_agent - Performs preload agent.
     pub async fn preload_agent(&self) -> Result<(), String> {
-        self.server.base_url(crate::services::llm_server::LlmMode::Agent).await.map(|_| ())
+        self.server
+            .base_url(crate::services::llm_server::LlmMode::Agent)
+            .await
+            .map(|_| ())
     }
 
     /// new - Performs new.
@@ -44,12 +47,15 @@ impl LlmClient {
     /// Vision summary + tags for an image (Python `/ml/vision` parity).
     pub async fn vision(&self, image_path: &str) -> Result<VisionResult, String> {
         let base_url = self.server.base_url(LlmMode::Vision).await?;
+        // Encode (and downscale) once: the previous code read and base64'd the
+        // full file twice per photo, sending ~19 MB for a 7 MB JPEG.
+        let image_url = image_to_data_url(image_path);
 
         let summary = self
             .chat_completions(
                 &base_url,
                 &[chat_message(
-                    image_path,
+                    &image_url,
                     "Describe this image in a single concise sentence focusing on the main subjects and setting.",
                 )],
                 500,
@@ -62,8 +68,10 @@ impl LlmClient {
             .flatten();
 
         let caption = summary.as_ref().map(|s| {
-            if s.len() > 120 {
-                format!("{}...", &s[..120])
+            if s.chars().count() > 120 {
+                // Truncate on a char boundary — slicing `&s[..120]` panics for
+                // multi-byte UTF-8 and would kill the worker task.
+                format!("{}...", s.chars().take(120).collect::<String>())
             } else {
                 s.clone()
             }
@@ -73,7 +81,7 @@ impl LlmClient {
             .chat_completions(
                 &base_url,
                 &[chat_message(
-                    image_path,
+                    &image_url,
                     "Extract 15 descriptive tags from this image. Return ONLY a JSON object with a single key \"tags\" containing an array of tag strings. Example: {\"tags\": [\"person\", \"outdoor\", \"sunset\"]}",
                 )],
                 800,
@@ -87,7 +95,11 @@ impl LlmClient {
             Ok(None) | Err(_) => Vec::new(),
         };
 
-        Ok(VisionResult { summary, caption, tags })
+        Ok(VisionResult {
+            summary,
+            caption,
+            tags,
+        })
     }
 
     /// POST a multimodal chat completion; returns the assistant content or None.
@@ -117,14 +129,22 @@ impl LlmClient {
             .map_err(|e| format!("llama-server request failed: {e}"))?;
 
         if !resp.status().is_success() {
-            return Err(format!("llama-server error: {}", resp.text().await.unwrap_or_default()));
+            return Err(format!(
+                "llama-server error: {}",
+                resp.text().await.unwrap_or_default()
+            ));
         }
 
-        let data: Value = resp.json().await.map_err(|e| format!("bad response JSON: {e}"))?;
+        let data: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("bad response JSON: {e}"))?;
         let message = &data["choices"][0]["message"];
         let content = message["content"].as_str().map(|s| s.trim().to_string());
         if content.as_deref().map_or(true, |s| s.is_empty()) {
-            Ok(message["reasoning_content"].as_str().map(|s| s.trim().to_string()))
+            Ok(message["reasoning_content"]
+                .as_str()
+                .map(|s| s.trim().to_string()))
         } else {
             Ok(content)
         }
@@ -132,23 +152,42 @@ impl LlmClient {
 }
 
 /// chat_message - Performs chat message.
-fn chat_message(image_path: &str, text: &str) -> Value {
-    let data_url = image_to_data_url(image_path);
+fn chat_message(image_url: &str, text: &str) -> Value {
     json!({
         "role": "user",
         "content": [
             { "type": "text", "text": text },
-            { "type": "image_url", "image_url": { "url": data_url } }
+            { "type": "image_url", "image_url": { "url": image_url } }
         ]
     })
 }
 
+/// Downscale to the model's effective visual resolution before base64-encoding.
+/// A 24 MP photo otherwise becomes a ~30 MB data URL for no additional detail.
+fn downscale_for_llm(bytes: &[u8]) -> Option<Vec<u8>> {
+    const MAX_DIM: u32 = 896;
+    let image = image::load_from_memory(bytes).ok()?;
+    if image.width() <= MAX_DIM && image.height() <= MAX_DIM {
+        return None;
+    }
+    let scaled = image.resize(MAX_DIM, MAX_DIM, image::imageops::FilterType::Triangle);
+    let mut out = Vec::new();
+    scaled
+        .write_to(
+            &mut std::io::Cursor::new(&mut out),
+            image::ImageFormat::Jpeg,
+        )
+        .ok()?;
+    Some(out)
+}
+
 /// Python reads the raw file bytes and labels them image/jpeg regardless of
-/// the real type — replicate exactly.
+/// the real type — we now preserve that contract after normalising the pixels.
 fn image_to_data_url(image_path: &str) -> String {
     match std::fs::read(image_path) {
         Ok(bytes) => {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let payload = downscale_for_llm(&bytes).unwrap_or(bytes);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(payload);
             format!("data:image/jpeg;base64,{b64}")
         }
         Err(e) => {
@@ -173,14 +212,20 @@ fn parse_tags_json(content: &str) -> Vec<String> {
     for cand in candidates {
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&cand) {
             if let Some(Value::Array(tags)) = map.get("tags") {
-                let v: Vec<String> = tags.iter().filter_map(|t| t.as_str().map(|s| s.to_string())).collect();
+                let v: Vec<String> = tags
+                    .iter()
+                    .filter_map(|t| t.as_str().map(|s| s.to_string()))
+                    .collect();
                 if !v.is_empty() {
                     return v.into_iter().take(20).collect();
                 }
             }
         }
         if let Ok(Value::Array(tags)) = serde_json::from_str::<Value>(&cand) {
-            let v: Vec<String> = tags.iter().filter_map(|t| t.as_str().map(|s| s.to_string())).collect();
+            let v: Vec<String> = tags
+                .iter()
+                .filter_map(|t| t.as_str().map(|s| s.to_string()))
+                .collect();
             if !v.is_empty() {
                 return v.into_iter().take(20).collect();
             }

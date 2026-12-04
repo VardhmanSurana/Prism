@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use crate::AppState;
 use super::get_telemetry_enabled;
+use crate::AppState;
 
 #[derive(Deserialize)]
 pub struct EventLimitQuery {
@@ -142,9 +142,7 @@ pub async fn telemetry_sse_stream(
                     "created_at": event.created_at,
                 });
 
-                let sse_event = Event::default()
-                    .event("telemetry")
-                    .data(data.to_string());
+                let sse_event = Event::default().event("telemetry").data(data.to_string());
 
                 Some((Ok(sse_event), rx))
             }
@@ -341,7 +339,8 @@ pub async fn get_telemetry_timeseries(
     .await
     .unwrap_or_default();
 
-    let mut telem_map: std::collections::HashMap<i64, (i64, f64)> = std::collections::HashMap::new();
+    let mut telem_map: std::collections::HashMap<i64, (i64, f64)> =
+        std::collections::HashMap::new();
     for (m, cnt, lat) in telem_rows {
         if m >= 0 && m < window {
             telem_map.insert(m, (cnt, lat.unwrap_or(0.0)));
@@ -391,7 +390,10 @@ pub async fn get_telemetry_timeseries(
     }
 
     let current_throughput = points.last().map(|p| p.events_count as f64).unwrap_or(0.0);
-    let current_latency = points.last().map(|p| p.avg_latency_ms).unwrap_or(last_valid_lat);
+    let current_latency = points
+        .last()
+        .map(|p| p.avg_latency_ms)
+        .unwrap_or(last_valid_lat);
 
     Ok(Json(TelemetryTimeseriesResponse {
         window_minutes: window,

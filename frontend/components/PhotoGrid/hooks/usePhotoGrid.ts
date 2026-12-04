@@ -18,6 +18,11 @@ export const usePhotoGrid = (
 
   const isMobileViewport = Boolean(containerWidth && containerWidth < 768);
 
+  // Store density is persisted as a target row count (3 / 4 / 5). Row height
+  // and packing both scale from it so the Density control is visible even when
+  // a measured container width drives the column count.
+  const densityScale = maxRowWidth ? 4 / maxRowWidth : 1;
+
   // Adjust row height and packing factor based on layout mode
   const effectiveRowHeight = useMemo(() => {
     let targetRowHeight = rowHeight;
@@ -26,8 +31,9 @@ export const usePhotoGrid = (
     } else if (layoutMode === 'editorial') {
       targetRowHeight = Math.max(300, Math.round(rowHeight * 1.15));
     }
+    targetRowHeight = Math.round(targetRowHeight * densityScale);
     return isMobileViewport ? Math.min(targetRowHeight, 140) : targetRowHeight;
-  }, [layoutMode, rowHeight, isMobileViewport]);
+  }, [layoutMode, rowHeight, isMobileViewport, densityScale]);
 
   /**
    * effectiveMaxWidth - Performs effective max width.

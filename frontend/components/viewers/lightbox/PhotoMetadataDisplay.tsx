@@ -2,6 +2,7 @@ import React from 'react';
 import { MapPin, Camera, Tag, Video } from 'lucide-react';
 import { Photo } from '@/types';
 import { formatDuration } from '@/utils/formatDuration';
+import { resolveUrl } from '@/constants';
 
 interface PhotoMetadataDisplayProps {
   photo: Photo;
@@ -66,7 +67,7 @@ export const PhotoMetadataDisplay: React.FC<PhotoMetadataDisplayProps> = ({ phot
                 >
                   {person.cover_face_thumbnail ? (
                     <img
-                      src={person.cover_face_thumbnail}
+                      src={resolveUrl(person.cover_face_thumbnail)}
                       alt={person.name}
                       className="w-full h-full object-cover"
                     />

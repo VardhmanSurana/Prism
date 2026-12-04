@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X, Loader2, Sparkles } from 'lucide-react';
 import { Photo } from '@/types';
-import { API_BASE } from '@/constants';
+import { API_BASE, resolveUrl, withMediaToken } from '@/constants';
 import { InputMessage } from '@/components/AgentView/InputMessage';
 
 interface AskAIPanelProps {
@@ -230,9 +230,9 @@ export const AskAIPanel: React.FC<AskAIPanelProps> = ({ photo, onClose }) => {
                   {msg.photos.slice(0, 4).map((p: any, j: number) => (
                     <div key={j} className="w-12 h-12 rounded-lg overflow-hidden bg-white/10 border border-white/10">
                       {p.thumbnail_url ? (
-                        <img src={`${API_BASE}${p.thumbnail_url}`} alt="" className="w-full h-full object-cover" />
+                        <img src={withMediaToken(`${API_BASE}${p.thumbnail_url}`)} alt="" className="w-full h-full object-cover" />
                       ) : p.url ? (
-                        <img src={p.url} alt="" className="w-full h-full object-cover" />
+                        <img src={resolveUrl(p.url)} alt="" className="w-full h-full object-cover" />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center text-[8px] text-white/30">IMG</div>
                       )}

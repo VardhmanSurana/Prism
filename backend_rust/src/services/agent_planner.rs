@@ -1,9 +1,9 @@
-use serde_json::{json, Value};
-use std::sync::Arc;
 use crate::models::Photo;
 use crate::services::llm_client::LlmClient;
 use crate::services::llm_server::LlmMode;
 use crate::services::llm_server::LlmServer;
+use serde_json::{json, Value};
+use std::sync::Arc;
 
 #[derive(Clone)]
 #[allow(dead_code)]
@@ -25,7 +25,11 @@ impl Planner {
         if text.starts_with("```") {
             let lines: Vec<&str> = text.lines().collect();
             let start = if lines[0].starts_with("```") { 1 } else { 0 };
-            let end = if lines.last().map_or(false, |l| l.starts_with("```")) { lines.len() - 1 } else { lines.len() };
+            let end = if lines.last().map_or(false, |l| l.starts_with("```")) {
+                lines.len() - 1
+            } else {
+                lines.len()
+            };
             if start <= end {
                 text = lines[start..end].join("\n").leak(); // Leak is fine for this short scope? No, need owned string
             }
@@ -34,8 +38,16 @@ impl Planner {
         let mut owned_text = text.to_string();
         if owned_text.starts_with("```") {
             let lines: Vec<&str> = owned_text.lines().collect();
-            let start = if lines.first().map_or(false, |l| l.starts_with("```")) { 1 } else { 0 };
-            let end = if lines.last().map_or(false, |l| l.starts_with("```")) { lines.len() - 1 } else { lines.len() };
+            let start = if lines.first().map_or(false, |l| l.starts_with("```")) {
+                1
+            } else {
+                0
+            };
+            let end = if lines.last().map_or(false, |l| l.starts_with("```")) {
+                lines.len() - 1
+            } else {
+                lines.len()
+            };
             if start <= end {
                 owned_text = lines[start..end].join("\n").trim().to_string();
             }
@@ -55,7 +67,7 @@ impl Planner {
                 }
             }
         }
-        
+
         Err("Could not parse valid JSON from LLM output".to_string())
     }
 
@@ -65,8 +77,17 @@ impl Planner {
             return Err("Parsed LLM output is not a JSON object".to_string());
         }
 
-        let raw_intent = data.get("intent").and_then(|v| v.as_str()).unwrap_or("photo_search").to_lowercase();
-        let intent = if raw_intent.contains("analyze") || raw_intent.contains("analyse") || raw_intent.contains("describe") || raw_intent.contains("inspect") || raw_intent.contains("detail") {
+        let raw_intent = data
+            .get("intent")
+            .and_then(|v| v.as_str())
+            .unwrap_or("photo_search")
+            .to_lowercase();
+        let intent = if raw_intent.contains("analyze")
+            || raw_intent.contains("analyse")
+            || raw_intent.contains("describe")
+            || raw_intent.contains("inspect")
+            || raw_intent.contains("detail")
+        {
             "analyze_photo"
         } else if raw_intent.contains("count") || raw_intent.contains("how_many") {
             "count_photos"
@@ -85,7 +106,8 @@ impl Planner {
 
         if let Some(locked) = data.get("is_locked") {
             if let Some(s) = locked.as_str() {
-                cleaned["is_locked"] = json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
+                cleaned["is_locked"] =
+                    json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
             } else if let Some(b) = locked.as_bool() {
                 cleaned["is_locked"] = json!(b);
             }
@@ -93,7 +115,8 @@ impl Planner {
 
         if let Some(refine) = data.get("refine_previous") {
             if let Some(s) = refine.as_str() {
-                cleaned["refine_previous"] = json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
+                cleaned["refine_previous"] =
+                    json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
             } else if let Some(b) = refine.as_bool() {
                 cleaned["refine_previous"] = json!(b);
             }
@@ -106,7 +129,10 @@ impl Planner {
             let mut val_arr = Vec::new();
             if let Some(val) = raw_entities.get(*key) {
                 if let Some(arr) = val.as_array() {
-                    val_arr = arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                    val_arr = arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect();
                 } else if let Some(s) = val.as_str() {
                     val_arr.push(s.to_string());
                 }
@@ -153,13 +179,24 @@ impl Planner {
 
         let raw_constraints = data.get("constraints").cloned().unwrap_or(json!({}));
         let mut cleaned_constraints = json!({});
-        let valid_entity_keys = vec!["people", "locations", "events", "objects", "time_range", "photo_id"];
-        
+        let valid_entity_keys = vec![
+            "people",
+            "locations",
+            "events",
+            "objects",
+            "time_range",
+            "photo_id",
+        ];
+
         for key in &["must_match", "soft_match"] {
             let mut val_arr = Vec::new();
             if let Some(val) = raw_constraints.get(*key) {
                 if let Some(arr) = val.as_array() {
-                    val_arr = arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).filter(|s| valid_entity_keys.contains(&s.as_str())).collect();
+                    val_arr = arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .filter(|s| valid_entity_keys.contains(&s.as_str()))
+                        .collect();
                 } else if let Some(s) = val.as_str() {
                     if valid_entity_keys.contains(&s) {
                         val_arr.push(s.to_string());
@@ -178,7 +215,8 @@ impl Planner {
 
         if let Some(pref_fav) = raw_ranking.get("prefer_favorites") {
             if let Some(s) = pref_fav.as_str() {
-                cleaned_ranking["prefer_favorites"] = json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
+                cleaned_ranking["prefer_favorites"] =
+                    json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
             } else if let Some(b) = pref_fav.as_bool() {
                 cleaned_ranking["prefer_favorites"] = json!(b);
             }
@@ -186,7 +224,8 @@ impl Planner {
 
         if let Some(pref_rec) = raw_ranking.get("prefer_recent") {
             if let Some(s) = pref_rec.as_str() {
-                cleaned_ranking["prefer_recent"] = json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
+                cleaned_ranking["prefer_recent"] =
+                    json!(s.to_lowercase() == "true" || s == "1" || s.to_lowercase() == "yes");
             } else if let Some(b) = pref_rec.as_bool() {
                 cleaned_ranking["prefer_recent"] = json!(b);
             }
@@ -194,7 +233,11 @@ impl Planner {
 
         cleaned["ranking"] = cleaned_ranking;
 
-        let limit = raw_entities.get("limit").or(data.get("limit")).and_then(|v| v.as_i64()).unwrap_or(30);
+        let limit = raw_entities
+            .get("limit")
+            .or(data.get("limit"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(30);
         cleaned["limit"] = json!(limit);
 
         Ok(cleaned)
@@ -205,18 +248,34 @@ impl Planner {
         let msg_lower = message.to_lowercase();
         // Skip regex for now, just some basic keywords
         let mut intent = "photo_search";
-        if msg_lower.contains("analyze") || msg_lower.contains("describe") || msg_lower.contains("details") {
+        if msg_lower.contains("analyze")
+            || msg_lower.contains("describe")
+            || msg_lower.contains("details")
+        {
             intent = "analyze_photo";
         } else if msg_lower.contains("how many") || msg_lower.contains("count") {
             intent = "count_photos";
         }
 
-        let mut search_terms: Vec<String> = msg_lower.split_whitespace().map(|s| s.trim_matches(|c| c == '?' || c == ',' || c == '.' || c == '!').to_string()).collect();
-        search_terms.retain(|w| !["show", "me", "find", "search", "get", "photos", "photo", "images", "image", "pictures", "picture", "of", "in", "at", "the", "a", "an", "with", "my", "your", "our", "all", "any", "some"].contains(&w.as_str()));
+        let mut search_terms: Vec<String> = msg_lower
+            .split_whitespace()
+            .map(|s| {
+                s.trim_matches(|c| c == '?' || c == ',' || c == '.' || c == '!')
+                    .to_string()
+            })
+            .collect();
+        search_terms.retain(|w| {
+            ![
+                "show", "me", "find", "search", "get", "photos", "photo", "images", "image",
+                "pictures", "picture", "of", "in", "at", "the", "a", "an", "with", "my", "your",
+                "our", "all", "any", "some",
+            ]
+            .contains(&w.as_str())
+        });
 
         let is_favorite = msg_lower.contains("favorite") || msg_lower.contains("starred");
         let is_locked = msg_lower.contains("locked") || msg_lower.contains("private");
-        
+
         let mut year = Value::Null;
         for w in &search_terms {
             if w.len() == 4 && w.chars().all(|c| c.is_ascii_digit()) {
@@ -227,7 +286,11 @@ impl Planner {
             }
         }
 
-        let locs = if !search_terms.is_empty() { vec![search_terms[0].clone()] } else { vec![] };
+        let locs = if !search_terms.is_empty() {
+            vec![search_terms[0].clone()]
+        } else {
+            vec![]
+        };
 
         json!({
             "intent": intent,
@@ -292,7 +355,7 @@ impl Planner {
                 }
             }
         }
-        
+
         self.heuristic_fallback(message)
     }
 
@@ -308,7 +371,10 @@ impl Planner {
     /// generate_chat_response - Generates chat response.
     pub async fn generate_chat_response(&self, message: &str, photos: &[Photo]) -> String {
         if photos.is_empty() {
-            return format!("I couldn't find any photos in your library matching '{}'.", message);
+            return format!(
+                "I couldn't find any photos in your library matching '{}'.",
+                message
+            );
         }
         format!("I found {} photo{} matching your query! Click on any of them to view them in full screen.", photos.len(), if photos.len() > 1 { "s" } else { "" })
     }

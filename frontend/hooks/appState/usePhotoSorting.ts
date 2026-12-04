@@ -119,10 +119,10 @@ export function usePhotoSorting({
   const handleNextPhoto = useCallback(() => {
     if (!selectedPhoto) return null;
     const photoList = contextPhotos || displayedPhotos;
-    /**
-     * idx - Performs idx.
-     */
-    const idx = photoList.findIndex(p => String(p.id) === String(selectedPhoto.id));
+    const idx = photoList.findIndex(p =>
+      String(p.id) === String(selectedPhoto.id) ||
+      Boolean(p.uuid && selectedPhoto.uuid && String(p.uuid) === String(selectedPhoto.uuid))
+    );
     if (idx !== -1 && idx < photoList.length - 1) return photoList[idx + 1];
     return null;
   }, [selectedPhoto, contextPhotos, displayedPhotos]);
@@ -133,10 +133,10 @@ export function usePhotoSorting({
   const handlePrevPhoto = useCallback(() => {
     if (!selectedPhoto) return null;
     const photoList = contextPhotos || displayedPhotos;
-    /**
-     * idx - Performs idx.
-     */
-    const idx = photoList.findIndex(p => String(p.id) === String(selectedPhoto.id));
+    const idx = photoList.findIndex(p =>
+      String(p.id) === String(selectedPhoto.id) ||
+      Boolean(p.uuid && selectedPhoto.uuid && String(p.uuid) === String(selectedPhoto.uuid))
+    );
     if (idx > 0) return photoList[idx - 1];
     return null;
   }, [selectedPhoto, contextPhotos, displayedPhotos]);

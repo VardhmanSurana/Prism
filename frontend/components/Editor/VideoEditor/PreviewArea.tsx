@@ -5,7 +5,7 @@ import { evaluateKeyframes } from '@/lib/keyframes';
 import { WebGLVideoRenderer } from '@/lib/videoShaderMapper';
 import { useAudioMixer } from '@/hooks/useAudioMixer';
 import { VideoFrameDecoder } from '@/utils/videoFrameDecoder';
-import { API_BASE } from '@/constants';
+import { API_BASE, withMediaToken } from '@/constants';
 import { formatTimecode } from './editorUtils';
 import { Dropdown } from '@/components/ui/Dropdown';
 import { ColorScopesPanel } from './ColorScopesPanel';
@@ -22,6 +22,20 @@ import {
   Maximize2,
 } from 'lucide-react';
 
+const streamUrl = (p: string) =>
+  withMediaToken(`${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(p)}`);
+
+const clipMediaPath = (clip: Clip) =>
+  clip.keyer?.enabled && clip.keyer.foregroundPath
+    ? clip.keyer.foregroundPath
+    : clip.proxyPath || clip.sourcePath;
+
+const clipMattePath = (clip: Clip) =>
+  clip.keyer?.enabled ? clip.keyer.mattePath : null;
+
+const keyedMediaTime = (sourceTime: number, inPoint: number) =>
+  Math.max(0, sourceTime - inPoint);
+
 export interface PreviewAreaProps {
   sourcePath: string;
   proxyPath?: string;
@@ -29,7 +43,6 @@ export interface PreviewAreaProps {
   activeClip?: Clip;
   photoId: string | number;
   isPlaying: boolean;
-  playheadPosition: number;
   clipTimeOffset: number;
   clipKeyframes: Record<string, Keyframe[]>;
   clipEffects?: ClipEffects;
@@ -54,7 +67,7 @@ export interface PreviewAreaProps {
  * PreviewArea - Renders preview area.
  */
 export const PreviewArea: React.FC<PreviewAreaProps> = ({
-  sourcePath, proxyPath, additionalClips, activeClip, photoId, isPlaying, playheadPosition, clipTimeOffset, clipKeyframes,
+  sourcePath, proxyPath, additionalClips, activeClip, photoId, isPlaying, clipTimeOffset, clipKeyframes,
   clipEffects, clipTransform, clipSpeed, clipInPoint,
   compareMode, compareRatio, setCompareRatio, compareDragging,
   onSeek, onPlay, onPause, duration, projectFps, tracks,
@@ -63,9 +76,12 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const transitionVideoRef = useRef<HTMLVideoElement>(null);
+  const matteVideoRef = useRef<HTMLVideoElement>(null);
+  const transitionMatteRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<WebGLVideoRenderer | null>(null);
   const additionalVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const additionalMatteRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
   const clipAudioEls = useRef<Map<string, HTMLVideoElement>>(new Map());
 
   const decodersRef = useRef<Map<string, VideoFrameDecoder>>(new Map());
@@ -81,6 +97,9 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
    * isMulticamMode - Performs is multicam mode.
    */
   const isMulticamMode = useNLEStore((s) => s.isMulticamMode);
+  // Subscribed here rather than passed as a prop: playback advances the
+  // playhead every frame, and the prop made the entire editor tree re-render.
+  const playheadPosition = useNLEStore((s) => s.playheadPosition);
   /**
    * toggleMulticamMode - Performs toggle multicam mode.
    */
@@ -170,6 +189,16 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
 
     if (!activeClip) return;
 
+    // Keyed clips render the pre-rendered foreground plate with a matte video,
+    // so the WebCodecs frame path is bypassed while a keyer is enabled.
+    if (activeClip.keyer?.enabled) {
+      setDecodedFrame((prev) => {
+        prev?.close();
+        return null;
+      });
+      return;
+    }
+
     const clipStart = activeClip.startFrame / projectFps;
     const relativeTime = playheadPosition - clipStart;
     const speed = activeClip.speed ?? 1;
@@ -183,7 +212,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
 
     const decoder = getDecoder(
       activeClip.id,
-      `${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(activeClip.proxyPath || activeClip.sourcePath)}`
+      withMediaToken(`${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(activeClip.proxyPath || activeClip.sourcePath)}`)
     );
 
     let active = true;
@@ -265,8 +294,12 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
 
   useAudioMixer(clipAudioEls.current, tracks, isPlaying, playheadPosition, projectFps);
 
-  const path = proxyPath || sourcePath;
-  const videoUrl = path ? `${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(path)}` : '';
+  const sourceMediaPath = proxyPath || sourcePath;
+  const mainKeyer =
+    activeClip?.keyer?.enabled && !isImagePath(sourceMediaPath) ? activeClip.keyer : undefined;
+  const path = mainKeyer?.foregroundPath || sourceMediaPath;
+  const videoUrl = path ? streamUrl(path) : '';
+  const matteUrl = mainKeyer ? streamUrl(mainKeyer.mattePath) : '';
 
   const kfTime = Math.max(0, playheadPosition - clipTimeOffset);
 
@@ -409,6 +442,8 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
 
     if (!renderer || !canvas || !activeSource) return;
 
+    const mainMatte = mainKeyer ? matteVideoRef.current : null;
+
     if (canvas.width !== projectWidth || canvas.height !== projectHeight) {
       canvas.width = projectWidth;
       canvas.height = projectHeight;
@@ -452,7 +487,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         scaleY: baseScaleY,
       };
 
-      renderer.render(activeSource, effects, modifiedTransform, projectWidth, projectHeight);
+      renderer.render(activeSource, effects, modifiedTransform, projectWidth, projectHeight, undefined, false, mainMatte);
 
       const nextVideo = transitionVideoRef.current;
       if (nextVideo && transitionState.nextClip) {
@@ -487,7 +522,19 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
           scaleY: nextScaleY,
         };
 
-        renderer.render(nextVideo, transitionState.nextClip.effects || DEFAULT_EFFECTS, nextModifiedTransform, projectWidth, projectHeight);
+        const nextMatte =
+          transitionState.nextClip.keyer?.enabled ? transitionMatteRef.current : null;
+
+        renderer.render(
+          nextVideo,
+          transitionState.nextClip.effects || DEFAULT_EFFECTS,
+          nextModifiedTransform,
+          projectWidth,
+          projectHeight,
+          undefined,
+          false,
+          nextMatte
+        );
       }
     } else {
       if (compareMode && hasEffectsApplied) {
@@ -497,14 +544,14 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         gl.enable(gl.SCISSOR_TEST);
 
         gl.scissor(0, 0, splitX, projectHeight);
-        renderer.render(activeSource, DEFAULT_EFFECTS, currentTransform, projectWidth, projectHeight, undefined, false);
+        renderer.render(activeSource, DEFAULT_EFFECTS, currentTransform, projectWidth, projectHeight, undefined, false, mainMatte);
 
         gl.scissor(splitX, 0, projectWidth - splitX, projectHeight);
-        renderer.render(activeSource, effects, currentTransform, projectWidth, projectHeight, undefined, true);
+        renderer.render(activeSource, effects, currentTransform, projectWidth, projectHeight, undefined, true, mainMatte);
 
         gl.disable(gl.SCISSOR_TEST);
       } else {
-        renderer.render(activeSource, effects, currentTransform, projectWidth, projectHeight);
+        renderer.render(activeSource, effects, currentTransform, projectWidth, projectHeight, undefined, false, mainMatte);
       }
     }
 
@@ -512,13 +559,23 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
       additionalClips.forEach((clip) => {
         const videoEl = additionalVideoRefs.current.get(clip.id);
         if (videoEl) {
-          renderer.render(videoEl, clip.effects || DEFAULT_EFFECTS, clip.transform, projectWidth, projectHeight);
+          const matteEl = clip.keyer?.enabled ? additionalMatteRefs.current.get(clip.id) : null;
+          renderer.render(
+            videoEl,
+            clip.effects || DEFAULT_EFFECTS,
+            clip.transform,
+            projectWidth,
+            projectHeight,
+            undefined,
+            false,
+            matteEl
+          );
         }
       });
     }
   }, [
     projectWidth, projectHeight, effects, currentTransform,
-    transitionState, compareMode, compareRatio, hasEffectsApplied, additionalClips, decodedFrame
+    transitionState, compareMode, compareRatio, hasEffectsApplied, additionalClips, decodedFrame, mainKeyer
   ]);
 
   useEffect(() => {
@@ -533,12 +590,22 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         inPoint,
         relativeTime
       );
-      if (Math.abs(video.currentTime - sourceTime) > 0.05) {
+      // Keyed foreground/matte streams are trimmed to the clip in-point.
+      const mediaTime = mainKeyer ? keyedMediaTime(sourceTime, inPoint) : sourceTime;
+      if (Math.abs(video.currentTime - mediaTime) > 0.05) {
         if (video.seeking) {
-          targetSeekTimeRef.current = sourceTime;
+          targetSeekTimeRef.current = mediaTime;
         } else {
-          video.currentTime = sourceTime;
+          video.currentTime = mediaTime;
         }
+      }
+
+      if (
+        mainKeyer &&
+        matteVideoRef.current &&
+        Math.abs(matteVideoRef.current.currentTime - mediaTime) > 0.05
+      ) {
+        matteVideoRef.current.currentTime = mediaTime;
       }
     }
 
@@ -556,12 +623,18 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
             inPoint,
             relativeTime
           );
-          if (Math.abs(videoEl.currentTime - sourceTime) > 0.05) {
+          const mediaTime = clip.keyer?.enabled ? keyedMediaTime(sourceTime, inPoint) : sourceTime;
+          if (Math.abs(videoEl.currentTime - mediaTime) > 0.05) {
             if (videoEl.seeking) {
-              additionalSeekTargets.current.set(clip.id, sourceTime);
+              additionalSeekTargets.current.set(clip.id, mediaTime);
             } else {
-              videoEl.currentTime = sourceTime;
+              videoEl.currentTime = mediaTime;
             }
+          }
+
+          const matteEl = clip.keyer?.enabled ? additionalMatteRefs.current.get(clip.id) : null;
+          if (matteEl && Math.abs(matteEl.currentTime - mediaTime) > 0.05) {
+            matteEl.currentTime = mediaTime;
           }
         }
       });
@@ -580,17 +653,27 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
           inPoint,
           relativeTime
         );
-        if (Math.abs(nextVideo.currentTime - sourceTime) > 0.05) {
+        const nextKeyed = transitionState.nextClip.keyer?.enabled;
+        const mediaTime = nextKeyed ? keyedMediaTime(sourceTime, inPoint) : sourceTime;
+        if (Math.abs(nextVideo.currentTime - mediaTime) > 0.05) {
           if (nextVideo.seeking) {
-            transitionSeekTarget.current = sourceTime;
+            transitionSeekTarget.current = mediaTime;
           } else {
-            nextVideo.currentTime = sourceTime;
+            nextVideo.currentTime = mediaTime;
           }
+        }
+
+        if (
+          nextKeyed &&
+          transitionMatteRef.current &&
+          Math.abs(transitionMatteRef.current.currentTime - mediaTime) > 0.05
+        ) {
+          transitionMatteRef.current.currentTime = mediaTime;
         }
       }
     }
   }, [
-    playheadPosition, clipTimeOffset, clipSpeed, clipInPoint,
+    playheadPosition, clipTimeOffset, clipSpeed, clipInPoint, mainKeyer,
     additionalClips, transitionState, isPlaying, projectFps
   ]);
 
@@ -625,6 +708,19 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
       video.pause();
     }
   }, [isPlaying, onPause]);
+
+  // The matte stream must advance with the foreground plate during playback;
+  // while paused it is positioned by the sync effect above.
+  useEffect(() => {
+    if (!mainKeyer) return;
+    const matte = matteVideoRef.current;
+    if (!matte) return;
+    if (isPlaying) {
+      matte.play().catch(() => {});
+    } else {
+      matte.pause();
+    }
+  }, [isPlaying, mainKeyer, matteUrl]);
 
   useEffect(() => {
     let frameId: number;
@@ -787,10 +883,31 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         />
       )}
 
+      {mainKeyer && (
+        <video
+          ref={matteVideoRef}
+          src={matteUrl}
+          preload="auto"
+          crossOrigin="anonymous"
+          className="hidden"
+          muted
+          playsInline
+          onLoadedData={() => {
+            if (!isPlaying) renderWebGL();
+          }}
+          onSeeked={() => {
+            if (!isPlaying) renderWebGL();
+          }}
+          onError={(e) => {
+            console.error('[PreviewArea:matte] Error loading matte from URL:', matteUrl, e);
+          }}
+        />
+      )}
+
       {transitionState.active && transitionState.nextClip && (
         <video
           ref={transitionVideoRef}
-          src={`${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(transitionState.nextClip.proxyPath || transitionState.nextClip.sourcePath)}`}
+          src={streamUrl(clipMediaPath(transitionState.nextClip))}
           preload="metadata"
           crossOrigin="anonymous"
           className="hidden"
@@ -815,9 +932,27 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
               inPoint,
               relativeTime
             );
-            if (Math.abs(e.currentTarget.currentTime - sourceTime) > 0.1) {
-              e.currentTarget.currentTime = Math.max(0, sourceTime);
+            const mediaTime = nextClip.keyer?.enabled
+              ? keyedMediaTime(sourceTime, inPoint)
+              : Math.max(0, sourceTime);
+            if (Math.abs(e.currentTarget.currentTime - mediaTime) > 0.1) {
+              e.currentTarget.currentTime = mediaTime;
             }
+          }}
+        />
+      )}
+
+      {transitionState.active && transitionState.nextClip?.keyer?.enabled && (
+        <video
+          ref={transitionMatteRef}
+          src={streamUrl(transitionState.nextClip.keyer.mattePath)}
+          preload="auto"
+          crossOrigin="anonymous"
+          className="hidden"
+          muted
+          playsInline
+          onSeeked={() => {
+            if (!isPlaying) renderWebGL();
           }}
         />
       )}
@@ -834,7 +969,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
               clipAudioEls.current.delete(clip.id);
             }
           }}
-          src={`${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(clip.proxyPath || clip.sourcePath)}`}
+          src={streamUrl(clipMediaPath(clip))}
           preload="metadata"
           crossOrigin="anonymous"
           className="hidden"
@@ -857,12 +992,39 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
               inPoint,
               relativeTime
             );
-            if (Math.abs(e.currentTarget.currentTime - sourceTime) > 0.1) {
-              e.currentTarget.currentTime = Math.max(0, sourceTime);
+            const mediaTime = clip.keyer?.enabled
+              ? keyedMediaTime(sourceTime, inPoint)
+              : Math.max(0, sourceTime);
+            if (Math.abs(e.currentTarget.currentTime - mediaTime) > 0.1) {
+              e.currentTarget.currentTime = mediaTime;
             }
           }}
         />
       ))}
+
+      {additionalClips?.map((clip) =>
+        clip.keyer?.enabled ? (
+          <video
+            key={`matte-${clip.id}`}
+            ref={(el) => {
+              if (el) {
+                additionalMatteRefs.current.set(clip.id, el);
+              } else {
+                additionalMatteRefs.current.delete(clip.id);
+              }
+            }}
+            src={streamUrl(clip.keyer.mattePath)}
+            preload="auto"
+            crossOrigin="anonymous"
+            className="hidden"
+            muted
+            playsInline
+            onSeeked={() => {
+              if (!isPlaying) renderWebGL();
+            }}
+          />
+        ) : null
+      )}
 
       <div className="h-12 bg-[#171615] border-t border-white/10 flex items-center justify-between px-4 shrink-0 z-10">
         <div className="w-24 shrink-0" />

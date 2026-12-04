@@ -38,11 +38,15 @@ export function useKeyboardShortcuts({
       if (!enabled) return;
 
       // Don't capture when typing in inputs (unless always: true)
-      const tag = (e.target as HTMLElement)?.tagName;
+      const target = e.target as HTMLElement | null;
+      const activeEl = document.activeElement as HTMLElement | null;
       const isEditable =
-        tag === 'INPUT' ||
-        tag === 'TEXTAREA' ||
-        (e.target as HTMLElement)?.isContentEditable;
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable) ||
+        activeEl?.tagName === 'INPUT' ||
+        activeEl?.tagName === 'TEXTAREA' ||
+        Boolean(activeEl?.isContentEditable);
 
       for (const shortcut of shortcutsRef.current) {
         if (shortcut.disabled) continue;

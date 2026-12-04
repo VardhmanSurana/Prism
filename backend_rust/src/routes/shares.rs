@@ -63,7 +63,10 @@ fn hash_password(password: &str) -> String {
 
 // ponytail: Helper function validating expiration timestamp, download quotas, and optional password access.
 /// validate_share - Performs validate share.
-fn validate_share(share: &ResourceShare, password: Option<&str>) -> Result<(), (StatusCode, String)> {
+fn validate_share(
+    share: &ResourceShare,
+    password: Option<&str>,
+) -> Result<(), (StatusCode, String)> {
     if let Some(exp) = share.expires_at {
         if Utc::now() > exp {
             return Err((StatusCode::GONE, "Share link has expired".to_string()));
@@ -72,7 +75,10 @@ fn validate_share(share: &ResourceShare, password: Option<&str>) -> Result<(), (
 
     if let Some(max_dl) = share.max_downloads {
         if share.download_count >= max_dl {
-            return Err((StatusCode::GONE, "Maximum download limit reached".to_string()));
+            return Err((
+                StatusCode::GONE,
+                "Maximum download limit reached".to_string(),
+            ));
         }
     }
 
@@ -252,13 +258,18 @@ pub async fn download_shared_file(
     let photo = match share.resource_type.as_str() {
         "photo" => find_photo_by_id_or_uuid(&state.db, &share.resource_id).await?,
         "album" => {
-            let pid = query
-                .photo_id
-                .as_deref()
-                .ok_or((StatusCode::BAD_REQUEST, "photo_id query param required for album share downloads".to_string()))?;
+            let pid = query.photo_id.as_deref().ok_or((
+                StatusCode::BAD_REQUEST,
+                "photo_id query param required for album share downloads".to_string(),
+            ))?;
             find_photo_by_id_or_uuid(&state.db, pid).await?
         }
-        other => return Err((StatusCode::BAD_REQUEST, format!("Unsupported resource type: {}", other))),
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Unsupported resource type: {}", other),
+            ))
+        }
     };
 
     let file_path = resolve_photo_path(&photo.path)
@@ -305,12 +316,13 @@ pub async fn download_shared_file(
                 )
             })?;
             let mut buffer = std::io::Cursor::new(Vec::new());
-            img.write_to(&mut buffer, image::ImageFormat::WebP).map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed to encode WebP: {}", e),
-                )
-            })?;
+            img.write_to(&mut buffer, image::ImageFormat::WebP)
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed to encode WebP: {}", e),
+                    )
+                })?;
             Ok::<_, (StatusCode, String)>((buffer.into_inner(), "image/webp"))
         })
         .await

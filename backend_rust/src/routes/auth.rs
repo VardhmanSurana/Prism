@@ -1,37 +1,118 @@
+//! `/api/v1/auth/*` — accounts, sessions, and the media credential.
+//!
+//! `routes::auth_gate_layer` decides whether a request may proceed; this module
+//! issues and revokes what it checks. The legacy handlers (`/register`, `/me`,
+//! `/users`, and the stateless `sha256(key‖payload‖key)` token) are gone:
+//! nothing in the app ever called them, and a signed token cannot be revoked
+//! before its expiry, which a logout has to be able to do.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
+
 use axum::{
-    extract::{State, Json, Path},
-    http::StatusCode,
-    response::IntoResponse,
-    routing::{post, get, delete},
-    Router,
+    extract::{ConnectInfo, FromRequestParts, Path, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
-use uuid::Uuid;
-use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, SaltString},
-    Argon2, PasswordVerifier,
-};
+use serde_json::json;
 
+use crate::routes::{
+    clear_login_failures, effective_peer_from, invalidate_loopback_trust_cache, login_retry_after,
+    record_login_failure, record_setup_attempt, resolve_api_key_gate, setup_retry_after,
+    PrincipalKind, RequestPrincipal,
+};
+use crate::services::auth;
 use crate::AppState;
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct User {
-    pub id: i64,
-    pub uuid: String,
-    pub username: String,
-    pub email: String,
-    pub role: String,
-    pub created_at: String,
+/// Shortest password the app will accept. Prism holds personal photo
+/// libraries, so a four-character key is not a defensible default.
+const MIN_PASSWORD_LEN: usize = 8;
+const MAX_NAME_LEN: usize = 64;
+
+/// axum 0.7 dropped `OptionalExtension`, and both of the parts these handlers
+/// read are legitimately absent some of the time: the peer address is missing
+/// when a test builds a request by hand, and the gate's principal is missing
+/// for an anonymous caller on `/auth/login`. Requiring either would answer a
+/// valid request with a 500, so they are unwrapped locally.
+pub struct OptConnect(Option<SocketAddr>);
+
+#[async_trait::async_trait]
+impl<S: Send + Sync> FromRequestParts<S> for OptConnect {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(OptConnect(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(addr)| *addr),
+        ))
+    }
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CreateUserRequest {
+pub struct OptPrincipal(Option<RequestPrincipal>);
+
+#[async_trait::async_trait]
+impl<S: Send + Sync> FromRequestParts<S> for OptPrincipal {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(OptPrincipal(
+            parts.extensions.get::<RequestPrincipal>().cloned(),
+        ))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionInfo {
+    pub id: i64,
+    pub user_id: i64,
     pub username: String,
-    pub email: String,
-    pub password: String,
-    #[allow(dead_code)]
-    pub role: Option<String>,
+    pub role: String,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    pub expires_at: i64,
+    pub label: Option<String>,
+    pub client_ip: Option<String>,
+    /// True for the session that made this request, so the UI can disable
+    /// "revoke" on the device you are signing in from.
+    pub current: bool,
+}
+
+impl SessionInfo {
+    fn from(record: auth::SessionRecord, current_id: Option<i64>) -> Self {
+        SessionInfo {
+            current: Some(record.id) == current_id,
+            id: record.id,
+            user_id: record.user_id,
+            username: record.username,
+            role: record.role,
+            created_at: record.created_at,
+            last_seen_at: record.last_seen_at,
+            expires_at: record.expires_at,
+            label: record.label,
+            client_ip: record.client_ip,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuthResponse {
+    pub token: String,
+    pub media_token: String,
+    /// Absolute expiry of `media_token`, so the client never has to guess the
+    /// server's TTL and re-mint a 7-day credential on every reload.
+    pub media_expires_at: i64,
+    pub user: auth::UserRecord,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,325 +121,730 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-#[derive(Debug, Serialize)]
-pub struct AuthResponse {
-    pub token: String,
-    pub user: User,
+#[derive(Debug, Deserialize)]
+pub struct SetupRequest {
+    pub username: String,
+    pub email: Option<String>,
+    pub password: String,
 }
 
-#[derive(Debug, Serialize)]
-pub struct ErrorResponse {
-    pub error: String,
+#[derive(Debug, Deserialize)]
+pub struct RecoverAdminRequest {
+    pub username: Option<String>,
+    pub new_password: String,
 }
 
-// Hash a password
-/// hash_password - Performs hash password.
-fn hash_password(password: &str) -> Result<String, String> {
-    let salt = SaltString::generate(&mut OsRng);
-    let argon2 = Argon2::default();
-    argon2
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|e| e.to_string())
-        .map(|hash| hash.to_string())
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
 }
 
-// Verify a password
-/// verify_password - Performs verify password.
-fn verify_password(password: &str, hash: &str) -> Result<bool, String> {
-    let parsed_hash = PasswordHash::new(hash)
-        .map_err(|e| e.to_string())?;
-    match Argon2::default().verify_password(password.as_bytes(), &parsed_hash) {
-        Ok(_) => Ok(true),
-        Err(_) => Ok(false),
+#[derive(Debug, Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub email: Option<String>,
+    pub password: String,
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuthSettingsRequest {
+    pub trust_loopback: bool,
+}
+
+fn error(status: StatusCode, error: &str, reason: &str) -> Response {
+    (status, Json(json!({ "error": error, "reason": reason }))).into_response()
+}
+
+fn unauthorized(reason: &str) -> Response {
+    error(StatusCode::UNAUTHORIZED, "unauthorized", reason)
+}
+
+fn forbidden(reason: &str) -> Response {
+    error(StatusCode::FORBIDDEN, "forbidden", reason)
+}
+
+fn server_error(context: &str, detail: &str) -> Response {
+    error(StatusCode::INTERNAL_SERVER_ERROR, context, detail)
+}
+
+/// A valid-looking Argon2 string, burned on an unknown username so a missing
+/// account answers no faster than a wrong password on a real one. Computed once
+/// per process; the ~60 ms is paid by the first miss, not by every request.
+fn dummy_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| auth::hash_password("prism-timing-equalizer").unwrap_or_default())
+}
+
+fn effective_ip(connect: OptConnect, headers: &HeaderMap) -> std::net::IpAddr {
+    effective_peer_from(connect.0, headers)
+}
+
+fn kind_str(kind: PrincipalKind) -> &'static str {
+    match kind {
+        PrincipalKind::Loopback => "loopback",
+        PrincipalKind::Session => "session",
+        PrincipalKind::Media => "media",
+        PrincipalKind::ApiKey => "api_key",
     }
 }
 
-/// Generate a signed token bound to the server's vault_key with 24-hour expiration.
-fn generate_token(user_id: i64, role: &str, key: &[u8; 32]) -> String {
-    use sha2::{Digest, Sha256};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let payload = format!("{}:{}:{}", user_id, role, timestamp);
-    let mut hasher = Sha256::new();
-    hasher.update(key);
-    hasher.update(payload.as_bytes());
-    hasher.update(key);
-    let sig = crate::services::vault_crypto::to_hex(&hasher.finalize());
-    format!("{}.{}", payload, sig)
+/// Media credentials are read-only by construction, so they must not be able to
+/// manage accounts, sessions, or settings.
+fn is_write_capable(principal: &RequestPrincipal) -> bool {
+    principal.kind != PrincipalKind::Media
 }
 
-/// Verify a signed token and return `(user_id, role)` if valid and not expired (24h).
-fn verify_token(token: &str, key: &[u8; 32]) -> Option<(i64, String)> {
-    use sha2::{Digest, Sha256};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let (payload, sig) = token.rsplit_once('.')?;
-    let mut parts = payload.splitn(3, ':');
-    let user_id: i64 = parts.next()?.parse().ok()?;
-    let role = parts.next()?.to_string();
-    let issued_at: u64 = parts.next()?.parse().ok()?;
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    if now.saturating_sub(issued_at) > 86_400 {
-        return None;
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(key);
-    hasher.update(payload.as_bytes());
-    hasher.update(key);
-    let expected_sig = crate::services::vault_crypto::to_hex(&hasher.finalize());
-    if !crate::routes::constant_time_eq_str(sig, &expected_sig) {
-        return None;
-    }
-    Some((user_id, role))
+fn email_for(username: &str, provided: Option<String>) -> String {
+    provided
+        .map(|email| email.trim().to_string())
+        .filter(|email| !email.is_empty())
+        .unwrap_or_else(|| format!("{}@prism.local", username.trim().to_lowercase()))
 }
 
-fn extract_bearer_claims(headers: &axum::http::HeaderMap, key: &[u8; 32]) -> Option<(i64, String)> {
-    let header_val = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
-    let token = header_val.strip_prefix("Bearer ").unwrap_or(header_val).trim();
-    verify_token(token, key)
-}
-
-// Login handler
-/// login - Performs login.
-pub async fn login(
-    State(state): State<std::sync::Arc<AppState>>,
-    Json(request): Json<LoginRequest>,
-) -> axum::response::Response {
-    let result = sqlx::query(
-        "SELECT id, uuid, username, email, password_hash, role, created_at FROM users WHERE username = ?"
-    )
-    .bind(&request.username)
-    .fetch_optional(&state.db)
-    .await;
-
-    match result {
-        Ok(Some(row)) => {
-            let id: i64 = row.get("id");
-            let uuid: String = row.get("uuid");
-            let username: String = row.get("username");
-            let email: String = row.get("email");
-            let password_hash: String = row.get("password_hash");
-            let role: String = row.get("role");
-            let created_at: String = row.get("created_at");
-
-            if let Ok(true) = verify_password(&request.password, &password_hash) {
-                let key = *state.vault_key.read();
-                let token = generate_token(id, &role, &key);
-                let user = User {
-                    id,
-                    uuid,
-                    username,
-                    email,
-                    role,
-                    created_at,
-                };
-                return (StatusCode::OK, Json(AuthResponse { token, user })).into_response();
-            }
-            (StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: "Invalid credentials".to_string() })).into_response()
-        }
-        _ => (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse { error: "Invalid credentials".to_string() }),
-        ).into_response(),
-    }
-}
-
-// Register handler
-/// register - Performs register (always assigns 'user' role to prevent self-escalation).
-pub async fn register(
-    State(state): State<std::sync::Arc<AppState>>,
-    Json(request): Json<CreateUserRequest>,
-) -> axum::response::Response {
-    let password_hash = match hash_password(&request.password) {
-        Ok(hash) => hash,
-        Err(e) => return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse { error: format!("Failed to hash password: {}", e) }),
-        ).into_response(),
-    };
-
-    let uuid = Uuid::new_v4().to_string();
-    let role = "user".to_string();
-
-    let result = sqlx::query(
-        "INSERT INTO users (uuid, username, email, password_hash, role) VALUES (?, ?, ?, ?, ?)"
-    )
-    .bind(&uuid)
-    .bind(&request.username)
-    .bind(&request.email)
-    .bind(&password_hash)
-    .bind(&role)
-    .execute(&state.db)
-    .await;
-
-    match result {
-        Ok(res) => {
-            let id = res.last_insert_rowid();
-            let key = *state.vault_key.read();
-            let token = generate_token(id, &role, &key);
-            let user = User {
-                id,
-                uuid,
-                username: request.username,
-                email: request.email,
-                role,
-                created_at: String::new(),
-            };
-            (StatusCode::CREATED, Json(AuthResponse { token, user })).into_response()
-        }
-        Err(e) => (
+fn password_rejected(password: &str) -> Option<Response> {
+    (password.chars().count() < MIN_PASSWORD_LEN).then(|| {
+        error(
             StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error: format!("Registration failed: {}", e) }),
-        ).into_response(),
-    }
+            "weak_password",
+            "password_too_short",
+        )
+    })
 }
 
-// Get current user (requires auth)
-/// me - Retrieves authenticated user profile from signed Bearer token.
-pub async fn me(
-    State(state): State<std::sync::Arc<AppState>>,
-    headers: axum::http::HeaderMap,
-) -> axum::response::Response {
-    let key = *state.vault_key.read();
-    let Some((user_id, _)) = extract_bearer_claims(&headers, &key) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse { error: "Missing or invalid authorization token".to_string() }),
+fn name_rejected(name: &str) -> Option<Response> {
+    let trimmed = name.trim();
+    let valid = !trimmed.is_empty()
+        && trimmed.len() <= MAX_NAME_LEN
+        && !trimmed.chars().any(|c| c.is_control() || c == '@');
+    (!valid).then(|| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_username",
+            "username_invalid",
         )
-            .into_response();
-    };
-
-    let row = sqlx::query(
-        "SELECT id, uuid, username, email, role, created_at FROM users WHERE id = ?"
-    )
-    .bind(user_id)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
-
-    let Some(row) = row else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(ErrorResponse { error: "User not found".to_string() }),
-        )
-            .into_response();
-    };
-
-    let user = User {
-        id: row.get("id"),
-        uuid: row.get("uuid"),
-        username: row.get("username"),
-        email: row.get("email"),
-        role: row.get("role"),
-        created_at: row.get("created_at"),
-    };
-    (StatusCode::OK, Json(user)).into_response()
+    })
 }
 
-// List all users (admin only)
-/// list_users - Retrieves list users (requires admin Bearer token).
-pub async fn list_users(
-    State(state): State<std::sync::Arc<AppState>>,
-    headers: axum::http::HeaderMap,
-) -> axum::response::Response {
-    let key = *state.vault_key.read();
-    let Some((_, role)) = extract_bearer_claims(&headers, &key) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse { error: "Missing or invalid authorization token".to_string() }),
-        )
-            .into_response();
-    };
-    if role != "admin" {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ErrorResponse { error: "Admin role required".to_string() }),
-        )
-            .into_response();
+fn too_many_requests(retry_after_secs: u64) -> Response {
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = header::HeaderValue::from_str(&retry_after_secs.to_string()) {
+        headers.insert(header::RETRY_AFTER, value);
     }
-
-    let result = sqlx::query(
-        "SELECT id, uuid, username, email, role, created_at FROM users"
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        headers,
+        Json(json!({
+            "error": "unauthorized",
+            "reason": "too_many_attempts",
+            "retry_after_secs": retry_after_secs,
+        })),
     )
-    .fetch_all(&state.db)
-    .await;
+        .into_response()
+}
 
-    match result {
-        Ok(rows) => {
-            let users: Vec<User> = rows
-                .into_iter()
-                .map(|row| User {
-                    id: row.get("id"),
-                    uuid: row.get("uuid"),
-                    username: row.get("username"),
-                    email: row.get("email"),
-                    role: row.get("role"),
-                    created_at: row.get("created_at"),
-                })
-                .collect();
-            (StatusCode::OK, Json(users)).into_response()
+/// GET /api/v1/auth/status — the SPA's branch point: does this instance have an
+/// owner yet, does *this* caller already have access, and who are they?
+pub async fn status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    connect: OptConnect,
+    principal: OptPrincipal,
+) -> Response {
+    let peer = effective_ip(connect, &headers);
+    let has_users = auth::has_users(&state.db).await;
+    let trust_loopback = auth::trust_loopback_enabled(&state.db).await;
+    let principal = principal.0;
+
+    let session = match &principal {
+        Some(p) => {
+            let identity = match p.session_id {
+                Some(id) => auth::session_by_id(&state.db, id).await,
+                None => None,
+            };
+            Some(json!({
+                "kind": kind_str(p.kind),
+                "id": identity.as_ref().map(|s| s.id),
+                "username": identity.as_ref().map(|s| s.username.clone()).unwrap_or_else(|| p.username.clone()),
+                "role": p.role,
+                "expires_at": identity.as_ref().map(|s| s.expires_at),
+                "label": identity.as_ref().and_then(|s| s.label.clone()),
+            }))
         }
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(Vec::<User>::new()),
-        )
-            .into_response(),
+        None => None,
+    };
+
+    let trusted = principal.is_some();
+    Json(json!({
+        "has_users": has_users,
+        "needs_setup": !has_users,
+        // What this caller needs, not what the server demands: a loopback client
+        // is trusted by default, so the desktop app sees `false` here.
+        "auth_required": !trusted,
+        "is_loopback": peer.is_loopback(),
+        "trust_loopback": trust_loopback,
+        "trusted": trusted,
+        "session": session,
+    }))
+    .into_response()
+}
+
+/// POST /api/v1/auth/setup — first-run account claim.
+///
+/// With `users` empty, the first client to reach this becomes admin — from any
+/// origin, which is the least-secure option chosen for its UX. The window closes
+/// on the first success, and the insert runs in a transaction that re-checks
+/// emptiness, so two racing clients cannot both win: the loser gets 409.
+pub async fn setup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    connect: OptConnect,
+    Json(request): Json<SetupRequest>,
+) -> Response {
+    let peer = effective_ip(connect, &headers);
+    let ip = peer.to_string();
+    if !peer.is_loopback() {
+        if let Some(wait) = setup_retry_after(&state, &ip) {
+            return too_many_requests(wait);
+        }
+        record_setup_attempt(&state, &ip);
+    }
+
+    if let Some(response) = name_rejected(&request.username) {
+        return response;
+    }
+    if let Some(response) = password_rejected(&request.password) {
+        return response;
+    }
+
+    let password_hash = match auth::hash_password_blocking(request.password).await {
+        Ok(hash) => hash,
+        Err(e) => return server_error("setup_failed", &e),
+    };
+    let username = request.username.trim().to_string();
+    let email = email_for(&username, request.email);
+
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return server_error("setup_failed", &e.to_string()),
+    };
+    let already_claimed = match sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users)")
+        .fetch_one(&mut *tx)
+        .await
+    {
+        Ok(exists) => exists,
+        Err(e) => return server_error("setup_failed", &e.to_string()),
+    };
+    if already_claimed {
+        // Someone got here first: the caller must sign in, not register.
+        return error(StatusCode::CONFLICT, "already_initialized", "setup_taken");
+    }
+    let user_id =
+        match auth::insert_user(&mut *tx, &username, &email, &password_hash, "admin").await {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::debug!("setup insert rejected: {e}");
+                return error(
+                    StatusCode::CONFLICT,
+                    "already_initialized",
+                    "username_taken",
+                );
+            }
+        };
+    if let Err(e) = tx.commit().await {
+        return server_error("setup_failed", &e.to_string());
+    }
+
+    let _ = auth::set_setting(
+        &state.db,
+        "auth_setup_closed_at",
+        &auth::now_secs().to_string(),
+    )
+    .await;
+    tracing::warn!("Prism administration claimed by '{username}' from {ip}");
+
+    match issue_tokens(&state, user_id, &headers, peer).await {
+        Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
+        Err(e) => server_error("session_failed", &e),
     }
 }
 
-// Delete user (admin only)
-/// delete_user - Deletes user by ID (requires admin Bearer token).
-pub async fn delete_user(
-    State(state): State<std::sync::Arc<AppState>>,
-    headers: axum::http::HeaderMap,
-    Path(user_id): Path<i64>,
-) -> axum::response::Response {
-    let key = *state.vault_key.read();
-    let Some((_, role)) = extract_bearer_claims(&headers, &key) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse { error: "Missing or invalid authorization token".to_string() }),
-        )
-            .into_response();
-    };
-    if role != "admin" {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ErrorResponse { error: "Admin role required".to_string() }),
-        )
-            .into_response();
+/// POST /api/v1/auth/login
+pub async fn login(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    connect: OptConnect,
+    Json(request): Json<LoginRequest>,
+) -> Response {
+    let peer = effective_ip(connect, &headers);
+    let ip = peer.to_string();
+    // The machine owner is already trusted; throttling their typos only gets in
+    // the way of someone using a keyboard on the server host.
+    let throttled = !peer.is_loopback();
+
+    if throttled {
+        if let Some(wait) = login_retry_after(&state, &ip, &request.username) {
+            return too_many_requests(wait);
+        }
     }
 
-    let result = sqlx::query("DELETE FROM users WHERE id = ?")
+    let found = auth::find_user_by_username(&state.db, &request.username)
+        .await
+        .unwrap_or(None);
+
+    let user_id = match found {
+        Some((id, stored_username, hash, _role)) => {
+            if !auth::verify_password_blocking(request.password.clone(), hash).await {
+                if throttled {
+                    record_login_failure(&state, &ip, &stored_username);
+                }
+                return unauthorized("invalid_credentials");
+            }
+            id
+        }
+        None => {
+            let _ =
+                auth::verify_password_blocking(request.password.clone(), dummy_hash().to_string())
+                    .await;
+            if throttled {
+                record_login_failure(&state, &ip, &request.username);
+            }
+            return unauthorized("invalid_credentials");
+        }
+    };
+
+    if throttled {
+        clear_login_failures(&state, &ip, &request.username);
+    }
+
+    match issue_tokens(&state, user_id, &headers, peer).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => server_error("session_failed", &e),
+    }
+}
+
+/// Create a session and its paired media credential.
+async fn issue_tokens(
+    state: &Arc<AppState>,
+    user_id: i64,
+    headers: &HeaderMap,
+    peer: std::net::IpAddr,
+) -> Result<AuthResponse, String> {
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let label = auth::session_label_from_user_agent(user_agent.as_deref());
+
+    let (token, record) = auth::create_session(
+        &state.db,
+        user_id,
+        label,
+        Some(peer.to_string()),
+        user_agent,
+    )
+    .await?;
+
+    let master_key = *state.vault_key.read();
+    let media_expires_at = auth::now_secs() + auth::MEDIA_TOKEN_TTL_SECS;
+    let media_token =
+        auth::sign_media_token(&master_key, user_id, record.id, auth::MEDIA_TOKEN_TTL_SECS);
+    let user = auth::user_record(&state.db, user_id)
+        .await
+        .ok_or_else(|| "account disappeared mid-sign-in".to_string())?;
+
+    tracing::info!(
+        "Prism signed in '{}' (session {}, from {peer})",
+        user.username,
+        record.id
+    );
+    Ok(AuthResponse {
+        token,
+        media_token,
+        media_expires_at,
+        user,
+    })
+}
+
+/// POST /api/v1/auth/logout — revoke the session behind this request and always
+/// answer 204. Signing out with an already-expired token must not look like a
+/// failure, so the revocation goes through the token itself rather than the
+/// principal the gate managed (or failed) to resolve.
+pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Some(token) = crate::routes::bearer_token(&headers) {
+        let _ = auth::revoke_session_by_token(&state.db, token).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// POST /api/v1/auth/media-token — mint the `?auth_token=` value for `<img>`,
+/// `<video>` and `EventSource`, none of which can send headers.
+///
+/// Session credentials only: a Media principal may not mint one (that would
+/// launder a read-only token into a renewable one), and loopback or API-key
+/// clients are already fully trusted by the gate, so they need none.
+pub async fn media_token(State(state): State<Arc<AppState>>, principal: OptPrincipal) -> Response {
+    let Some(principal) = principal.0 else {
+        return unauthorized("session_missing");
+    };
+    if principal.kind != PrincipalKind::Session {
+        return forbidden("session_required");
+    }
+    let (Some(user_id), Some(session_id)) = (principal.user_id, principal.session_id) else {
+        return forbidden("session_required");
+    };
+
+    let master_key = *state.vault_key.read();
+    let expires_at = auth::now_secs() + auth::MEDIA_TOKEN_TTL_SECS;
+    Json(json!({
+        "media_token": auth::sign_media_token(
+            &master_key,
+            user_id,
+            session_id,
+            auth::MEDIA_TOKEN_TTL_SECS
+        ),
+        "media_expires_at": expires_at,
+    }))
+    .into_response()
+}
+
+/// GET /api/v1/auth/session — who am I, according to the credential you used?
+pub async fn current_session(
+    State(state): State<Arc<AppState>>,
+    principal: OptPrincipal,
+) -> Response {
+    let Some(principal) = principal.0 else {
+        return unauthorized("session_missing");
+    };
+    let session = match principal.session_id {
+        Some(id) => auth::session_by_id(&state.db, id)
+            .await
+            .map(|record| SessionInfo::from(record, principal.session_id)),
+        None => None,
+    };
+    Json(json!({
+        "kind": kind_str(principal.kind),
+        "user_id": principal.user_id,
+        "username": principal.username,
+        "role": principal.role,
+        "is_admin": principal.is_admin(),
+        "session": session,
+        "user": auth::user_record(&state.db, principal.user_id.unwrap_or_default()).await,
+    }))
+    .into_response()
+}
+
+/// GET /api/v1/auth/sessions — this account's live sessions, or everyone's for
+/// an admin.
+pub async fn list_sessions(
+    State(state): State<Arc<AppState>>,
+    principal: OptPrincipal,
+) -> Response {
+    let Some(principal) = principal.0 else {
+        return unauthorized("session_missing");
+    };
+    let rows = auth::list_sessions(
+        &state.db,
+        principal.user_id.unwrap_or(i64::MIN),
+        principal.is_admin(),
+    )
+    .await
+    .into_iter()
+    .map(|record| SessionInfo::from(record, principal.session_id))
+    .collect::<Vec<_>>();
+    Json(rows).into_response()
+}
+
+/// DELETE /api/v1/auth/sessions/:session_id — revoke one. Your own, or anyone's
+/// for an admin (a loopback caller is the machine owner).
+pub async fn revoke_session(
+    State(state): State<Arc<AppState>>,
+    principal: OptPrincipal,
+    Path(session_id): Path<i64>,
+) -> Response {
+    let Some(principal) = principal.0 else {
+        return unauthorized("session_missing");
+    };
+    if !is_write_capable(&principal) {
+        return forbidden("read_only_credential");
+    }
+
+    match auth::session_owner(&state.db, session_id).await {
+        None => error(StatusCode::NOT_FOUND, "not_found", "unknown_session"),
+        Some(owner) if Some(owner) != principal.user_id && !principal.is_admin() => {
+            forbidden("not_yours")
+        }
+        Some(_) => match auth::revoke_session(&state.db, session_id).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => server_error("revoke_failed", &e),
+        },
+    }
+}
+
+/// POST /api/v1/auth/sessions/revoke-all — "sign out everywhere", keeping this
+/// session alive so the caller is not cut off mid-click.
+pub async fn revoke_all(State(state): State<Arc<AppState>>, principal: OptPrincipal) -> Response {
+    let Some(principal) = principal.0 else {
+        return unauthorized("session_missing");
+    };
+    let Some(user_id) = principal.user_id else {
+        return forbidden("session_required");
+    };
+    if !is_write_capable(&principal) {
+        return forbidden("read_only_credential");
+    }
+
+    match auth::revoke_all_for_user(&state.db, user_id, principal.session_id).await {
+        Ok(revoked) => {
+            Json(json!({ "status": "success", "sessions_revoked": revoked })).into_response()
+        }
+        Err(e) => server_error("revoke_failed", &e),
+    }
+}
+
+/// POST /api/v1/auth/password — change your own password.
+///
+/// Every *other* session for the account is revoked, which is the point after a
+/// device is lost. The caller's own session survives, so they stay signed in
+/// where they are and need no new token.
+pub async fn change_password(
+    State(state): State<Arc<AppState>>,
+    principal: OptPrincipal,
+    Json(request): Json<ChangePasswordRequest>,
+) -> Response {
+    let Some(principal) = principal.0 else {
+        return unauthorized("session_missing");
+    };
+    // A loopback or API-key caller has no password to change: there is no
+    // account behind that credential.
+    let Some(user_id) = principal.user_id else {
+        return forbidden("loopback_has_no_password");
+    };
+    if !is_write_capable(&principal) {
+        return forbidden("read_only_credential");
+    }
+    if let Some(response) = password_rejected(&request.new_password) {
+        return response;
+    }
+
+    let hash = sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await;
+    let hash = match hash {
+        Ok(Some(hash)) => hash,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "unknown_user"),
+        Err(e) => return server_error("lookup_failed", &e.to_string()),
+    };
+    if !auth::verify_password_blocking(request.current_password, hash).await {
+        return unauthorized("invalid_credentials");
+    }
+
+    if let Err(e) = auth::set_password(&state.db, user_id, &request.new_password).await {
+        return server_error("update_failed", &e);
+    }
+    let revoked = auth::revoke_all_for_user(&state.db, user_id, principal.session_id)
+        .await
+        .unwrap_or(0);
+
+    Json(json!({ "status": "success", "sessions_revoked": revoked })).into_response()
+}
+
+/// POST /api/v1/auth/recover-admin — reset the administrator password from the
+/// machine the server runs on.
+///
+/// This exists because earlier builds created an `admin` account with a CSPRNG
+/// password nobody was ever shown, leaving that account unusable and every
+/// remote client with no way in. Loopback-only: the same trust that already
+/// grants a local process full read access to the library.
+pub async fn recover_admin(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    connect: OptConnect,
+    Json(request): Json<RecoverAdminRequest>,
+) -> Response {
+    if !effective_ip(connect, &headers).is_loopback() {
+        return forbidden("loopback_only");
+    }
+    if !auth::has_users(&state.db).await {
+        return error(
+            StatusCode::CONFLICT,
+            "already_initialized",
+            "no_users_use_setup",
+        );
+    }
+    if let Some(response) = password_rejected(&request.new_password) {
+        return response;
+    }
+
+    let target = auth::recovery_target_user(&state.db, request.username.as_deref())
+        .await
+        .unwrap_or(None);
+    let Some((user_id, username)) = target else {
+        return error(StatusCode::NOT_FOUND, "not_found", "unknown_user");
+    };
+
+    if let Err(e) = auth::set_password(&state.db, user_id, &request.new_password).await {
+        return server_error("update_failed", &e);
+    }
+    let revoked = auth::revoke_all_for_user(&state.db, user_id, None)
+        .await
+        .unwrap_or(0);
+
+    tracing::warn!("Recovered Prism password for '{username}'; {revoked} session(s) revoked");
+    Json(json!({ "status": "success", "username": username, "sessions_revoked": revoked }))
+        .into_response()
+}
+
+/// GET /api/v1/auth/users — admin-only account list.
+pub async fn list_users(State(state): State<Arc<AppState>>, principal: OptPrincipal) -> Response {
+    if let Err(response) = require_admin(principal.0.as_ref()) {
+        return *response;
+    }
+    Json(auth::all_users(&state.db).await).into_response()
+}
+
+/// POST /api/v1/auth/users — an admin creates an account. Replaces the old open
+/// `/register`, which anyone could call and which hard-coded the `user` role.
+pub async fn create_user(
+    State(state): State<Arc<AppState>>,
+    principal: OptPrincipal,
+    Json(request): Json<CreateUserRequest>,
+) -> Response {
+    if let Err(response) = require_admin(principal.0.as_ref()) {
+        return *response;
+    }
+    if let Some(response) = name_rejected(&request.username) {
+        return response;
+    }
+    if let Some(response) = password_rejected(&request.password) {
+        return response;
+    }
+    let role = if request.role.as_deref() == Some("admin") {
+        "admin"
+    } else {
+        "user"
+    };
+    let username = request.username.trim().to_string();
+    let email = email_for(&username, request.email);
+
+    match auth::create_user(&state.db, &username, &email, &request.password, role).await {
+        Ok(id) => Json(json!({ "id": id, "username": username, "role": role })).into_response(),
+        Err(e) if e.contains("UNIQUE") => {
+            error(StatusCode::CONFLICT, "conflict", "username_or_email_taken")
+        }
+        Err(e) => error(StatusCode::BAD_REQUEST, "create_failed", &e),
+    }
+}
+
+/// DELETE /api/v1/auth/users/:user_id — sessions go with the account
+/// (`auth_sessions … ON DELETE CASCADE`).
+pub async fn delete_user(
+    State(state): State<Arc<AppState>>,
+    principal: OptPrincipal,
+    Path(user_id): Path<i64>,
+) -> Response {
+    let caller = match require_admin(principal.0.as_ref()) {
+        Ok(caller) => caller,
+        Err(response) => return *response,
+    };
+    if caller.user_id == Some(user_id) {
+        return error(StatusCode::BAD_REQUEST, "conflict", "cannot_delete_self");
+    }
+
+    match sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(user_id)
         .execute(&state.db)
-        .await;
-
-    match result {
-        Ok(_) => (StatusCode::OK, Json(serde_json::json!({"message": "User deleted"}))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("Failed to delete user: {}", e)})),
-        )
-            .into_response(),
+        .await
+    {
+        Ok(rows) if rows.rows_affected() == 0 => {
+            error(StatusCode::NOT_FOUND, "not_found", "unknown_user")
+        }
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => server_error("delete_failed", &e.to_string()),
     }
 }
 
-// Create auth routes
-/// create_auth_routes - Handles create auth routes.
-pub fn create_auth_routes() -> Router<std::sync::Arc<AppState>> {
+/// GET /api/v1/auth/settings — how the gate is currently configured.
+pub async fn auth_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    connect: OptConnect,
+    principal: OptPrincipal,
+) -> Response {
+    let peer = effective_ip(connect, &headers);
+    let (key_enabled, key_value) = resolve_api_key_gate(&state).await;
+    Json(json!({
+        "trust_loopback": auth::trust_loopback_enabled(&state.db).await,
+        "caller_is_loopback": peer.is_loopback(),
+        "caller_kind": principal.0.as_ref().map(|p| kind_str(p.kind)),
+        "api_key_protection": key_enabled && key_value.is_some(),
+    }))
+    .into_response()
+}
+
+/// POST /api/v1/auth/settings — flip loopback trust.
+///
+/// Loopback-only on purpose: this is the control that decides who needs a
+/// credential at all, so it must not be reachable with a token an attacker might
+/// hold remotely. Turning trust *off* is safe from anywhere; turning it on is
+/// not, and the two should not have different reach.
+pub async fn update_auth_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    connect: OptConnect,
+    Json(request): Json<AuthSettingsRequest>,
+) -> Response {
+    if !effective_ip(connect, &headers).is_loopback() {
+        return forbidden("loopback_only");
+    }
+
+    match auth::set_bool_setting(&state.db, "auth_trust_loopback", request.trust_loopback).await {
+        Ok(()) => {
+            invalidate_loopback_trust_cache();
+            // A remote client that was relying on trust being on must see the
+            // change now, not within the two-second cache window.
+            Json(json!({ "status": "success", "trust_loopback": request.trust_loopback }))
+                .into_response()
+        }
+        Err(e) => server_error("update_failed", &e),
+    }
+}
+
+fn require_admin(principal: Option<&RequestPrincipal>) -> Result<&RequestPrincipal, Box<Response>> {
+    let Some(principal) = principal else {
+        return Err(unauthorized("session_missing").into());
+    };
+    if !is_write_capable(principal) {
+        return Err(forbidden("read_only_credential").into());
+    }
+    if !principal.is_admin() {
+        return Err(forbidden("admin_required").into());
+    }
+    Ok(principal)
+}
+
+/// create_auth_routes - Mounts `/api/v1/auth/*`. The five public entry points
+/// are exempted by name in `routes::is_public`; everything else here sits behind
+/// the credential gate.
+pub fn create_auth_routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/login", post(login))
-        .route("/register", post(register))
-        .route("/me", get(me))
-        .route("/users", get(list_users))
-        .route("/users/:user_id", delete(delete_user))
+        .route("/auth/status", get(status))
+        .route("/auth/setup", post(setup))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .route("/auth/recover-admin", post(recover_admin))
+        .route("/auth/media-token", post(media_token))
+        .route("/auth/session", get(current_session))
+        .route("/auth/sessions", get(list_sessions))
+        .route("/auth/sessions/revoke-all", post(revoke_all))
+        .route("/auth/sessions/:session_id", delete(revoke_session))
+        .route("/auth/password", post(change_password))
+        .route("/auth/users", get(list_users).post(create_user))
+        .route("/auth/users/:user_id", delete(delete_user))
+        .route(
+            "/auth/settings",
+            get(auth_settings).post(update_auth_settings),
+        )
 }

@@ -3,7 +3,7 @@ import { Photo, RawPhoto, normalizePhoto } from '../types';
 import { API_BASE } from '../constants';
 import { apiClient } from '@/services/apiClient';
 import { eventService } from '../services/EventService';
-import { useSyncStore } from '../store/syncStore';
+import { useSyncStore, normalizeSyncStatus, RawSyncStatus } from '../store/syncStore';
 
 const PAGE_SIZE = 50;
 
@@ -17,6 +17,11 @@ export function usePhotos() {
   const offsetRef = useRef(0);
   const hasMoreRef = useRef(true);
   const fetchingRef = useRef(false);
+  // Monotonic generation: bumped on every reset. Responses from an older
+  // generation are discarded so an SSE-triggered refresh cannot be clobbered
+  // by a slower in-flight pagination request (or a burst of resets).
+  const generationRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   /**
    * setSyncStatus - Performs set sync status.
    */
@@ -26,15 +31,29 @@ export function usePhotos() {
    * fetchPhotos - Retrieves fetch photos.
    */
   const fetchPhotos = useCallback(async (reset = false) => {
-    if (fetchingRef.current && !reset) return;
-    if (!hasMoreRef.current && !reset) return;
+    if (!reset && (fetchingRef.current || !hasMoreRef.current)) return;
+
+    if (reset) {
+      generationRef.current += 1;
+      // Drop any in-flight request; its response belongs to an older page set.
+      abortRef.current?.abort();
+    }
+    const generation = generationRef.current;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     fetchingRef.current = true;
     setIsLoading(true);
     try {
       const currentOffset = reset ? 0 : offsetRef.current;
-      const data = await apiClient.get<RawPhoto[]>(`/api/v1/photos/?limit=${PAGE_SIZE}&offset=${currentOffset}`);
-      
+      const data = await apiClient.get<RawPhoto[]>(
+        `/api/v1/photos/?limit=${PAGE_SIZE}&offset=${currentOffset}`,
+        { signal: controller.signal },
+      );
+
+      if (generation !== generationRef.current || controller.signal.aborted) return;
+
       const normalizedData = data.map(normalizePhoto);
       
       if (normalizedData.length < PAGE_SIZE) hasMoreRef.current = false;
@@ -58,10 +77,13 @@ export function usePhotos() {
         offsetRef.current = currentOffset + PAGE_SIZE;
       }
     } catch (e) {
+      if (generation !== generationRef.current || controller.signal.aborted) return;
       console.error('Failed to fetch photos', e);
     } finally {
-      setIsLoading(false);
-      fetchingRef.current = false;
+      if (generation === generationRef.current) {
+        setIsLoading(false);
+        fetchingRef.current = false;
+      }
     }
   }, []);
 
@@ -77,7 +99,7 @@ export function usePhotos() {
       try {
         const data: any = await apiClient.get(`/api/v1/utilities/diagnostics`);
         if (data.sync_status) {
-          setSyncStatus(data.sync_status);
+          setSyncStatus(normalizeSyncStatus(data.sync_status as RawSyncStatus));
         }
       } catch (e) {
         console.error('Failed to fetch initial sync status', e);
@@ -91,8 +113,7 @@ export function usePhotos() {
      * unsubStatus - Performs unsub status.
      */
     const unsubStatus = eventService.subscribe('status', (data) => {
-      const statusData = data.data as { is_scanning: boolean; total_files: number; processed_files: number; progress: number };
-      setSyncStatus(statusData);
+      setSyncStatus(normalizeSyncStatus(data.data as RawSyncStatus));
     });
 
     /**

@@ -84,6 +84,16 @@ export function useEditDraftAutoSave({
     if (initialPhotoIdRef.current === photoId) return;
     initialPhotoIdRef.current = photoId;
 
+    // Photo switched: drop any pending debounce for the previous photo and reset
+    // per-photo state so old edits/banners/timestamps cannot leak into the new id.
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    isInitializedRef.current = false;
+    setHasRestoredDraft(false);
+    setDraftTimestamp(null);
+
     const draft = getEditDraft(photoId);
     if (draft && draft.lastModified) {
       // Check if draft has actual changes

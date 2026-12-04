@@ -1,3 +1,4 @@
+use crate::AppState;
 use axum::{
     extract::State,
     http::StatusCode,
@@ -5,7 +6,6 @@ use axum::{
     routing::get,
     Router,
 };
-use crate::AppState;
 
 // Serve the admin dashboard HTML
 /// admin_dashboard - Performs admin dashboard.
@@ -16,9 +16,7 @@ pub async fn admin_dashboard() -> impl IntoResponse {
 
 // Health check endpoint for admin
 /// admin_health - Performs admin health.
-pub async fn admin_health(
-    State(state): State<std::sync::Arc<AppState>>,
-) -> impl IntoResponse {
+pub async fn admin_health(State(state): State<std::sync::Arc<AppState>>) -> impl IntoResponse {
     let photo_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos")
         .fetch_one(&state.db)
         .await

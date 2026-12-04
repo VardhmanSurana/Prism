@@ -162,6 +162,7 @@ export interface PanelCtx {
     handleResetCrop: () => void;
     handleRotate: (deg: number) => void;
     handleSetAspectRatio: (r: number) => void;
+    handleSetFocalCrop?: (r: number, focal: { x: number; y: number }) => void;
     handleReady: () => void;
     handleFlipH: () => void;
     handleFlipV: () => void;
@@ -201,12 +202,14 @@ export const PANELS: Array<[ToolId, (ctx: PanelCtx) => React.ReactNode]> = [
   )],
   ['transform', (c) => (
     <TransformPanel
+      imageSrc={c.currentImageSrc}
       hasCropSelection={c.transform.hasCropSelection}
       isImageCropped={c.currentImageSrc !== c.src}
       handleApplyCrop={c.transform.handleApplyCrop}
       handleResetCrop={c.transform.handleResetCrop}
       currentRatio={c.transform.currentRatio}
       handleSetAspectRatio={c.transform.handleSetAspectRatio}
+      onSetFocalCrop={c.transform.handleSetFocalCrop}
       handleRotate={c.transform.handleRotate}
       straightenAngle={c.transform.straightenAngle}
       handleStraighten={c.transform.handleStraighten}

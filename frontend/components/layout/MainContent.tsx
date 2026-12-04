@@ -21,6 +21,10 @@ const PeopleView = React.lazy(() => import('../PeopleView/index').then(m => ({ d
  */
 const UtilitiesView = React.lazy(() => import('../utilities/UtilitiesView').then(m => ({ default: m.UtilitiesView })));
 /**
+ * SettingsView - Renders settings view.
+ */
+const SettingsView = React.lazy(() => import('../settings/SettingsView').then(m => ({ default: m.SettingsView })));
+/**
  * MapView - Renders map view.
  */
 const MapView = React.lazy(() => import('../MapView').then(m => ({ default: m.MapView })));
@@ -44,10 +48,6 @@ const MediaGraphView = React.lazy(() => import('../MediaGraph/index').then(m => 
  * ProjectsDashboard - Renders projects dashboard.
  */
 const ProjectsDashboard = React.lazy(() => import('../projects/ProjectsDashboard').then(m => ({ default: m.ProjectsDashboard })));
-/**
- * Appearance - Renders appearance.
- */
-const Appearance = React.lazy(() => import('../utilities/Appearance').then(m => ({ default: m.Appearance })));
 /**
  * TrashView - Renders trash view.
  */
@@ -89,7 +89,7 @@ interface MainContentProps {
   onSortChange?: (mode: SortMode) => void;
   onUpdatePhotos?: Dispatch<SetStateAction<Photo[]>>;
   onPhotoLocationUpdate?: (photoId: string | number, next: Partial<Photo>) => void;
-  onBulkFavorite?: (selectedIds: Set<string>) => Promise<void>;
+  onBulkFavorite?: (ids?: Set<string>) => Promise<void>;
   onBulkDelete?: (selectedIds: Set<string>) => Promise<void>;
   onBulkLockToggle?: (selectedIds: Set<string>) => Promise<void>;
   onResetSuccess?: () => void;
@@ -162,6 +162,8 @@ export const MainContent = React.memo(function MainContent({
             onPhotoLocationUpdate={onPhotoLocationUpdate}
           />
         );
+      case 'settings':
+        return <SettingsView />;
       case 'utilities':
         return (
           <UtilitiesView 
@@ -169,11 +171,7 @@ export const MainContent = React.memo(function MainContent({
           />
         );
       case 'appearance':
-        return (
-          <div className="p-4 md:p-7 max-w-5xl mx-auto flex-1">
-            <Appearance />
-          </div>
-        );
+        return <SettingsView initialTab="appearance" />;
       case 'locked':
         if (!isLockedAuthenticated) {
           return <LockedViewAuth onAuthenticate={onAuthenticate} />;
@@ -208,7 +206,7 @@ export const MainContent = React.memo(function MainContent({
           />
         );
       case 'dashboard':
-        return <DashboardView />;
+        return <DashboardView onNavigate={onNavigate} />;
       default:
         if (!GRID_VIEWS.has(currentView)) {
           return (

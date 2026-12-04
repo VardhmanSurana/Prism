@@ -87,12 +87,12 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onChangeView }) => {
               <button
                 onClick={() => {
                   setIsOpen(false);
-                  onChangeView?.('utilities');
+                  onChangeView?.('settings');
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-gray-300 hover:text-white hover:bg-white/10 transition-colors text-left"
               >
                 <Settings size={14} className="text-[#828fff]" />
-                <span>Settings & Health Maintenance</span>
+                <span>Settings</span>
               </button>
 
               <button

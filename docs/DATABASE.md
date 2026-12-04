@@ -230,6 +230,58 @@ CREATE TABLE agent_messages (
 );
 ```
 
+### users
+Sign-in accounts. `role` is `admin` or `user`; `password_hash` is Argon2id.
+
+```sql
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT UNIQUE NOT NULL,
+    username TEXT UNIQUE NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+Created empty. The first client to `POST /api/v1/auth/setup` claims the administrator account;
+`PRISM_ADMIN_USERNAME`/`PRISM_ADMIN_PASSWORD` create it at boot instead. There is no default
+password.
+
+### auth_sessions
+One row per signed-in device. The token itself is never stored — `token_hash` is
+`lower(hex(sha256(raw_token)))`, and the raw 32-byte value exists only in the client.
+
+```sql
+CREATE TABLE auth_sessions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash   TEXT    UNIQUE NOT NULL,
+    created_at   INTEGER NOT NULL,      -- unix seconds
+    last_seen_at INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,      -- sliding: +30 days, written at most once a day
+    absolute_max INTEGER NOT NULL,      -- created_at + 90 days, never extended past this
+    revoked_at   INTEGER,               -- set by logout / revoke / password change
+    label        TEXT,                  -- "Chrome on Android", from User-Agent
+    client_ip    TEXT,
+    user_agent   TEXT
+);
+```
+
+Timestamps are unix seconds rather than `DATETIME`, unlike every other table here: sliding an
+expiry is then integer arithmetic, and comparing it in SQL cannot be confused by timezone. The
+deviation is deliberate.
+
+Revocation is a write to `revoked_at` and takes effect on the next request — sessions are looked
+up in the database rather than self-describing, which is what makes immediate logout,
+sign-out-everywhere, and password-change-revokes-everything-else possible. A sweeper task
+(`services::auth::spawn_session_sweeper`, started from `main.rs`) deletes rows that
+expired or were revoked more than a day ago.
+
+Deleting a user cascades to their sessions.
+
 ### settings
 Key-value settings store.
 
@@ -239,6 +291,9 @@ CREATE TABLE settings (
     value TEXT
 );
 ```
+
+Auth-relevant keys: `auth_trust_loopback` (default on — the server's own machine needs no
+credential), `api_key_enabled`, and the vault-encrypted `api_key_value`.
 
 ### telemetry_events
 Usage analytics events (opt-in).
@@ -306,6 +361,9 @@ END;
   <img src="diagrams/database-schema.svg" alt="Prism Database Schema ERD" width="100%" />
 </p>
 
+`users 1—N auth_sessions`, with `ON DELETE CASCADE`, is not in the diagram above — the ERD
+predates it. No other table references `users`.
+
 ## Indexes
 
 ```sql
@@ -343,6 +401,11 @@ CREATE INDEX idx_agent_messages_session_id ON agent_messages(session_id);
 -- Telemetry indexes
 CREATE INDEX idx_telemetry_events_created_at ON telemetry_events(created_at);
 CREATE INDEX idx_telemetry_events_event_type ON telemetry_events(event_type);
+
+-- Auth indexes
+-- token_hash is UNIQUE from the table definition: verifying a bearer token is one probe.
+CREATE INDEX idx_auth_sessions_user ON auth_sessions(user_id, revoked_at);
+CREATE INDEX idx_auth_sessions_expiry ON auth_sessions(expires_at);
 ```
 
 ## Common Queries

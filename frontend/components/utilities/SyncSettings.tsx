@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Switch } from '../ui';
 import { getApiBase, setApiBase } from '../../constants';
+import { clearCredentials } from '../../services/authTokens';
 import { WatcherStatus as WatcherStatusData } from '../../hooks/utilities/useSyncConfig';
 
 interface SyncSettingsProps {
@@ -164,7 +165,11 @@ export const SyncSettings: React.FC<SyncSettingsProps> = ({
   /** Saves the sanitized server URL to persistent settings. */
   const handleSaveServerUrl = () => {
     const clean = serverUrl.trim().replace(/\/+$/, '');
+    const switched = clean !== getApiBase();
     setApiBase(clean);
+    // A session belongs to one server's signing key, but re-saving the address
+    // you already use should not cost you the sign-in.
+    if (switched) clearCredentials();
     testServerConnection(clean);
     window.location.reload();
   };

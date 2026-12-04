@@ -4,7 +4,7 @@ import {
   Maximize, Minimize, PictureInPicture2,
   SkipBack, SkipForward, AlertCircle, RefreshCw, RotateCw,
 } from 'lucide-react';
-import { resolveUrl, API_BASE } from '@/constants';
+import { resolveUrl, API_BASE, withMediaToken } from '@/constants';
 import { VideoPlayerProps } from './types';
 import { formatDuration } from '@/utils/formatDuration';
 import { useVideoPlayerStore } from '@/store/videoPlayerStore';
@@ -195,7 +195,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   /** Stream URL for a finished proxy (Range-capable gated file server). */
   const streamUrlFor = useCallback(
-    (proxyPath: string) => `${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(proxyPath)}`,
+    (proxyPath: string) => withMediaToken(`${API_BASE}/api/v1/nle/stream?path=${encodeURIComponent(proxyPath)}`),
     [],
   );
 
@@ -343,7 +343,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [state.isPlaying, scheduleHide]);
   useEffect(() => {
     if (state.loadState === 'loading') {
-      const ms = extendedTimeoutRef.current ? 90_000 : 3_500;
+      // A slow-but-playable source (e.g. original on an external drive) can
+      // take several seconds to reach loadedmetadata; a short timer here
+      // swapped playable originals into a minutes-long transcode. Real codec
+      // failures surface via the media 'error' event long before this fires.
+      const ms = extendedTimeoutRef.current ? 90_000 : 10_000;
       loadingTimeoutRef.current = setTimeout(() => {
         console.warn(`[VideoPlayer] Initial load timeout (${ms}ms) — falling back to transcode`);
         handlePlaybackFailureRef.current?.();
@@ -383,7 +387,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return () => stopProxyPolling();
     }
 
-    setActiveSrc(withAttempt(nativeSrc));
+    // Mount already initialized src to nativeSrc; re-setting the same target
+    // would abort and restart the element's metadata fetch on every open.
+    // Only bump the attempt counter when the target actually differs
+    // (photo switch or manual retry).
+    const attemptUrl = withAttempt(nativeSrc);
+    setActiveSrc((prev) => (prev === nativeSrc ? prev : attemptUrl));
 
     fetch(`${API_BASE}/api/v1/nle/clips/probe`, {
       method: 'POST',
@@ -747,14 +756,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           showControlsNow();
           break;
         case 'ArrowLeft':
-          e.preventDefault();
-          seek(-5);
-          showControlsNow();
+          if (e.shiftKey) {
+            e.preventDefault();
+            seek(-5);
+            showControlsNow();
+          }
           break;
         case 'ArrowRight':
-          e.preventDefault();
-          seek(5);
-          showControlsNow();
+          if (e.shiftKey) {
+            e.preventDefault();
+            seek(5);
+            showControlsNow();
+          }
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -820,7 +833,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {state.loadState === 'loading' && (
         <div className="absolute inset-0 pointer-events-none">
           <img
-            src={resolveUrl(`/api/v1/photos/${photo.id}/thumbnail?size=800`)}
+            src={resolveUrl(`/api/v1/photos/${photo.id}/thumbnail?size=400`)}
             className="w-full h-full object-contain"
             alt=""
           />

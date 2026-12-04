@@ -27,6 +27,7 @@ import { EffectsBrowserPanel } from './EffectsBrowserPanel';
 import { TransitionsPanel } from './TransitionsPanel';
 import { PresetsPanel } from './PresetsPanel';
 import { SettingsPanel } from './SettingsPanel';
+import { KeyPanel } from '@plugins/corridorkey-keyer/KeyPanel';
 import { Dropdown } from '@/components/ui/Dropdown';
 import { formatTimecode, getActiveVideoClips } from './editorUtils';
 import { PreviewArea } from './PreviewArea';
@@ -54,7 +55,7 @@ interface VideoEditorModeProps {
 export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose }) => {
   const {
     projectId, projectName, isDirty, isSaving,
-    tracks, playheadPosition, isPlaying, selectedClipId,
+    tracks, isPlaying, selectedClipId,
     isExportDialogOpen, clipboardClip,
     loadProject, saveProject, createProject,
     play, pause, seek,
@@ -76,10 +77,21 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
    */
   const canRedo = useNLEStore(s => s.canRedo());
 
-  const activeClips = useMemo(
-    () => getActiveVideoClips(tracks, playheadPosition, projectFps),
-    [tracks, playheadPosition, projectFps],
+  // Re-render only when the set of visible clips changes, not every frame.
+  const activeClipIds = useNLEStore((s) =>
+    getActiveVideoClips(s.tracks, s.playheadPosition, s.projectFps)
+      .map((clip) => clip.id)
+      .join('|'),
   );
+
+  const activeClips = useMemo(() => {
+    if (!activeClipIds) return [];
+    return getActiveVideoClips(
+      tracks,
+      useNLEStore.getState().playheadPosition,
+      projectFps,
+    );
+  }, [activeClipIds, tracks, projectFps]);
 
   const selectedClip = useMemo(
     () => (selectedClipId ? findClipById(tracks, selectedClipId) : null),
@@ -285,6 +297,8 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       const isCtrl = e.ctrlKey || e.metaKey;
+      // Read on demand so this listener is not re-bound on every playback frame.
+      const { playheadPosition } = useNLEStore.getState();
 
       // Undo: Ctrl+Z
       if (isCtrl && e.key === 'z' && !e.shiftKey) {
@@ -330,7 +344,11 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
       switch (e.key) {
         case ' ':
           e.preventDefault();
-          isPlaying ? pause() : play();
+          if (isPlaying) {
+            pause();
+          } else {
+            play();
+          }
           break;
         case 'ArrowLeft':
           e.preventDefault();
@@ -380,7 +398,7 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPlaying, playheadPosition, selectedClipId, handleClose, undo, redo, tracks, addClip, projectFps, clipboardClip, setClipboardClip, selectedTrackId]);
+  }, [isPlaying, selectedClipId, handleClose, undo, redo, tracks, addClip, projectFps, clipboardClip, setClipboardClip, selectedTrackId]);
 
   if (isLoading) {
     return (
@@ -527,6 +545,9 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
         {activePanel === 'adjust' && (
           <AdjustPanel />
         )}
+        {activePanel === 'key' && (
+          <KeyPanel />
+        )}
         {activePanel === 'text' && (
           <TextPanel />
         )}
@@ -555,7 +576,6 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
             additionalClips={activeClips.length > 1 ? activeClips.slice(1) : undefined}
             photoId={photo.id}
             isPlaying={isPlaying}
-            playheadPosition={playheadPosition}
             clipTimeOffset={activeClip ? activeClip.startFrame / projectFps : 0}
             clipKeyframes={activeClip?.keyframes ?? {}}
             clipEffects={activeClip?.effects}

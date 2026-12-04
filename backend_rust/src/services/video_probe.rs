@@ -188,7 +188,14 @@ pub fn parse_ffprobe_json(raw: &Value, path: &str) -> VideoProbeInfo {
 /// is missing, the file is unreadable, or the JSON cannot be parsed.
 pub fn probe_video_blocking(path: &str) -> Result<VideoProbeInfo, String> {
     let output = std::process::Command::new("ffprobe")
-        .args(["-v", "quiet", "-print_format", "json", "-show_streams", "-show_format"])
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_format",
+        ])
         .arg(path)
         .output()
         .map_err(|e| format!("ffprobe failed to run: {}", e))?;
@@ -344,4 +351,3 @@ mod tests {
         assert!((info.fps - 25.0).abs() < 1e-6);
     }
 }
-

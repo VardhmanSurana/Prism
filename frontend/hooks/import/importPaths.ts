@@ -85,8 +85,10 @@ export async function resolveDroppedPaths(
         if (Array.isArray(data.files) && data.files.length > 0) {
           expanded.push(...data.files);
         }
+      } else {
+        const err = await res.text().catch(() => '');
+        console.warn(`[drag-drop] Directory expand returned ${res.status} for ${dirPath}: ${err}`);
       }
-      // Non-directory / unsupported paths are silently skipped
     } catch (e) {
       console.error('[drag-drop] Failed to expand path:', dirPath, e);
     }

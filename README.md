@@ -138,9 +138,28 @@ Prism Desktop is configured via environment variables or runtime settings:
 | `UPLOAD_DIR` | `uploads` | Local directory for imported media |
 | `THUMBNAILS_DIR` | `thumbnails` | Directory for generated WebP thumbnails |
 | `WEB_STATIC_DIR` | `./frontend/dist` | Directory for standalone static web serving |
-| `API_KEY` | *(empty)* | Optional API key authentication header |
-| `GPU_MODE` | `cpu` | Inference mode (`cpu`, `cuda`, `metal`) |
+| `API_KEY` | *(empty)* | Seeds the optional `X-API-Key` credential for scripts |
+| `PRISM_ADMIN_USERNAME` | *(empty)* | With the password below, creates the admin at boot instead of in the browser |
+| `PRISM_ADMIN_PASSWORD` | *(empty)* | Only honoured while the `users` table is empty |
+| `PRISM_RESET_ADMIN_PASSWORD` | *(empty)* | Forces the first admin's password and revokes its sessions |
+| `GPU_MODE` | `auto` | Inference mode (`auto`, `cpu`, `cuda`, `rocm`, `sycl`, `vulkan`, `metal`) |
 | `RUST_LOG` | `info` | Logging verbosity level |
+
+## Who Has To Sign In
+
+Running `./run-web.sh` or the desktop app on the machine that hosts the library stays
+password-free — the server trusts its own loopback address, exactly as before. Any *other*
+device reaching it (`http://192.168.x.x:8269`, a phone, a domain behind a proxy) is shown a
+login screen first.
+
+The first time a server has no accounts, that screen is a setup form: whoever fills it in becomes
+the administrator. Claim it from `http://localhost:8269` before opening the port to the network.
+Prism has no default password, and nothing needs to be generated in advance.
+
+Sessions last 30 days (sliding, capped at 90) and can be revoked per device from
+*Utilities → Security*. To make the server's own machine sign in too — shared workstation, hosted
+VPS — turn off **Trust this machine** there. See [Security Model](docs/SECURITY.md) for the
+tradeoffs this design accepts.
 
 ## Desktop Development Commands
 

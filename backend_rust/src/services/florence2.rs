@@ -60,9 +60,9 @@ fn load_cached_session(paths: &[&str], tag: &str) -> Result<Arc<CachedSession>, 
         OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
     if let Some(cached) = cache.lock().unwrap().get(tag) {
-        return cached.clone().ok_or_else(|| {
-            format!("{} model failed to load previously; see earlier log", tag)
-        });
+        return cached
+            .clone()
+            .ok_or_else(|| format!("{} model failed to load previously; see earlier log", tag));
     }
 
     let found = paths.iter().find(|p| Path::new(p).exists()).copied();
@@ -70,13 +70,22 @@ fn load_cached_session(paths: &[&str], tag: &str) -> Result<Arc<CachedSession>, 
         Some(path) => {
             match crate::services::onnx_helper::build_session(path, &format!("Florence2-{}", tag)) {
                 Ok(session) => {
-                    let input_names: Vec<String> =
-                        session.inputs().iter().map(|i| i.name().to_string()).collect();
-                    let output_names: Vec<String> =
-                        session.outputs().iter().map(|o| o.name().to_string()).collect();
+                    let input_names: Vec<String> = session
+                        .inputs()
+                        .iter()
+                        .map(|i| i.name().to_string())
+                        .collect();
+                    let output_names: Vec<String> = session
+                        .outputs()
+                        .iter()
+                        .map(|o| o.name().to_string())
+                        .collect();
                     info!(
                         "[Florence2] {} loaded from {} ({} inputs, {} outputs)",
-                        tag, path, input_names.len(), output_names.len()
+                        tag,
+                        path,
+                        input_names.len(),
+                        output_names.len()
                     );
                     Some(Arc::new(CachedSession {
                         session: Mutex::new(session),
@@ -135,8 +144,7 @@ fn load_tokenizer() -> Result<Tokenizer, String> {
 /// Resize + normalize image to Florence-2 input tensor [1, 3, 768, 768] f32.
 fn preprocess_image(photo_path: &str) -> Result<ndarray::Array4<f32>, String> {
     let img = crate::services::image_decode::decode_file(std::path::Path::new(photo_path))?;
-    let resized =
-        img.resize_exact(IMG_SIZE, IMG_SIZE, image::imageops::FilterType::Triangle);
+    let resized = img.resize_exact(IMG_SIZE, IMG_SIZE, image::imageops::FilterType::Triangle);
     let rgb = resized.to_rgb8();
 
     let mut arr = ndarray::Array4::<f32>::zeros((1, 3, IMG_SIZE as usize, IMG_SIZE as usize));
@@ -218,10 +226,13 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
         .map_err(|e| format!("Tokenize: {}", e))?;
     let input_ids: Vec<i64> = encoding.get_ids().iter().map(|&id| id as i64).collect();
     let n_txt = input_ids.len();
-    info!("[Florence2] Prompt: \"{}\" -> tokens: {:?} (len={})", prompt_text, input_ids, n_txt);
+    info!(
+        "[Florence2] Prompt: \"{}\" -> tokens: {:?} (len={})",
+        prompt_text, input_ids, n_txt
+    );
 
-    let ids_array =
-        ndarray::Array2::from_shape_vec((1, n_txt), input_ids).map_err(|e| format!("ids: {}", e))?;
+    let ids_array = ndarray::Array2::from_shape_vec((1, n_txt), input_ids)
+        .map_err(|e| format!("ids: {}", e))?;
     let ids_tensor =
         ort::value::Value::from_array(ids_array).map_err(|e| format!("input_ids: {}", e))?;
 
@@ -274,7 +285,10 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
         ndarray::Array::from_shape_vec(dims, data.to_vec())
             .map_err(|e| format!("Encoder reshape: {}", e))?
     };
-    info!("[Florence2] Encoder hidden: {:?}", encoder_hidden_states.shape());
+    info!(
+        "[Florence2] Encoder hidden: {:?}",
+        encoder_hidden_states.shape()
+    );
 
     // 8. Decoder prefill: last token only, use_cache_branch=false
     let _dec_prefill_embed = combined_embeds
@@ -285,27 +299,57 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
     // Present KV: all decoder self-attn and encoder cross-attn KV tensors for each layer
     let mut present_kv: Vec<(String, ndarray::ArrayD<f32>)> = Vec::new();
     {
-        let prefill_last_token = combined_embeds.slice(s![.., seq_len - 1..seq_len, ..]).to_owned();
+        let prefill_last_token = combined_embeds
+            .slice(s![.., seq_len - 1..seq_len, ..])
+            .to_owned();
         let prefill_past_zero = ndarray::Array4::<f32>::zeros((1, 12, 0, 64));
 
         // Build decoder inputs as HashMap<String, DynTensor>
-        let mut dec_inputs: std::collections::HashMap<String, DynTensor> = std::collections::HashMap::new();
+        let mut dec_inputs: std::collections::HashMap<String, DynTensor> =
+            std::collections::HashMap::new();
         for name in &sess_decoder.input_names {
             match name.as_str() {
                 "encoder_attention_mask" => {
-                    dec_inputs.insert(name.clone(), ort::value::Value::from_array(attention_mask.clone()).map_err(|e| e.to_string())?.upcast());
+                    dec_inputs.insert(
+                        name.clone(),
+                        ort::value::Value::from_array(attention_mask.clone())
+                            .map_err(|e| e.to_string())?
+                            .upcast(),
+                    );
                 }
                 "encoder_hidden_states" => {
-                    dec_inputs.insert(name.clone(), ort::value::Value::from_array(encoder_hidden_states.clone()).map_err(|e| e.to_string())?.upcast());
+                    dec_inputs.insert(
+                        name.clone(),
+                        ort::value::Value::from_array(encoder_hidden_states.clone())
+                            .map_err(|e| e.to_string())?
+                            .upcast(),
+                    );
                 }
                 "inputs_embeds" => {
-                    dec_inputs.insert(name.clone(), ort::value::Value::from_array(prefill_last_token.clone()).map_err(|e| e.to_string())?.upcast());
+                    dec_inputs.insert(
+                        name.clone(),
+                        ort::value::Value::from_array(prefill_last_token.clone())
+                            .map_err(|e| e.to_string())?
+                            .upcast(),
+                    );
                 }
                 "use_cache_branch" => {
-                    dec_inputs.insert(name.clone(), ort::value::Value::from_array(ndarray::Array1::<bool>::from_vec(vec![false])).map_err(|e| e.to_string())?.upcast());
+                    dec_inputs.insert(
+                        name.clone(),
+                        ort::value::Value::from_array(ndarray::Array1::<bool>::from_vec(vec![
+                            false,
+                        ]))
+                        .map_err(|e| e.to_string())?
+                        .upcast(),
+                    );
                 }
                 n if n.starts_with("past_key_values.") => {
-                    dec_inputs.insert(name.clone(), ort::value::Value::from_array(prefill_past_zero.clone()).map_err(|e| e.to_string())?.upcast());
+                    dec_inputs.insert(
+                        name.clone(),
+                        ort::value::Value::from_array(prefill_past_zero.clone())
+                            .map_err(|e| e.to_string())?
+                            .upcast(),
+                    );
                 }
                 _ => {}
             }
@@ -318,12 +362,13 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
                 .run(dec_inputs)
                 .map_err(|e| format!("Decoder prefill: {}", e))?;
 
-            let val = outputs["logits"].try_extract_tensor::<f32>()
+            let val = outputs["logits"]
+                .try_extract_tensor::<f32>()
                 .map_err(|e| e.to_string())?;
             let (ls, ld) = val;
             let dims: Vec<usize> = ls.iter().map(|&d| d as usize).collect();
-            logits = ndarray::Array::from_shape_vec(dims, ld.to_vec())
-                .map_err(|e| e.to_string())?;
+            logits =
+                ndarray::Array::from_shape_vec(dims, ld.to_vec()).map_err(|e| e.to_string())?;
 
             for name in &sess_decoder.output_names {
                 if let Some(val) = outputs.get(name.as_str()) {
@@ -345,10 +390,10 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
 
     for _step in 0..MAX_NEW_TOKENS {
         let seq_len_logits = logits.shape()[1];
-        let next_logits = logits
+        // Argmax straight from the last-position slice: copying the whole
+        // vocabulary row (~50k f32) per token was pure overhead.
+        let next_token = logits
             .slice(s![.., seq_len_logits - 1, ..])
-            .to_owned();
-        let next_token = next_logits
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
@@ -410,9 +455,11 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
                 "use_cache_branch" => {
                     step_inputs.insert(
                         name.clone(),
-                        ort::value::Value::from_array(ndarray::Array1::<bool>::from_vec(vec![true]))
-                            .map_err(|e| e.to_string())?
-                            .upcast(),
+                        ort::value::Value::from_array(ndarray::Array1::<bool>::from_vec(vec![
+                            true,
+                        ]))
+                        .map_err(|e| e.to_string())?
+                        .upcast(),
                     );
                 }
                 n if n.starts_with("past_key_values.") => {
@@ -440,8 +487,8 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
                 .try_extract_tensor::<f32>()
                 .map_err(|e| e.to_string())?;
             let dims: Vec<usize> = ls.iter().map(|&d| d as usize).collect();
-            let new_logits = ndarray::Array::from_shape_vec(dims, ld.to_vec())
-                .map_err(|e| e.to_string())?;
+            let new_logits =
+                ndarray::Array::from_shape_vec(dims, ld.to_vec()).map_err(|e| e.to_string())?;
 
             let mut updates: Vec<(String, ndarray::ArrayD<f32>)> = Vec::new();
             for (pname, _) in &present_kv {
@@ -577,14 +624,23 @@ impl Florence2Engine {
         let input = input_text.unwrap_or_default();
         let _slot = crate::services::inference_slot::acquire("florence2-detect").await;
         tokio::task::spawn_blocking(move || {
-            Florence2Engine::get().detect(&photo, &task_variant, if input.is_empty() { None } else { Some(&input) })
+            Florence2Engine::get().detect(
+                &photo,
+                &task_variant,
+                if input.is_empty() { None } else { Some(&input) },
+            )
         })
         .await
         .map_err(|e| format!("Florence2 detect panicked: {}", e))?
     }
 
     /// Blocking core for detection/grounding. Prefer `detect_async`.
-    pub fn detect(&self, photo_path: &str, task: &Florence2Task, input_text: Option<&str>) -> Result<Value, String> {
+    pub fn detect(
+        &self,
+        photo_path: &str,
+        task: &Florence2Task,
+        input_text: Option<&str>,
+    ) -> Result<Value, String> {
         if !Path::new(photo_path).exists() {
             return Err(format!("Photo file not found: {}", photo_path));
         }
@@ -606,9 +662,7 @@ impl Florence2Engine {
             Florence2Task::ObjectDetection => {
                 parse_description_with_bboxes(&raw_text, img_w, img_h)
             }
-            Florence2Task::PhraseGrounding => {
-                parse_phrase_grounding(&raw_text, img_w, img_h)
-            }
+            Florence2Task::PhraseGrounding => parse_phrase_grounding(&raw_text, img_w, img_h),
             _ => {
                 return Err(format!("Task {:?} is not a detection task", task));
             }
@@ -616,7 +670,9 @@ impl Florence2Engine {
 
         info!(
             "[Florence2] {} detected {} instances ({:.1}s)",
-            task.as_str(), instances.len(), elapsed
+            task.as_str(),
+            instances.len(),
+            elapsed
         );
 
         Ok(serde_json::json!({
@@ -677,7 +733,7 @@ fn tokenize_raw(text: &str) -> Vec<Token> {
                 tokens.push(Token::Text(segment.to_string()));
             }
         }
-        let val: i64 = m.as_str()[5..m.as_str().len()-1].parse().unwrap_or(0);
+        let val: i64 = m.as_str()[5..m.as_str().len() - 1].parse().unwrap_or(0);
         tokens.push(Token::Loc(val));
         last_end = m.end();
     }
@@ -821,11 +877,26 @@ mod tests {
     #[test]
     fn inspect_florence2_tokenization() {
         if let Ok(tok) = load_tokenizer() {
-            for task in &["<CAPTION>", "<DETAILED_CAPTION>", "<MORE_DETAILED_CAPTION>", "<OD>"] {
+            for task in &[
+                "<CAPTION>",
+                "<DETAILED_CAPTION>",
+                "<MORE_DETAILED_CAPTION>",
+                "<OD>",
+            ] {
                 let e_true = tok.encode(*task, true).unwrap();
                 let e_false = tok.encode(*task, false).unwrap();
-                eprintln!("[tok test] '{}' with special: ids={:?}, tokens={:?}", task, e_true.get_ids(), e_true.get_tokens());
-                eprintln!("[tok test] '{}' without special: ids={:?}, tokens={:?}", task, e_false.get_ids(), e_false.get_tokens());
+                eprintln!(
+                    "[tok test] '{}' with special: ids={:?}, tokens={:?}",
+                    task,
+                    e_true.get_ids(),
+                    e_true.get_tokens()
+                );
+                eprintln!(
+                    "[tok test] '{}' without special: ids={:?}, tokens={:?}",
+                    task,
+                    e_false.get_ids(),
+                    e_false.get_tokens()
+                );
             }
             for id in 51260..51289 {
                 if let Some(tok_str) = tok.id_to_token(id) {
@@ -858,11 +929,12 @@ mod tests {
             .save_with_format(&path, image::ImageFormat::Png)
             .unwrap();
 
-        let test_file = if Path::new("/home/chotaxdon/Pictures/Camera/1766720356892 (Edited).jpg").exists() {
-            "/home/chotaxdon/Pictures/Camera/1766720356892 (Edited).jpg".to_string()
-        } else {
-            path.to_str().unwrap().to_string()
-        };
+        let test_file =
+            if Path::new("/home/chotaxdon/Pictures/Camera/1766720356892 (Edited).jpg").exists() {
+                "/home/chotaxdon/Pictures/Camera/1766720356892 (Edited).jpg".to_string()
+            } else {
+                path.to_str().unwrap().to_string()
+            };
 
         for task in &["<CAPTION>", "<DETAILED_CAPTION>", "<MORE_DETAILED_CAPTION>"] {
             eprintln!("\n=== Testing task: {} ===", task);

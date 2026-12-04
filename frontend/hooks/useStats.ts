@@ -31,30 +31,34 @@ const useStatsStore = create<StatsState>((set, get) => ({
   fetchStats: async () => {
     if (get().isLoading) return;
     set({ isLoading: true, error: null });
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        const response = await fetch(`${API_BASE}/api/v1/photos/stats`);
-        if (response.ok) {
-          const data = await response.json();
-          set({ stats: data, error: null });
+    try {
+      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        try {
+          const response = await fetch(`${API_BASE}/api/v1/photos/stats`);
+          if (response.ok) {
+            const data = await response.json();
+            set({ stats: data, error: null });
+            return;
+          }
+          if (response.status >= 500 && attempt < MAX_RETRIES) {
+            await new Promise(r => setTimeout(r, BASE_DELAY_MS * Math.pow(1.5, attempt)));
+            continue;
+          }
+          throw new Error(`Failed to fetch statistics: ${response.status}`);
+        } catch (e) {
+          if (attempt < MAX_RETRIES && isConnectionError(e)) {
+            await new Promise(r => setTimeout(r, BASE_DELAY_MS * Math.pow(1.5, attempt)));
+            continue;
+          }
+          console.error('Failed to fetch photo stats:', e);
+          set({ error: e instanceof Error ? e : new Error(String(e)) });
           return;
         }
-        if (response.status >= 500 && attempt < MAX_RETRIES) {
-          await new Promise(r => setTimeout(r, BASE_DELAY_MS * Math.pow(1.5, attempt)));
-          continue;
-        }
-        throw new Error(`Failed to fetch statistics: ${response.status}`);
-      } catch (e) {
-        if (attempt < MAX_RETRIES && isConnectionError(e)) {
-          await new Promise(r => setTimeout(r, BASE_DELAY_MS * Math.pow(1.5, attempt)));
-          continue;
-        }
-        console.error('Failed to fetch photo stats:', e);
-        set({ error: e instanceof Error ? e : new Error(String(e)) });
-        return;
       }
+    } finally {
+      // Always release the in-flight lock so later calls are not dropped.
+      set({ isLoading: false });
     }
-    set({ isLoading: false });
   }
 }));
 

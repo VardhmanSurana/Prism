@@ -107,9 +107,7 @@ impl LanBeaconService {
             warn!("Failed to enable broadcast on LAN beacon socket: {}", e);
         }
 
-        let target: SocketAddr = format!("255.255.255.255:{}", BEACON_PORT)
-            .parse()
-            .unwrap();
+        let target: SocketAddr = format!("255.255.255.255:{}", BEACON_PORT).parse().unwrap();
 
         loop {
             let packet = BeaconPacket {
@@ -146,7 +144,9 @@ impl LanBeaconService {
             match socket.recv_from(&mut buf).await {
                 Ok((len, src_addr)) => {
                     if let Ok(packet) = serde_json::from_slice::<BeaconPacket>(&buf[..len]) {
-                        if packet.packet_type == "prism_beacon" && packet.peer_id != self.local_peer_id {
+                        if packet.packet_type == "prism_beacon"
+                            && packet.peer_id != self.local_peer_id
+                        {
                             let peer = DiscoveredPeer {
                                 peer_id: packet.peer_id.clone(),
                                 hostname: packet.hostname,

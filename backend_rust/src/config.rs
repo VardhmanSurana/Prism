@@ -16,6 +16,8 @@ pub struct Config {
     pub map_cache_dir: PathBuf,
     /// Thumbnail quality preset: "fast" (60%/256px), "balanced" (85%/400px), "quality" (95%/800px).
     pub thumb_quality: String,
+    /// Thumbnail storage format: "jpeg" (default) or "webp".
+    pub thumb_format: String,
 }
 
 impl Config {
@@ -50,8 +52,10 @@ impl Config {
         let api_key = env::var("API_KEY").ok();
 
         // GPU mode mirrors Python's settings.GPU_MODE ("cuda" | "rocm" | "sycl" | "vulkan" | "cpu").
-        // "cpu" disables llama-server GPU flags (-ngl 0, no flash-attn).
-        let gpu_mode = env::var("GPU_MODE").unwrap_or_else(|_| "cuda".to_string());
+        // Unset means "auto": CUDA when the driver and required libraries are
+        // usable, CPU otherwise. Resolved once so llama-server and ONNX agree.
+        let gpu_mode = env::var("GPU_MODE").unwrap_or_else(|_| "auto".to_string());
+        let gpu_mode = crate::services::hardware::resolve_gpu_mode(&gpu_mode);
 
         // Model files live under backend_rust/models (llama GGUFs, PaddleOCR,
         // ONNX models). Overridable via MODELS_DIR.
@@ -100,6 +104,7 @@ impl Config {
             plugins_dir,
             map_cache_dir,
             thumb_quality: "balanced".to_string(),
+            thumb_format: "jpeg".to_string(),
         }
     }
 }
@@ -119,7 +124,7 @@ impl Default for Config {
             plugins_dir: PathBuf::from("plugins"),
             map_cache_dir: PathBuf::from("map_cache"),
             thumb_quality: "balanced".to_string(),
+            thumb_format: "jpeg".to_string(),
         }
     }
 }
-

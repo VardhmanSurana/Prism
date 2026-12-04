@@ -30,7 +30,188 @@ pub struct ExpandDirectoryRequest {
     pub file_path: String,
 }
 
-/// upload_photo - Performs upload photo.
+/// True when the path contains a `..` component (traversal attempt).
+fn has_parent_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+/// Media extension (lowercase, without the dot) from the importer allowlist.
+fn allowed_media_extension(path: &Path) -> Option<String> {
+    let ext = crate::services::importer::file_extension(path);
+    if crate::services::importer::IMAGE_EXTS.contains(&ext.as_str())
+        || crate::services::importer::VIDEO_EXTS.contains(&ext.as_str())
+    {
+        Some(ext)
+    } else {
+        None
+    }
+}
+
+/// Reduce a client-supplied filename stem to a safe token. Never returns an
+/// empty string or a path separator.
+fn sanitized_file_stem(stem: &str) -> String {
+    let cleaned: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('_');
+    if cleaned.is_empty() {
+        "edited".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// Resolve and validate the on-disk target for an `upload_blob` request.
+///
+/// `original_path` and `save_as_path` are client-controlled, so both are
+/// funnelled through the library allowlist (`safe_resolve_library_path`):
+/// configured roots, registered external locations and registered photos,
+/// with sensitive extensions rejected. A save-as target that does not exist
+/// yet is gated on its (existing) parent directory, and the final filename is
+/// generated server-side from an allowed media extension.
+async fn resolve_blob_target_path(
+    state: &Arc<AppState>,
+    original_path: &str,
+    is_save_as: bool,
+    save_as_path: Option<&str>,
+) -> Result<PathBuf, (StatusCode, String)> {
+    let original_raw = Path::new(original_path);
+    if original_path.trim().is_empty() || has_parent_component(original_raw) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid original_path".to_string()));
+    }
+
+    // In-place edits overwrite the original, so it must be a real media file
+    // inside a registered root.
+    let original = crate::routes::photos::safe_resolve_library_path(original_path, state).await?;
+    if !original.is_file() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "original_path is not a file".to_string(),
+        ));
+    }
+    if allowed_media_extension(&original).is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "original_path is not a supported media file".to_string(),
+        ));
+    }
+
+    if !is_save_as {
+        return Ok(original);
+    }
+
+    let requested = save_as_path.map(str::trim).filter(|s| !s.is_empty());
+    let target = match requested {
+        // No name supplied: save next to the original (already validated).
+        None => {
+            let parent = original.parent().unwrap_or_else(|| Path::new("."));
+            let stem = sanitized_file_stem(
+                original
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("edited"),
+            );
+            let ext = allowed_media_extension(&original).unwrap_or_else(|| "jpg".to_string());
+            parent.join(format!("{stem}_edited_{}.{ext}", Utc::now().timestamp()))
+        }
+        Some(raw) => {
+            let requested_path = Path::new(raw);
+            if has_parent_component(requested_path) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "save_as_path must not contain '..'".to_string(),
+                ));
+            }
+            if requested_path.is_absolute() {
+                // Absolute targets are only accepted when their parent
+                // directory is an allowed root (checked below).
+                requested_path.to_path_buf()
+            } else {
+                // Relative names stay next to the validated original.
+                original
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(requested_path)
+            }
+        }
+    };
+
+    // The client-supplied name is never trusted for the bytes written: keep
+    // only its stem as a sanitized token and require an allowed media
+    // extension (existing targets must also be media).
+    let extension = match allowed_media_extension(&target) {
+        Some(ext) => ext,
+        None if target.extension().is_none() => {
+            allowed_media_extension(&original).unwrap_or_else(|| "jpg".to_string())
+        }
+        None => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "save_as_path must use a supported media extension".to_string(),
+            ))
+        }
+    };
+    let stem = sanitized_file_stem(
+        target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("edited"),
+    );
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "save_as_path has no parent directory".to_string(),
+        ))?;
+
+    // Existing targets must themselves live in an allowed root.
+    if target.exists() {
+        let canonical =
+            crate::routes::photos::safe_resolve_library_path(&target.to_string_lossy(), state)
+                .await?;
+        if !canonical.is_file() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "save_as_path is not a file".to_string(),
+            ));
+        }
+        return Ok(canonical);
+    }
+
+    // New target: the parent must be the original's folder (the "save next to
+    // the original" case, authorised by the registered photo) or an allowed
+    // root. Canonicalization keeps symlinked parents from escaping either.
+    let parent_canonical = parent
+        .canonicalize()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let original_parent = original.parent().unwrap_or_else(|| Path::new("."));
+    if !parent_canonical.starts_with(original_parent) {
+        crate::routes::photos::safe_resolve_library_path(
+            &parent_canonical.to_string_lossy(),
+            state,
+        )
+        .await?;
+    }
+    let mut final_path = parent_canonical.join(format!("{stem}.{extension}"));
+    if final_path.exists() {
+        final_path = parent_canonical.join(format!(
+            "{stem}_{}.{extension}",
+            Utc::now().timestamp_millis()
+        ));
+    }
+    Ok(final_path)
+}
+
+/// upload_photo - Performs upload photo (JSON path, multipart form-data, or raw binary).
 pub async fn upload_photo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -43,142 +224,187 @@ pub async fn upload_photo(
 
     // JSON branch: index an existing on-disk file in place.
     if content_type.contains("application/json") {
-        let payload: UploadJsonPayload = serde_json::from_slice(&body)
-            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid JSON payload: {}", e)))?;
+        let payload: UploadJsonPayload = serde_json::from_slice(&body).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Invalid JSON payload: {}", e),
+            )
+        })?;
 
-        let raw_path = payload
-            .file_path
-            .or(payload.path)
-            .ok_or((StatusCode::BAD_REQUEST, "Missing file_path in payload".to_string()))?;
+        let raw_path = payload.file_path.or(payload.path).ok_or((
+            StatusCode::BAD_REQUEST,
+            "Missing file_path in payload".to_string(),
+        ))?;
 
-        // Shared in-place indexing flow (dedupe, EXIF, thumbnail, AI enqueue).
-        let (photo, _newly_imported) = crate::services::importer::import_file(&state, Path::new(&raw_path))
-            .await
-            .map_err(|e| {
-                if e.starts_with("File not found") {
-                    (StatusCode::NOT_FOUND, e)
-                } else {
-                    (StatusCode::INTERNAL_SERVER_ERROR, e)
-                }
-            })?;
+        tracing::info!("Importing media path: {}", raw_path);
+        let (photo, newly_imported) =
+            crate::services::importer::import_file_checked(&state, Path::new(&raw_path))
+                .await
+                .map_err(|e| {
+                    tracing::warn!("Failed to import path '{}': {}", raw_path, e);
+                    if e.starts_with("File not found") {
+                        (StatusCode::NOT_FOUND, e)
+                    } else if e.starts_with("Access denied") {
+                        (StatusCode::FORBIDDEN, e)
+                    } else if e.starts_with("Invalid path") || e.starts_with("Not a") {
+                        (StatusCode::BAD_REQUEST, e)
+                    } else {
+                        (StatusCode::INTERNAL_SERVER_ERROR, e)
+                    }
+                })?;
+
+        tracing::info!(
+            "Import photo success: id={}, uuid={:?}, newly_imported={}, path={}",
+            photo.id,
+            photo.uuid,
+            newly_imported,
+            photo.path
+        );
         return Ok(Json(photo));
     }
 
-    // Blob upload branch: write the body to the uploads dir.
-    let upload_filename = format!("upload_{}.jpg", chrono::Utc::now().timestamp_millis());
-    fs::create_dir_all(&state.config.upload_dir).ok();
+    // Multipart branch: extract file payload from FormData
+    if content_type.contains("multipart/form-data") {
+        let boundary = multer::parse_boundary(content_type).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Invalid multipart boundary: {}", e),
+            )
+        })?;
+        let stream = futures::stream::once(futures::future::ready(Ok::<_, std::io::Error>(body)));
+        let mut mp = multer::Multipart::new(stream, boundary);
+
+        let mut file_bytes: Option<Bytes> = None;
+        let mut original_filename: Option<String> = None;
+
+        while let Ok(Some(field)) = mp.next_field().await {
+            let name = field.name().unwrap_or("").to_string();
+            if name == "file" {
+                if let Some(fn_str) = field.file_name() {
+                    original_filename = Some(fn_str.to_string());
+                }
+                file_bytes = field.bytes().await.ok();
+                break;
+            }
+        }
+
+        let bytes = file_bytes.ok_or((
+            StatusCode::BAD_REQUEST,
+            "Missing 'file' field in multipart payload".to_string(),
+        ))?;
+        if bytes.is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Uploaded file is empty".to_string(),
+            ));
+        }
+
+        let orig_name = original_filename.as_deref().unwrap_or("upload.jpg");
+        let ext = Path::new(orig_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("jpg")
+            .to_lowercase();
+        let safe_ext = if crate::services::importer::IMAGE_EXTS.contains(&ext.as_str())
+            || crate::services::importer::VIDEO_EXTS.contains(&ext.as_str())
+        {
+            ext
+        } else {
+            "jpg".to_string()
+        };
+
+        let upload_filename = format!(
+            "upload_{}_{}.{}",
+            chrono::Utc::now().timestamp_millis(),
+            &Uuid::new_v4().to_string()[..8],
+            safe_ext
+        );
+        fs::create_dir_all(&state.config.upload_dir).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to create upload dir: {}", e),
+            )
+        })?;
+        let target_path = state.config.upload_dir.join(&upload_filename);
+        fs::write(&target_path, &bytes).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to write uploaded file: {}", e),
+            )
+        })?;
+
+        tracing::info!(
+            "Received multipart upload, saved to {}",
+            target_path.display()
+        );
+        let (photo, newly_imported) = crate::services::importer::import_file(&state, &target_path)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to index uploaded file: {}", e),
+                )
+            })?;
+
+        tracing::info!(
+            "Multipart upload indexed photo id={}, newly_imported={}",
+            photo.id,
+            newly_imported
+        );
+        return Ok(Json(photo));
+    }
+
+    // Raw binary blob upload branch: write the body to the uploads dir.
+    let ext = if content_type.contains("png") {
+        "png"
+    } else if content_type.contains("webp") {
+        "webp"
+    } else if content_type.contains("gif") {
+        "gif"
+    } else if content_type.contains("mp4") {
+        "mp4"
+    } else {
+        "jpg"
+    };
+
+    let upload_filename = format!(
+        "upload_{}_{}.{}",
+        chrono::Utc::now().timestamp_millis(),
+        &Uuid::new_v4().to_string()[..8],
+        ext
+    );
+    fs::create_dir_all(&state.config.upload_dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to create upload dir: {}", e),
+        )
+    })?;
     let target_path = state.config.upload_dir.join(&upload_filename);
-    fs::write(&target_path, body).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    fs::write(&target_path, &body).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to write uploaded file: {}", e),
+        )
+    })?;
 
-    let filename = target_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "photo.jpg".to_string());
-
-    let abs_path_str = target_path.to_string_lossy().to_string();
-    let file_size = fs::metadata(&target_path).map(|m| m.len() as i64).ok();
-
-    if let Ok(Some(mut existing)) = sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE path = ?")
-        .bind(&abs_path_str)
-        .fetch_optional(&state.db)
+    tracing::info!(
+        "Received raw binary upload, saved to {}",
+        target_path.display()
+    );
+    let (photo, newly_imported) = crate::services::importer::import_file(&state, &target_path)
         .await
-    {
-        let sz = existing.file_size.or(file_size);
-        if existing.uuid.is_none() || existing.file_size.is_none() {
-            let u = existing.uuid.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
-            sqlx::query("UPDATE photos SET uuid = ?, file_size = ? WHERE id = ?")
-                .bind(&u)
-                .bind(sz)
-                .bind(existing.id)
-                .execute(&state.db)
-                .await
-                .ok();
-            existing.uuid = Some(u);
-            existing.file_size = sz;
-        }
-        let p_key = existing.uuid.as_deref().unwrap_or(&existing.id.to_string()).to_string();
-        existing.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
-        if existing.date_taken.is_none() {
-            existing.date_taken = Some(Utc::now());
-        }
-        return Ok(Json(existing));
-    }
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to index uploaded file: {}", e),
+            )
+        })?;
 
-    let img_info = get_image_info(&target_path).unwrap_or_else(|_| crate::services::thumbnail::ImageInfo {
-        width: 1920,
-        height: 1080,
-        aspect_ratio: 1.77,
-    });
-    let exif = extract_exif(&target_path);
-    let now_str = Utc::now().to_rfc3339();
-    let new_uuid = Uuid::new_v4().to_string();
-
-    let id = sqlx::query(
-        r#"
-        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'image/jpeg', ?)
-        "#
-    )
-    .bind(&new_uuid)
-    .bind(&filename)
-    .bind(&abs_path_str)
-    .bind(img_info.width as i32)
-    .bind(img_info.height as i32)
-    .bind(img_info.aspect_ratio)
-    .bind(&exif.make)
-    .bind(&exif.model)
-    .bind(&exif.iso)
-    .bind(&exif.focal_length)
-    .bind(&now_str)
-    .bind(&now_str)
-    .bind(&now_str)
-    .bind(file_size)
-    .execute(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .last_insert_rowid();
-
-    let mut photo = sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE id = ?")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let p_key = photo.uuid.as_deref().unwrap_or(&photo.id.to_string()).to_string();
-    photo.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
-
-    if photo.date_taken.is_none() {
-        photo.date_taken = Some(Utc::now());
-    }
-    if photo.date.is_none() {
-        photo.date = photo.date_taken;
-    }
-
-    crate::services::webhooks::WebhookService::dispatch_event(
-        &state.db,
-        "photo.imported",
-        serde_json::json!({
-            "id": photo.id,
-            "uuid": photo.uuid,
-            "filename": photo.filename,
-            "path": photo.path
-        }),
-    )
-    .await;
-
-    // Pre-generate thumbnail in background so grid loads instantly
-    let src_path = target_path.clone();
-    let thumb_dir = state.config.thumbnails_dir.clone();
-    let photo_id = photo.id;
-    let thumb_quality = state.config.thumb_quality.clone();
-    tokio::task::spawn_blocking(move || {
-        let _ = crate::services::thumbnail::generate_thumbnail(&src_path, &thumb_dir, photo_id, 400, Some(&thumb_quality));
-    });
-
-    // Enqueue for 4-stage AI processing
-    crate::services::worker::enqueue_photo(&state.db, photo.id).await;
-    state.worker.notify.notify_one();
-
+    tracing::info!(
+        "Raw upload indexed photo id={}, newly_imported={}",
+        photo.id,
+        newly_imported
+    );
     Ok(Json(photo))
 }
 
@@ -207,47 +433,39 @@ pub async fn upload_blob(
     }
 
     let bytes = file_bytes.ok_or((StatusCode::BAD_REQUEST, "Missing file".to_string()))?;
-    let orig = original_path.ok_or((StatusCode::BAD_REQUEST, "Missing original_path".to_string()))?;
+    let orig =
+        original_path.ok_or((StatusCode::BAD_REQUEST, "Missing original_path".to_string()))?;
 
-    let target_path_str = if is_save_as {
-        if let Some(sp) = save_as_path {
-            sp
-        } else {
-            let path_buf = PathBuf::from(&orig);
-            let parent = path_buf.parent().unwrap_or_else(|| std::path::Path::new("."));
-            let file_stem = path_buf.file_stem().and_then(|s| s.to_str()).unwrap_or("edited");
-            let ext = path_buf.extension().and_then(|s| s.to_str()).unwrap_or("jpg");
-            parent.join(format!("{}_edited_{}.{}", file_stem, Utc::now().timestamp(), ext)).to_string_lossy().to_string()
-        }
-    } else {
-        orig.clone()
-    };
+    // Both paths are client-supplied: never write them verbatim.
+    let target_path =
+        resolve_blob_target_path(&state, &orig, is_save_as, save_as_path.as_deref()).await?;
 
-    let target_path = PathBuf::from(&target_path_str);
-    if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent).ok();
-    }
+    fs::write(&target_path, bytes)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    fs::write(&target_path, bytes).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let filename = target_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "edited.jpg".to_string());
+    let filename = target_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "edited.jpg".to_string());
     let abs_path_str = target_path.to_string_lossy().to_string();
     let file_size = fs::metadata(&target_path).map(|m| m.len() as i64).ok();
 
-    let img_info = get_image_info(&target_path).unwrap_or_else(|_| crate::services::thumbnail::ImageInfo {
-        width: 1920,
-        height: 1080,
-        aspect_ratio: 1.77,
-    });
+    let img_info =
+        get_image_info(&target_path).unwrap_or_else(|_| crate::services::thumbnail::ImageInfo {
+            width: 1920,
+            height: 1080,
+            aspect_ratio: 1.77,
+        });
     let exif = extract_exif(&target_path);
     let now_str = Utc::now().to_rfc3339();
 
     let new_uuid = Uuid::new_v4().to_string();
 
-    if let Ok(Some(mut existing)) = sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE path = ?")
-        .bind(&abs_path_str)
-        .fetch_optional(&state.db)
-        .await
+    if let Ok(Some(mut existing)) =
+        sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE path = ?")
+            .bind(&abs_path_str)
+            .fetch_optional(&state.db)
+            .await
     {
         // Remove old cached thumbnails so they regenerate with the newly edited image
         if let Ok(entries) = fs::read_dir(&state.config.thumbnails_dir) {
@@ -279,7 +497,11 @@ pub async fn upload_blob(
         existing.hash = Some(new_hash.clone());
         existing.file_size = file_size;
 
-        let p_key = existing.uuid.as_deref().unwrap_or(&existing.id.to_string()).to_string();
+        let p_key = existing
+            .uuid
+            .as_deref()
+            .unwrap_or(&existing.id.to_string())
+            .to_string();
         existing.url = Some(format!("/api/v1/photos/{}/thumbnail?h={}", p_key, new_hash));
         return Ok(Json(existing));
     }
@@ -315,7 +537,11 @@ pub async fn upload_blob(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let p_key = photo.uuid.as_deref().unwrap_or(&photo.id.to_string()).to_string();
+    let p_key = photo
+        .uuid
+        .as_deref()
+        .unwrap_or(&photo.id.to_string())
+        .to_string();
     photo.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
 
     // Pre-generate thumbnail in background for newly saved blob
@@ -324,7 +550,13 @@ pub async fn upload_blob(
     let photo_id = photo.id;
     let thumb_quality = state.config.thumb_quality.clone();
     tokio::task::spawn_blocking(move || {
-        let _ = crate::services::thumbnail::generate_thumbnail(&src_path, &thumb_dir, photo_id, 400, Some(&thumb_quality));
+        let _ = crate::services::thumbnail::generate_thumbnail(
+            &src_path,
+            &thumb_dir,
+            photo_id,
+            400,
+            Some(&thumb_quality),
+        );
     });
 
     // Enqueue for 4-stage AI processing
@@ -334,22 +566,82 @@ pub async fn upload_blob(
     Ok(Json(photo))
 }
 
-/// expand_directory - Performs expand directory.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_traversal_components_are_detected() {
+        assert!(has_parent_component(Path::new("../etc/passwd")));
+        assert!(has_parent_component(Path::new("uploads/../../etc/passwd")));
+        assert!(has_parent_component(Path::new("/tmp/a/../b.jpg")));
+        assert!(!has_parent_component(Path::new("/tmp/photo.jpg")));
+        assert!(!has_parent_component(Path::new("nested/photo.jpg")));
+    }
+
+    #[test]
+    fn filename_stems_are_sanitized_server_side() {
+        assert_eq!(sanitized_file_stem("holiday photo"), "holiday_photo");
+        assert_eq!(sanitized_file_stem("../../etc/passwd"), "etc_passwd");
+        assert_eq!(sanitized_file_stem(".."), "edited");
+        assert_eq!(sanitized_file_stem(""), "edited");
+        assert!(!sanitized_file_stem("a/b\\c").contains('/'));
+    }
+
+    #[test]
+    fn only_allowlisted_media_extensions_pass() {
+        assert_eq!(
+            allowed_media_extension(Path::new("photo.JPG")),
+            Some("jpg".to_string())
+        );
+        assert_eq!(
+            allowed_media_extension(Path::new("clip.mp4")),
+            Some("mp4".to_string())
+        );
+        assert_eq!(allowed_media_extension(Path::new("evil.sh")), None);
+        assert_eq!(allowed_media_extension(Path::new("prism.db")), None);
+        assert_eq!(allowed_media_extension(Path::new("no_extension")), None);
+    }
+}
+
+/// expand_directory - Recursively scans a directory for importable media files.
 pub async fn expand_directory(
     Json(payload): Json<ExpandDirectoryRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let folder_path = PathBuf::from(&payload.file_path);
+    let folder_path = crate::services::importer::expand_tilde(&payload.file_path);
     if !folder_path.exists() {
         return Err((StatusCode::NOT_FOUND, "Path not found on disk".to_string()));
     }
-    if !folder_path.is_dir() {
-        return Err((StatusCode::BAD_REQUEST, "Path is not a directory".to_string()));
+    let canonical = folder_path.canonicalize().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid directory path: {}", e),
+        )
+    })?;
+
+    if !canonical.is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Path is not a directory".to_string(),
+        ));
+    }
+    if crate::services::importer::is_sensitive_path(&canonical) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access denied: sensitive directory".to_string(),
+        ));
     }
 
     // Shared recursive walker (same rules as the watch-folder indexer:
     // skips hidden entries and vault/backup artifacts).
     let mut media_files = Vec::new();
-    crate::services::importer::collect_media_files_public(&folder_path, &mut media_files);
+    crate::services::importer::collect_media_files_public(&canonical, &mut media_files);
+
+    tracing::info!(
+        "Expanded directory '{}' into {} media files",
+        canonical.display(),
+        media_files.len()
+    );
 
     Ok(Json(json!({
         "files": media_files
@@ -373,23 +665,42 @@ pub async fn import_from_url(
 ) -> Result<Json<Photo>, (StatusCode, String)> {
     let raw_url = payload.url.trim();
     if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
-        return Err((StatusCode::BAD_REQUEST, "URL must start with http:// or https://".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "URL must start with http:// or https://".to_string(),
+        ));
     }
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create HTTP client: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to create HTTP client: {}", e),
+            )
+        })?;
 
     let res = client
         .get(raw_url)
-        .header("User-Agent", "Mozilla/5.0 (compatible; Prism/1.0; +https://prism.local)")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (compatible; Prism/1.0; +https://prism.local)",
+        )
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed to fetch URL: {}", e)))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Failed to fetch URL: {}", e),
+            )
+        })?;
 
     if !res.status().is_success() {
-        return Err((StatusCode::BAD_GATEWAY, format!("Remote server returned status {}", res.status())));
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("Remote server returned status {}", res.status()),
+        ));
     }
 
     let content_type = res
@@ -428,21 +739,32 @@ pub async fn import_from_url(
         "jpg"
     };
 
-    let bytes = res
-        .bytes()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed to download image bytes: {}", e)))?;
+    let bytes = res.bytes().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Failed to download image bytes: {}", e),
+        )
+    })?;
 
     if bytes.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Downloaded file is empty".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Downloaded file is empty".to_string(),
+        ));
     }
 
     let uuid_str = Uuid::new_v4().to_string();
-    let filename = format!("web_import_{}_{}.{}", Utc::now().timestamp_millis(), &uuid_str[..8], ext);
+    let filename = format!(
+        "web_import_{}_{}.{}",
+        Utc::now().timestamp_millis(),
+        &uuid_str[..8],
+        ext
+    );
     fs::create_dir_all(&state.config.upload_dir).ok();
     let target_path = state.config.upload_dir.join(&filename);
 
-    fs::write(&target_path, &bytes).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    fs::write(&target_path, &bytes)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let abs_path_str = target_path.to_string_lossy().to_string();
     let file_size = Some(bytes.len() as i64);
@@ -454,11 +776,12 @@ pub async fn import_from_url(
         format!("image/{}", if ext == "jpg" { "jpeg" } else { ext })
     };
 
-    let img_info = get_image_info(&target_path).unwrap_or_else(|_| crate::services::thumbnail::ImageInfo {
-        width: 1920,
-        height: 1080,
-        aspect_ratio: 1.77,
-    });
+    let img_info =
+        get_image_info(&target_path).unwrap_or_else(|_| crate::services::thumbnail::ImageInfo {
+            width: 1920,
+            height: 1080,
+            aspect_ratio: 1.77,
+        });
     let exif = extract_exif(&target_path);
     let now_str = Utc::now().to_rfc3339();
 
@@ -495,7 +818,11 @@ pub async fn import_from_url(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let p_key = photo.uuid.as_deref().unwrap_or(&photo.id.to_string()).to_string();
+    let p_key = photo
+        .uuid
+        .as_deref()
+        .unwrap_or(&photo.id.to_string())
+        .to_string();
     photo.url = Some(format!("/api/v1/photos/{}/thumbnail", p_key));
     if is_video {
         photo.animated_url = Some(format!("/api/v1/photos/{}/animated", p_key));
@@ -529,12 +856,28 @@ pub async fn import_from_url(
     let thumb_quality = state.config.thumb_quality.clone();
     tokio::task::spawn_blocking(move || {
         let result = if is_video {
-            crate::services::video_thumb::generate_video_thumbnail(&src_path, &thumb_dir, photo_id, 400, Some(&thumb_quality))
+            crate::services::video_thumb::generate_video_thumbnail(
+                &src_path,
+                &thumb_dir,
+                photo_id,
+                400,
+                Some(&thumb_quality),
+            )
         } else {
-            crate::services::thumbnail::generate_thumbnail(&src_path, &thumb_dir, photo_id, 400, Some(&thumb_quality))
+            crate::services::thumbnail::generate_thumbnail(
+                &src_path,
+                &thumb_dir,
+                photo_id,
+                400,
+                Some(&thumb_quality),
+            )
         };
         if let Err(err) = result {
-            tracing::warn!("Thumbnail generation failed for photo {}: {}", photo_id, err);
+            tracing::warn!(
+                "Thumbnail generation failed for photo {}: {}",
+                photo_id,
+                err
+            );
         }
     });
 
@@ -544,4 +887,3 @@ pub async fn import_from_url(
 
     Ok(Json(photo))
 }
-

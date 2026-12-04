@@ -3,7 +3,7 @@
  * Shows the source video being edited + assets imported for this project.
  */
 import React, { useState, useCallback, useRef, useMemo } from 'react';
-import { API_BASE, resolveUrl } from '@/constants';
+import { API_BASE, resolveUrl, withMediaToken } from '@/constants';
 import { useNLEStore, type ProjectAsset } from '@/store/nleStore';
 import { formatDuration } from '@/utils/formatDuration';
 
@@ -351,7 +351,7 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ isOpen, coverPhoto }) 
                 : asset.thumbnailUrl
                 ? resolveUrl(asset.thumbnailUrl)
                 : asset.id
-                ? `${API_BASE}/api/v1/photos/${asset.id}/thumbnail`
+                ? withMediaToken(`${API_BASE}/api/v1/photos/${asset.id}/thumbnail`)
                 : asset.path
                 ? resolveUrl(asset.path)
                 : '';
@@ -423,7 +423,7 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ isOpen, coverPhoto }) 
                 : asset.thumbnailUrl
                 ? resolveUrl(asset.thumbnailUrl)
                 : asset.id
-                ? `${API_BASE}/api/v1/photos/${asset.id}/thumbnail`
+                ? withMediaToken(`${API_BASE}/api/v1/photos/${asset.id}/thumbnail`)
                 : asset.path
                 ? resolveUrl(asset.path)
                 : '';

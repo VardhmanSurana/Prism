@@ -183,9 +183,42 @@ feat(scope): description
 | `DATABASE_URL` | `sqlite://prism.db` | SQLite database URL |
 | `UPLOAD_DIR` | `uploads` | Media upload directory |
 | `THUMBNAILS_DIR` | `thumbnails` | Thumbnail storage |
-| `API_KEY` | *(empty)* | Optional API key |
-| `GPU_MODE` | `cpu` | GPU mode (cpu/cuda/metal) |
+| `API_KEY` | *(empty)* | Seeds the optional `X-API-Key` credential |
+| `PRISM_ADMIN_USERNAME` | *(empty)* | With the password below, creates the admin at boot |
+| `PRISM_ADMIN_PASSWORD` | *(empty)* | Only honoured while the `users` table is empty |
+| `PRISM_RESET_ADMIN_PASSWORD` | *(empty)* | Forces the first admin's password and revokes its sessions |
+| `GPU_MODE` | `auto` | GPU mode (auto/cpu/cuda/rocm/sycl/vulkan/metal) |
 | `RUST_LOG` | `info` | Log level |
+
+## Authentication Gotchas
+
+Clients on the machine running the server are trusted without a credential; everyone else signs
+in. Details are in [`docs/SECURITY.md`](docs/SECURITY.md); these are the ways to break it by
+accident:
+
+- `auth_gate_layer` in `routes/mod.rs` is the **only** credential decision point and it sits on
+  the outer router. Do not attach an auth `.layer()` to a sub-router: paths there are already
+  stripped of `/api/v1`, so `/login` and `/api/v1/login` cannot be told apart.
+- **A new root-level route is open by default.** Coverage is deny-by-prefix (`GATED_PREFIXES`), so
+  anything mounted outside `/api/v1` must be added there. `test_gate_covers_all_registered_routes`
+  fails when a representative path stops 401-ing from a remote peer.
+- `X-Forwarded-For` may only **remove** loopback trust, never grant it. Keep it that way; a
+  reverse proxy makes every browser look like the server otherwise.
+- The `TraceLayer` uses `uri.path()` deliberately. Reverting to `DefaultMakeSpan` writes media
+  credentials from `?auth_token=` into `backend.log`.
+- Password hashing is Argon2id at crate defaults and must run in `spawn_blocking` — on the async
+  core it stalls every in-flight request.
+- In `cargo test`, a request with no `ConnectInfo` extension counts as loopback and passes the
+  gate. To exercise the remote path, add
+  `.extension(ConnectInfo(SocketAddr::new(addr, port)))`; `test_remote_caller_is_challenged_on_library_data`
+  and the `auth_tests` helpers show the pattern.
+- Frontend: **do not add credential headers at call sites.** `services/apiFetch.ts` wraps
+  `fetch`/`EventSource` once at boot. Build media URLs with `resolveUrl`/`photoSrc` from
+  `constants.ts` so `?auth_token=` is appended; a raw `${API_BASE}/...` string in an `<img src>`
+  works on loopback and 401s everywhere else. `services/authTokens.ts` must stay a leaf —
+  `constants.ts` imports it, so any import back through the graph is a cycle.
+- Anonymous share links (`/shares/{token}`, `/share/:token`) must not receive a token. Adding one
+  hands a stranger's browser the library key.
 
 ## Common Tasks
 

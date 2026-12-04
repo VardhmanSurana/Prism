@@ -53,7 +53,7 @@ const MORE_DESTINATIONS: NavDestination[] = [
   { id: 'analytics', label: 'Analytics', subtitle: 'Library stats & insights', icon: BarChart3 },
   { id: 'locked', label: 'Private Vault', subtitle: 'Protected media', icon: Lock },
   { id: 'trash', label: 'Trash', subtitle: 'Recently deleted items', icon: Trash2 },
-  { id: 'utilities', label: 'Settings', subtitle: 'Server, sync & preferences', icon: Settings },
+  { id: 'settings', label: 'Settings', subtitle: 'Preferences, AI & security', icon: Settings },
 ];
 
 const PRIMARY_TAB_IDS = new Set<string>(PRIMARY_TABS.map((t) => t.id));
