@@ -96,6 +96,13 @@ export interface SmartAlbum {
   photo_count: number;
   cover_url?: string | null;
   metadata?: AlbumMetadata;
+  /** "event" for automatic trips & events; absent for system smart albums. */
+  category?: 'event' | string;
+  event_id?: number;
+  /** "trip" (several days) or "day". */
+  event_type?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
 }
 
 type AnyAlbum = Album | SmartAlbum;

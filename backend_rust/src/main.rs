@@ -278,6 +278,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Spawn the watch-folder indexer: startup + periodic scan of watched
     // folders and live FS-event imports (notify crate).
     crate::services::watcher::spawn_watcher(Arc::clone(&state));
+    // Automatic trips & events and content albums (pets, food, documents, ...).
+    crate::services::auto_albums::spawn_auto_album_loop(state.db.clone());
     // Sessions are revoked through the database, so nothing on the request path
     // ever deletes a dead one; this does.
     crate::services::auth::spawn_session_sweeper(state.db.clone());

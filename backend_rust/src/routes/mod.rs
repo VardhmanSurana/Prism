@@ -1132,6 +1132,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             get(albums::get_smart_album_photos_by_id),
         )
         .route(
+            "/albums/smart/refresh",
+            post(albums::refresh_auto_albums),
+        )
+        .route(
             "/albums/smart/reclassify",
             post(albums::reclassify_all_photos),
         )

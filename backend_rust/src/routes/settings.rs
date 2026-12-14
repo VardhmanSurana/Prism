@@ -292,6 +292,8 @@ pub async fn reset_library(
         "DELETE FROM people",
         "DELETE FROM faces",
         "DELETE FROM events",
+        "DELETE FROM photo_categories",
+        "DELETE FROM photo_category_scan",
         "DELETE FROM video_projects",
         "DELETE FROM background_jobs",
     ] {

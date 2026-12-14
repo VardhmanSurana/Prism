@@ -653,10 +653,24 @@ Content-Type: application/json
 GET /api/v1/albums/smart
 ```
 
+Also returns automatic trips & events (newest first) with `"category": "event"`,
+`smart_type` `event-<id>`, `event_type` (`trip` | `day`), `start_date` and `end_date`.
+Locked-folder and trashed photos are never counted.
+
 ### Get Smart Album Photos
 ```http
 GET /api/v1/albums/smart/:smart_type/photos
 ```
+`smart_type` is a system key (`favorites`, `videos`, `recent`, `pets`, `food`, `selfies`,
+`nature`, `panoramas`, `screenshots`, `documents`, `places`) or `event-<id>`. Event photos are
+in the order they were taken.
+
+### Refresh Auto Albums
+```http
+POST /api/v1/albums/smart/refresh
+```
+Rebuilds trips & events and sorts new photos into content albums now. This also runs in the
+background 90 s after start-up and every 30 minutes.
 
 ## People Endpoints
 

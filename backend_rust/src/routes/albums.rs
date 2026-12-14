@@ -80,7 +80,7 @@ struct SystemSmartAlbum {
     filter: &'static str,
 }
 
-const SYSTEM_SMART_ALBUMS: [SystemSmartAlbum; 7] = [
+const SYSTEM_SMART_ALBUMS: &[SystemSmartAlbum] = &[
     SystemSmartAlbum {
         key: "favorites",
         name: "Favorites & Starred",
@@ -97,6 +97,26 @@ const SYSTEM_SMART_ALBUMS: [SystemSmartAlbum; 7] = [
         filter: "date(COALESCE(date_taken, date)) >= date('now', '-30 days')",
     },
     SystemSmartAlbum {
+        key: "pets",
+        name: "Pets",
+        filter: "id IN (SELECT photo_id FROM photo_categories WHERE category = 'pets')",
+    },
+    SystemSmartAlbum {
+        key: "food",
+        name: "Food",
+        filter: "id IN (SELECT photo_id FROM photo_categories WHERE category = 'food')",
+    },
+    SystemSmartAlbum {
+        key: "selfies",
+        name: "Selfies",
+        filter: "id IN (SELECT photo_id FROM photo_categories WHERE category = 'selfies')",
+    },
+    SystemSmartAlbum {
+        key: "nature",
+        name: "Nature & Landscapes",
+        filter: "id IN (SELECT photo_id FROM photo_categories WHERE category = 'nature')",
+    },
+    SystemSmartAlbum {
         key: "panoramas",
         name: "Panoramas & Ultra-Wide",
         filter: "aspect_ratio > 2.5",
@@ -108,8 +128,10 @@ const SYSTEM_SMART_ALBUMS: [SystemSmartAlbum; 7] = [
     },
     SystemSmartAlbum {
         key: "documents",
-        name: "Documents & OCR",
-        filter: "(mime_type LIKE 'application/%' OR filename LIKE '%.pdf')",
+        name: "Receipts & Documents",
+        filter: "(mime_type LIKE 'application/%' OR filename LIKE '%.pdf' \
+                 OR LENGTH(ocr_text) > 300 \
+                 OR id IN (SELECT photo_id FROM photo_categories WHERE category = 'documents'))",
     },
     SystemSmartAlbum {
         key: "places",
@@ -144,7 +166,7 @@ pub async fn list_smart_albums(
 
     for def in SYSTEM_SMART_ALBUMS.iter() {
         let count: i64 = sqlx::query_scalar(&format!(
-            "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND ({})",
+            "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({})",
             def.filter
         ))
         .fetch_one(&state.db)
@@ -156,7 +178,7 @@ pub async fn list_smart_albums(
         }
 
         let cover: Option<(Option<String>, i64)> = sqlx::query_as(&format!(
-            "SELECT uuid, id FROM photos WHERE is_trash = 0 AND ({}) \
+            "SELECT uuid, id FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({}) \
              ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT 1",
             def.filter
         ))
@@ -202,7 +224,64 @@ pub async fn list_smart_albums(
         }));
     }
 
+    albums.extend(event_albums(&state.db).await);
+
     Ok(Json(albums))
+}
+
+/// event_albums - Automatic trips & events as smart albums (`smart_type`
+/// `event-<id>`, `category` "event"), newest first.
+async fn event_albums(db: &sqlx::SqlitePool) -> Vec<Value> {
+    // (id, title, event_type, start, end, photo count, cover uuid, cover id)
+    type EventRow = (
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        Option<String>,
+        Option<i64>,
+    );
+    let rows: Vec<EventRow> =
+        sqlx::query_as(
+            "SELECT e.id, e.title, e.event_type, CAST(e.start_date AS TEXT), CAST(e.end_date AS TEXT), \
+                    COUNT(p.id), \
+                    (SELECT c.uuid FROM photos c WHERE c.id = e.cover_photo_id), e.cover_photo_id \
+             FROM events e JOIN photos p ON p.event_id = e.id \
+             WHERE p.is_trash = 0 AND COALESCE(p.is_locked, 0) = 0 \
+             GROUP BY e.id ORDER BY e.start_date DESC",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+
+    rows.into_iter()
+        .map(|(id, title, kind, start, end, count, cover_uuid, cover_id)| {
+            let key = format!("event-{id}");
+            json!({
+                "id": key,
+                "uuid": Value::Null,
+                "name": title,
+                "type": "smart",
+                "is_smart": true,
+                "smart_type": key,
+                "category": "event",
+                "event_id": id,
+                "event_type": kind,
+                "start_date": start,
+                "end_date": end,
+                "cover_url": cover_id.map(|cid| photo_thumbnail_url(cover_uuid.as_deref(), cid)),
+                "photo_count": count,
+            })
+        })
+        .collect()
+}
+
+/// POST /api/v1/albums/smart/refresh — Rebuild trips & events and sort new
+/// photos into content albums now, instead of waiting for the background run.
+pub async fn refresh_auto_albums(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(crate::services::auto_albums::refresh(&state.db).await)
 }
 
 /// get_album_photos - Retrieves get album photos.
@@ -551,19 +630,33 @@ pub async fn get_smart_album_photos(
     State(state): State<Arc<AppState>>,
     Path(smart_type): Path<String>,
 ) -> Json<Value> {
-    let limit: i64 = 100;
-    let filter = smart_filter(&smart_type);
+    let limit: i64 = 1000;
+    let event_id = smart_type
+        .strip_prefix("event-")
+        .and_then(|id| id.parse::<i64>().ok());
 
-    let photos = sqlx::query_as::<_, crate::models::Photo>(
-        &format!(
-            "SELECT * FROM photos WHERE is_trash = 0 AND ({}) ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT ?",
-            filter
+    let photos = if let Some(event_id) = event_id {
+        // Trips read in the order they happened.
+        sqlx::query_as::<_, crate::models::Photo>(
+            "SELECT * FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND event_id = ? \
+             ORDER BY date_taken ASC, id ASC LIMIT ?",
         )
-    )
-    .bind(limit)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+        .bind(event_id)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    } else {
+        sqlx::query_as::<_, crate::models::Photo>(&format!(
+            "SELECT * FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({}) \
+             ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT ?",
+            smart_filter(&smart_type)
+        ))
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    };
 
     Json(json!({
         "photos": photos.iter().map(|p| json!({

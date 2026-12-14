@@ -2,7 +2,8 @@ import React, { useRef, useState, useEffect } from 'react';
 import { 
   ChevronLeft, ChevronRight, MapPin, Tv, FileText, 
   Maximize2, Star, FolderOpen, Wallpaper, Film, Clock,
-  Edit2, Download, Share2, Trash2
+  Edit2, Download, Share2, Trash2,
+  PawPrint, UtensilsCrossed, Smile, Mountain, Plane, CalendarDays
 } from 'lucide-react';
 import { Album, SmartAlbum } from '../../types';
 import { resolveUrl } from '../../constants';
@@ -53,7 +54,9 @@ export const AlbumsList: React.FC<AlbumsListProps> = ({
   };
 
   // Smart albums are computed live by the backend from the photo library.
-  const smartAlbums = albums.filter((a): a is SmartAlbum => a.type === 'smart');
+  const allSmart = albums.filter((a): a is SmartAlbum => a.type === 'smart');
+  const smartAlbums = allSmart.filter((a) => a.category !== 'event');
+  const eventAlbums = allSmart.filter((a) => a.category === 'event');
   const customAlbums = albums.filter((a): a is Album => a.type !== 'smart');
 
   // Filter custom albums by search query
@@ -93,6 +96,14 @@ export const AlbumsList: React.FC<AlbumsListProps> = ({
         return <Clock size={16} className="text-[#e7e1df]" />;
       case 'favorites':
         return <Star size={16} className="text-amber-300 fill-amber-300" />;
+      case 'pets':
+        return <PawPrint size={16} className="text-[#e7e1df]" />;
+      case 'food':
+        return <UtensilsCrossed size={16} className="text-[#e7e1df]" />;
+      case 'selfies':
+        return <Smile size={16} className="text-[#e7e1df]" />;
+      case 'nature':
+        return <Mountain size={16} className="text-[#e7e1df]" />;
       default:
         return <FolderOpen size={16} className="text-[#e7e1df]" />;
     }
@@ -186,6 +197,57 @@ export const AlbumsList: React.FC<AlbumsListProps> = ({
                 </div>
               </article>
             ))}
+          </div>
+        </section>
+      )}
+
+      {/* ── SECTION 1b: TRIPS & EVENTS (grouped automatically by date) ── */}
+      {eventAlbums.length > 0 && (
+        <section className="flex flex-col gap-3 mb-10" aria-label="Trips and events">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-[11px] font-mono uppercase tracking-widest text-[#a8a29e]">
+              Trips &amp; Events
+            </h2>
+            <span className="text-[11px] text-[#78716c]">
+              {eventAlbums.length} found automatically
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+            {eventAlbums.map((album) => {
+              const isTrip = album.event_type === 'trip';
+              const Icon = isTrip ? Plane : CalendarDays;
+              return (
+                <button
+                  key={String(album.id)}
+                  type="button"
+                  onClick={() => onAlbumClick(album)}
+                  className="group text-left cursor-pointer select-none"
+                >
+                  <div className="relative aspect-[4/3] rounded-2xl bg-[#1d1b1a] overflow-hidden shadow-md border border-white/[0.05]">
+                    {album.cover_url ? (
+                      <img
+                        src={resolveUrl(album.cover_url)}
+                        alt=""
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out brightness-[0.85] group-hover:brightness-100"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center">
+                        <Icon size={22} className="text-[#a8a29e]" />
+                      </div>
+                    )}
+                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#151312]/80 backdrop-blur-md border border-white/[0.08] text-[10px] text-[#e7e1df]">
+                      <Icon size={11} />
+                      {isTrip ? 'Trip' : 'Day out'}
+                    </div>
+                  </div>
+                  <h3 className="mt-2 text-sm text-[#f5f5f4] group-hover:text-white truncate">{album.name}</h3>
+                  <p className="text-xs text-[#a8a29e]">
+                    {album.photo_count.toLocaleString()} {album.photo_count === 1 ? 'item' : 'items'}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}

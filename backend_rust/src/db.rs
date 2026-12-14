@@ -8,7 +8,7 @@ pub type DbPool = Pool<Sqlite>;
 
 /// Bump whenever schema tables, columns, or indexes change so existing
 /// databases run `create_tables` once and fast-path subsequent boots.
-const CURRENT_SCHEMA_VERSION: i32 = 1;
+const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 /// init_db - Initializes SQLite pool and runs migrations.
 pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
@@ -448,6 +448,29 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
         .execute(pool)
         .await
         .ok();
+
+    // Auto albums (schema v2): automatic trips/events and content categories.
+    sqlx::query("ALTER TABLE events ADD COLUMN is_auto BOOLEAN DEFAULT 0")
+        .execute(pool)
+        .await
+        .ok();
+    for statement in [
+        "CREATE TABLE IF NOT EXISTS photo_categories (
+            photo_id INTEGER NOT NULL,
+            category TEXT NOT NULL,
+            score REAL,
+            PRIMARY KEY (photo_id, category)
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_photo_categories_category ON photo_categories(category, photo_id)",
+        "CREATE TABLE IF NOT EXISTS photo_category_scan (
+            photo_id INTEGER PRIMARY KEY,
+            engine TEXT NOT NULL,
+            scanned_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_photos_event ON photos(event_id)",
+    ] {
+        sqlx::query(statement).execute(pool).await.ok();
+    }
 
     // Core query performance indexes
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_photos_listing ON photos(is_trash, is_locked, date_taken DESC, id DESC)").execute(pool).await.ok();

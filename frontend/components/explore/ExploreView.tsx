@@ -51,9 +51,10 @@ interface SeasonCard {
 }
 
 interface SmartAlbumTile {
-  id: number;
+  id: number | string;
   name: string;
   smart_type?: string | null;
+  category?: string | null;
   photo_count: number;
   cover_url?: string | null;
 }
@@ -155,6 +156,10 @@ const smartIcon = (smartType?: string | null): string => {
   if (smartType === 'screenshots') return '📱';
   if (smartType === 'documents') return '📄';
   if (smartType === 'places') return '🗺️';
+  if (smartType === 'pets') return '🐾';
+  if (smartType === 'food') return '🍽️';
+  if (smartType === 'selfies') return '🤳';
+  if (smartType === 'nature') return '🏞️';
   return '🗂️';
 };
 
@@ -206,7 +211,7 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
       setRetro(otd?.items ?? []);
       setSeasons((ss?.seasons ?? []).slice().sort((a, b) => b.year - a.year));
       setThemes(th?.themes ?? []);
-      setAlbums(al ?? []);
+      setAlbums((al ?? []).filter((a) => a.category !== 'event'));
       setPeople(pp ?? []);
       setIsLoading(false);
     })();
@@ -251,9 +256,8 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
   /** openSmartAlbum - Fetches a smart album's photos and opens them in the viewer. */
   const openSmartAlbum = useCallback(
     async (album: SmartAlbumTile) => {
-      const data = await j<{ photos: Photo[] }>(
-        `/api/v1/albums/smart/photos?album_id=${album.id}&limit=100`
-      );
+      const key = encodeURIComponent(String(album.smart_type || album.id));
+      const data = await j<{ photos: Photo[] }>(`/api/v1/albums/smart/${key}/photos`);
       openPhotos(album.name, `${album.photo_count} photos`, data?.photos ?? []);
     },
     [openPhotos]

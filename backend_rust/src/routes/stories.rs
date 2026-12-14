@@ -36,7 +36,8 @@ pub async fn generate_story(
 
     if let Some(eid) = payload.event_id {
         // Fetch photos for event
-        let q = "SELECT photo_id FROM event_photos WHERE event_id = ?";
+        let q = "SELECT id FROM photos WHERE event_id = ? AND is_trash = 0 AND COALESCE(is_locked, 0) = 0 \
+                 ORDER BY date_taken ASC";
         let event_photo_ids: Vec<i64> = sqlx::query_scalar(q)
             .bind(eid)
             .fetch_all(&state.db)

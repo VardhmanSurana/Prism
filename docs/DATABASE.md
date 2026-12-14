@@ -163,7 +163,9 @@ CREATE TABLE background_jobs (
 ```
 
 ### events
-Event groupings (trips, etc.).
+Event groupings. Rows with `is_auto = 1` are trips & events found automatically by
+`services/auto_albums.rs` (members in `photos.event_id`); rebuilds keep their ids and never
+touch `is_auto = 0` rows. `event_type` is `'trip'` (several days) or `'day'`.
 
 ```sql
 CREATE TABLE events (
@@ -175,8 +177,28 @@ CREATE TABLE events (
     location TEXT,
     cover_photo_id INTEGER,
     summary TEXT,
+    is_auto BOOLEAN DEFAULT 0,  -- schema v2
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (cover_photo_id) REFERENCES photos(id)
+);
+```
+
+### photo_categories / photo_category_scan (schema v2)
+Content albums (pets, food, selfies, nature, documents) scored from `photos.embedding_blob`
+against short text prompts. A photo is in at most one category; `photo_category_scan` records
+which embedding engine scored it, so each photo is scored once per engine.
+
+```sql
+CREATE TABLE photo_categories (
+    photo_id INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    score REAL,
+    PRIMARY KEY (photo_id, category)
+);
+CREATE TABLE photo_category_scan (
+    photo_id INTEGER PRIMARY KEY,
+    engine TEXT NOT NULL,
+    scanned_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 ```
 

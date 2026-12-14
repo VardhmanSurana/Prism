@@ -1,4 +1,5 @@
 pub mod analyzers;
+pub mod auto_albums;
 pub mod auto_enhance;
 pub mod denoise;
 pub mod depth;
