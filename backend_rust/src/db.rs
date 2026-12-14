@@ -63,9 +63,20 @@ pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
         ))
         .execute(&pool)
         .await?;
+    } else {
+        // Returning boot: still restore any missing FTS sync triggers. Cheap —
+        // every statement is `IF NOT EXISTS` and the backfill is an `EXISTS`.
+        create_search_index(&pool).await;
     }
 
-    // Run integrity & FTS checks in the background so they don't block startup.
+    // Repair a drifted search index before anything can write. Done in the
+    // foreground because a drifted index makes every `DELETE FROM photos`
+    // fail with SQLITE_CORRUPT, and a background repair loses that race to
+    // the first purge. Index-only check: ~12 ms on 600 photos, ~0.6 s on 50k.
+    heal_search_index(&pool).await;
+
+    // The whole-database quick_check is slower and only informative, so it
+    // stays off the startup path.
     let bg_pool = pool.clone();
     tokio::spawn(async move {
         if let Ok(health_status) = sqlx::query_scalar::<_, String>("PRAGMA quick_check;")
@@ -77,7 +88,6 @@ pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
                 health_status
             );
         }
-        heal_search_index(&bg_pool).await;
     });
 
     // Accounts are never auto-created with an unsurfaced password any more —
@@ -616,7 +626,7 @@ async fn create_search_index(pool: &DbPool) {
         }
     }
 
-    // FTS5 drift repair is kicked off asynchronously in `init_db`.
+    // FTS5 drift repair runs in `init_db` right after this, on every boot.
 }
 
 /// heal_search_index - Rebuilds `photos_fts` when it has drifted out of sync
