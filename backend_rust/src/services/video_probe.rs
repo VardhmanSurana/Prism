@@ -270,6 +270,41 @@ pub async fn probe_and_update_video_metadata(
     .execute(db)
     .await;
 
+    // Videos rarely have EXIF, so the importer may have stored the import
+    // time as the capture date. Replace it with the container's own date, and
+    // add the phone's GPS position when the row has none.
+    let tag_path = path.to_path_buf();
+    if let Some(tags) = tokio::task::spawn_blocking(move || {
+        crate::services::capture_dates::ffprobe_format_tags_for(&tag_path)
+    })
+    .await
+    .ok()
+    .flatten()
+    {
+        if let Some(t) = crate::services::capture_dates::video_capture_time(&tags) {
+            let s = crate::services::capture_dates::as_db(t);
+            let _ = sqlx::query(
+                "UPDATE photos SET date_taken = ?, date = ? \
+                 WHERE id = ? AND (date_taken IS NULL OR date_taken = upload_date)",
+            )
+            .bind(&s)
+            .bind(&s)
+            .bind(photo_id)
+            .execute(db)
+            .await;
+        }
+        if let Some((lat, lon)) = crate::services::capture_dates::video_location(&tags) {
+            let _ = sqlx::query(
+                "UPDATE photos SET latitude = ?, longitude = ? WHERE id = ? AND latitude IS NULL",
+            )
+            .bind(lat)
+            .bind(lon)
+            .bind(photo_id)
+            .execute(db)
+            .await;
+        }
+    }
+
     Some(info)
 }
 

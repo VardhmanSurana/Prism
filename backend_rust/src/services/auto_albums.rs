@@ -16,7 +16,6 @@
 //! safe to re-run at any time.
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
-use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
@@ -26,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
+use crate::services::capture_dates::filename_timestamp;
 use crate::services::{embeddings, inference_slot};
 
 /// A new session starts after this long without a photo.
@@ -60,27 +60,6 @@ pub fn parse_db_datetime(s: &str) -> Option<NaiveDateTime> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .ok()
         .and_then(|d| d.and_hms_opt(12, 0, 0))
-}
-
-/// filename_timestamp - Reads a capture time from phone-style file names such
-/// as `20250604_171830.mp4`, `VID_20240101_101010.mp4` or `IMG-20240101-WA0003.jpg`.
-pub fn filename_timestamp(filename: &str) -> Option<NaiveDateTime> {
-    static FULL: OnceLock<Regex> = OnceLock::new();
-    static DATE: OnceLock<Regex> = OnceLock::new();
-    let full = FULL.get_or_init(|| {
-        Regex::new(r"(?:^|\D)((?:19|20)\d{2})(\d{2})(\d{2})[_\-T ]?(\d{2})(\d{2})(\d{2})(?:\D|$)")
-            .expect("valid regex")
-    });
-    let date = DATE.get_or_init(|| {
-        Regex::new(r"(?:^|\D)((?:19|20)\d{2})(\d{2})(\d{2})(?:\D|$)").expect("valid regex")
-    });
-    let num = |c: &regex::Captures, i: usize| c[i].parse::<u32>().ok();
-    if let Some(c) = full.captures(filename) {
-        let day = NaiveDate::from_ymd_opt(c[1].parse().ok()?, num(&c, 2)?, num(&c, 3)?)?;
-        return day.and_hms_opt(num(&c, 4)?, num(&c, 5)?, num(&c, 6)?);
-    }
-    let c = date.captures(filename)?;
-    NaiveDate::from_ymd_opt(c[1].parse().ok()?, num(&c, 2)?, num(&c, 3)?)?.and_hms_opt(12, 0, 0)
 }
 
 /// effective_capture_time - When the photo was really taken.
@@ -620,6 +599,8 @@ pub async fn classify_new_photos(db: &SqlitePool) -> Result<Value, String> {
 
 /// refresh - Rebuilds trips & events and scores new photos; reports both.
 pub async fn refresh(db: &SqlitePool) -> Value {
+    // Real capture dates first, so new trips land on the right day.
+    let dates = crate::services::capture_dates::repair_placeholder_dates(db).await;
     let events = match rebuild_events(db).await {
         Ok(stats) => json!(stats),
         Err(e) => {
@@ -635,7 +616,7 @@ pub async fn refresh(db: &SqlitePool) -> Value {
             json!({ "skipped": e })
         }
     };
-    json!({ "events": events, "categories": categories })
+    json!({ "dates": dates, "events": events, "categories": categories })
 }
 
 /// spawn_auto_album_loop - Refreshes auto albums shortly after startup and

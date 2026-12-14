@@ -235,7 +235,16 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     let now_str = chrono::Utc::now().to_rfc3339();
     let new_uuid = Uuid::new_v4().to_string();
 
-    let effective_date = exif.date_taken.as_deref().unwrap_or(&now_str);
+    // No EXIF date: try the file name before falling back to the import time.
+    let effective_date = exif
+        .date_taken
+        .clone()
+        .or_else(|| {
+            crate::services::capture_dates::filename_timestamp(&filename)
+                .map(crate::services::capture_dates::as_db)
+        })
+        .unwrap_or_else(|| now_str.clone());
+    let effective_date = effective_date.as_str();
 
     let id = sqlx::query(
         r#"
