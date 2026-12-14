@@ -6,7 +6,6 @@ import {
   LayoutPanelLeft,
   BookOpen,
   Users,
-  Clapperboard,
   Trash2,
   Settings,
   SlidersHorizontal,
@@ -60,7 +59,6 @@ const COLLECTION_ITEMS: NavItemData[] = [
 const LIBRARY_ITEMS: NavItemData[] = [
   { view: 'albums', icon: BookOpen, label: 'Albums' },
   { view: 'people', icon: Users, label: 'People' },
-  { view: 'projects', icon: Clapperboard, label: 'Video Projects' },
   { view: 'trash', icon: Trash2, label: 'Trash' },
 ];
 

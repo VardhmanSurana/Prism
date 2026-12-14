@@ -741,17 +741,6 @@ GET /api/v1/explore/seasons
 GET /api/v1/explore/activity
 ```
 
-### Highlights
-```http
-GET /api/v1/explore/highlights
-```
-
-### Generate Highlight Project
-```http
-POST /api/v1/explore/highlights/generate
-Content-Type: application/json
-```
-
 ## NLE (Video Editor) Endpoints
 
 ### List Projects
@@ -1242,50 +1231,6 @@ POST /api/v1/vault/lock
 > original to `<path>.prism_enc` (AES-256-GCM) and shreds plaintext once the
 > vault is initialized; `POST /api/v1/photos/:id/unlock` reverses it. Locked
 > media is decrypted in memory when served — never written back to disk.
-
-## Culling Endpoints
-
-### Get Burst Groups
-```http
-GET /api/v1/cull/bursts?window_seconds=2.0&min_count=2
-```
-
-Clusters adjacent photos within `window_seconds` (configurable: 1.0, 2.0, 3.0,
-5.0; default 2.0) sharing a camera model or perceptual-hash Hamming distance
-≤ 12. Returns burst stacks with sharpest-frame (`blur_score`) cover candidates.
-
-### Update Cull Status
-```http
-POST /api/v1/cull/status
-Content-Type: application/json
-```
-
-**Body:**
-```json
-{
-  "photo_ids": [1, 2, 3],
-  "cull_status": "picked",
-  "rating": 4
-}
-```
-
-`cull_status` ∈ `picked` | `rejected` | `unflagged`; `rating` 0–5.
-
-### Purge Rejected
-```http
-POST /api/v1/cull/purge-rejected
-```
-
-Atomically moves all `rejected` photos to trash and returns an undo token with
-the purged photo IDs.
-
-### Undo Purge
-```http
-POST /api/v1/cull/undo-purge
-```
-
-Restores recently purged photos by ID list, or all still-trashed rejected
-photos when no IDs are supplied.
 
 ## Library Health Endpoints
 

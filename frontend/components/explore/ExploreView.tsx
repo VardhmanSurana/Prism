@@ -1,16 +1,13 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
-  Sparkles, ShieldCheck, PlayCircle, Play,
-  ChevronRight, ArrowRight, Calendar, Film, X, ScanLine, Users,
+  Sparkles, ShieldCheck, PlayCircle,
+  ChevronRight, ArrowRight, Calendar, X, ScanLine, Users,
 } from 'lucide-react';
 import { useTelemetry } from '@/hooks/useTelemetry';
 import { API_BASE, resolveUrl, photoSrc } from '@/constants';
 import { Photo, ViewMode } from '@/types';
 import { StoryViewer } from '@/components/viewers/StoryViewer';
-import { apiClient } from '@/services/apiClient';
 import { formatBytes } from '@/components/layout/sidebar/useSidebar';
-import { migrateProjectJson } from '@/store/nle/projectStore';
 
 interface RankedInsight {
   label: string;
@@ -59,17 +56,6 @@ interface SmartAlbumTile {
   smart_type?: string | null;
   photo_count: number;
   cover_url?: string | null;
-}
-
-interface HighlightReel {
-  id: string;
-  event_id: number;
-  title: string;
-  subtitle: string;
-  location?: string | null;
-  photo_count: number;
-  cover_photos: Photo[];
-  summary?: string | null;
 }
 
 interface PersonRow {
@@ -177,7 +163,6 @@ const smartIcon = (smartType?: string | null): string => {
  */
 export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ onNavigate }) => {
   const { logAction } = useTelemetry();
-  const navigate = useNavigate();
 
   const [stats, setStats] = useState<StatsData | null>(null);
   const [insights, setInsights] = useState<InsightsData | null>(null);
@@ -185,7 +170,6 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
   const [seasons, setSeasons] = useState<SeasonCard[]>([]);
   const [themes, setThemes] = useState<ThemeCluster[]>([]);
   const [albums, setAlbums] = useState<SmartAlbumTile[]>([]);
-  const [reels, setReels] = useState<HighlightReel[]>([]);
   const [people, setPeople] = useState<PersonRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -198,7 +182,6 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
   const [searching, setSearching] = useState(false);
 
   const [isDockVisible, setIsDockVisible] = useState(true);
-  const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [story, setStory] = useState<{ title: string; subtitle: string; photos: Photo[] } | null>(null);
 
   useEffect(() => {
@@ -208,14 +191,13 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [st, ins, otd, ss, th, al, hl, pp] = await Promise.all([
+      const [st, ins, otd, ss, th, al, pp] = await Promise.all([
         j<StatsData>('/api/v1/photos/stats'),
         j<InsightsData>('/api/v1/explore/insights'),
         j<{ items: OnThisDayItem[] }>('/api/v1/explore/on-this-day'),
         j<{ seasons: SeasonCard[] }>('/api/v1/explore/seasons'),
         j<{ themes: ThemeCluster[] }>('/api/v1/explore/themes'),
         j<SmartAlbumTile[]>('/api/v1/albums/smart'),
-        j<{ highlights: HighlightReel[] }>('/api/v1/explore/highlights'),
         j<PersonRow[]>('/api/v1/people'),
       ]);
       if (!alive) return;
@@ -225,7 +207,6 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
       setSeasons((ss?.seasons ?? []).slice().sort((a, b) => b.year - a.year));
       setThemes(th?.themes ?? []);
       setAlbums(al ?? []);
-      setReels(hl?.highlights ?? []);
       setPeople(pp ?? []);
       setIsLoading(false);
     })();
@@ -276,52 +257,6 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
       openPhotos(album.name, `${album.photo_count} photos`, data?.photos ?? []);
     },
     [openPhotos]
-  );
-
-  /** openInNLE - Generates a highlight reel project and opens it in the projects view. */
-  const openInNLE = useCallback(
-    async (reel: HighlightReel) => {
-      setGeneratingId(reel.id);
-      try {
-        const gen = await apiClient.post<{
-          name: string;
-          spine?: unknown[];
-          overlays?: unknown[];
-          audio?: unknown[];
-          tracks?: { type?: string; clips?: unknown[] }[];
-          clips?: unknown[];
-          fps: number;
-          width: number;
-          height: number;
-        }>('/api/v1/explore/highlights/generate', { event_id: reel.event_id });
-        const hasSpine = Array.isArray(gen?.spine) && gen.spine.length > 0;
-        const hasLegacyTracks =
-          Array.isArray(gen?.tracks) &&
-          gen.tracks.some((t) => Array.isArray(t.clips) && t.clips.length > 0);
-        const hasClips = Array.isArray(gen?.clips) && gen.clips.length > 0;
-        if (!hasSpine && !hasLegacyTracks && !hasClips) return;
-        const linearState = migrateProjectJson(
-          hasSpine ? { ...gen, schemaVersion: 2 } : gen,
-          gen.fps || 30,
-          { w: gen.width || 1920, h: gen.height || 1080 }
-        );
-        const projectJson = JSON.stringify(linearState);
-        const created = await apiClient.post<{ id: number }>('/api/v1/nle/projects', {
-          name: gen.name,
-          width: gen.width,
-          height: gen.height,
-          fps: gen.fps,
-          project_json: projectJson,
-        });
-        onNavigate?.('projects');
-        navigate(`/projects/${created.id}`);
-      } catch (e) {
-        console.error('Failed to generate highlight reel:', e);
-      } finally {
-        setGeneratingId(null);
-      }
-    },
-    [navigate, onNavigate]
   );
 
   const chips = useMemo<{ label: string; value: string }[]>(() => {
@@ -755,11 +690,11 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
               )}
             </section>
 
-            {/* ── Section 4: Smart Albums & Highlight Reels ── */}
+            {/* ── Section 4: Smart Albums ── */}
             <section className="flex flex-col gap-4">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 {/* Column A: Smart Albums */}
-                <div className="lg:col-span-5 flex flex-col gap-3">
+                <div className="lg:col-span-12 flex flex-col gap-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <ScanLine size={18} className="text-[#c6c6c7]" />
@@ -795,94 +730,6 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
                   ) : (
                     <div className="bg-[#1d1b1a] border border-white/[0.05] rounded-2xl p-6 text-center text-xs text-[#998f8a]">
                       No smart albums yet — run auto-classification from Utilities to create them.
-                    </div>
-                  )}
-                </div>
-
-                {/* Column B: Highlight Reels */}
-                <div className="lg:col-span-7 flex flex-col gap-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Film size={18} className="text-[#c6c6c7]" />
-                      <h2 className="font-serif text-xl text-[#e7e1df] tracking-tight font-normal">Highlight Reels</h2>
-                    </div>
-                    <span className="text-[10px] font-mono text-[#998f8a]">{reels.length} from detected events</span>
-                  </div>
-
-                  {reels.length > 0 ? (
-                    <div className="flex flex-col gap-3">
-                      {reels.map((reel) => {
-                        const generating = generatingId === reel.id;
-                        return (
-                          <div
-                            key={reel.id}
-                            className="bg-[#1d1b1a] border border-white/[0.05] rounded-2xl p-4 flex flex-col md:flex-row gap-4 shadow-sm group"
-                          >
-                            <div className="w-full md:w-56 h-36 rounded-xl overflow-hidden relative shrink-0 shadow-inner bg-[#2c2928]">
-                              {reel.cover_photos[0] && (
-                                <img
-                                  src={photoSrc(reel.cover_photos[0], 600)}
-                                  alt=""
-                                  loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                                />
-                              )}
-                              <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-[#100e0d]/80 text-[#e7e1df] text-[10px] font-mono backdrop-blur-md border border-white/[0.06]">
-                                {reel.photo_count} photos
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => openPhotos(reel.title, reel.subtitle, reel.cover_photos)}
-                                className="absolute top-2 right-2 w-7 h-7 rounded-full bg-[#100e0d]/70 backdrop-blur-md flex items-center justify-center text-[#e7e1df] hover:scale-110 transition-transform cursor-pointer"
-                              >
-                                <Play size={13} className="ml-0.5 fill-current" />
-                              </button>
-                            </div>
-
-                            <div className="flex flex-col justify-between flex-1 min-w-0">
-                              <div className="flex flex-col gap-1">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[10px] font-mono text-[#c6c6c7]">HIGHLIGHT REEL</span>
-                                  <span className="text-[10px] font-mono text-[#998f8a] truncate pl-2">
-                                    {reel.location ?? reel.subtitle}
-                                  </span>
-                                </div>
-                                <h3 className="font-serif text-lg text-[#e7e1df] leading-tight">{reel.title}</h3>
-                                <p className="text-xs text-[#a8a29e] line-clamp-2">{reel.summary ?? reel.subtitle}</p>
-                              </div>
-
-                              <div className="flex items-center justify-between pt-2">
-                                <span className="text-[10px] font-mono text-[#998f8a]">
-                                  {reel.photo_count} photos · {reel.subtitle}
-                                </span>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => openPhotos(reel.title, reel.subtitle, reel.cover_photos)}
-                                    className="flex items-center gap-1 text-xs font-medium text-[#e7e1df] hover:text-[#c6c6c7] transition-colors cursor-pointer"
-                                  >
-                                    <PlayCircle size={14} />
-                                    <span>View Photos</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={generating}
-                                    onClick={() => openInNLE(reel)}
-                                    className="px-3 py-1 rounded-full bg-[#211f1e] hover:bg-[#2c2928] disabled:opacity-60 text-[#e7e1df] text-xs font-medium transition-colors flex items-center gap-1 border border-white/[0.04] cursor-pointer disabled:cursor-wait"
-                                  >
-                                    <Film size={13} />
-                                    <span>{generating ? 'Building…' : 'Open in NLE'}</span>
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="bg-[#1d1b1a] border border-white/[0.05] rounded-2xl p-6 text-center text-xs text-[#998f8a]">
-                      No highlight reels yet — reels appear once events are detected in your library.
                     </div>
                   )}
                 </div>

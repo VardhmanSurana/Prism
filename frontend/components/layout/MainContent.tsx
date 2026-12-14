@@ -37,10 +37,6 @@ const LockedViewAuth = React.lazy(() => import('../LockedViewAuth/index').then(m
  */
 const LockedFolderView = React.lazy(() => import('../LockedViewAuth/LockedFolderView').then(m => ({ default: m.LockedFolderView })));
 /**
- * ProjectsDashboard - Renders projects dashboard.
- */
-const ProjectsDashboard = React.lazy(() => import('../projects/ProjectsDashboard').then(m => ({ default: m.ProjectsDashboard })));
-/**
  * TrashView - Renders trash view.
  */
 const TrashView = React.lazy(() => import('../TrashView/TrashView').then(m => ({ default: m.TrashView })));
@@ -142,8 +138,6 @@ export const MainContent = React.memo(function MainContent({
         );
       case 'people':
         return <PeopleView onPhotoClick={onPhotoClick} onPhotosLoaded={onPhotosLoaded} />;
-      case 'projects':
-        return <ProjectsDashboard />;
       case 'map':
         return (
           <MapView

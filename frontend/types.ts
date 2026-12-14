@@ -107,7 +107,7 @@ interface Place {
   coordinates: { lat: number; lng: number };
 }
 
-export type ViewMode = 'gallery' | 'explore' | 'sharing' | 'albums' | 'favorites' | 'settings' | 'utilities' | 'appearance' | 'locked' | 'map' | 'trash' | 'people' | 'projects' | 'toolbox' | 'dashboard';
+export type ViewMode = 'gallery' | 'explore' | 'sharing' | 'albums' | 'favorites' | 'settings' | 'utilities' | 'appearance' | 'locked' | 'map' | 'trash' | 'people' | 'toolbox' | 'dashboard';
 
 /**
  * VIEW_MODES - Runtime list of routable views, used to tell known routes
@@ -126,7 +126,6 @@ export const VIEW_MODES: ReadonlyArray<ViewMode> = [
   'map',
   'trash',
   'people',
-  'projects',
   'toolbox',
   'dashboard',
 ];

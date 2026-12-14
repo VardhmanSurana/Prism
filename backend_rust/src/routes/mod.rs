@@ -2,7 +2,6 @@ pub mod admin;
 pub mod albums;
 pub mod auth;
 pub mod capabilities;
-pub mod cull;
 pub mod explore;
 pub mod google_import;
 pub mod jobs;
@@ -1195,11 +1194,6 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/explore/timeline", get(explore::explore_timeline))
         .route("/explore/seasons", get(explore::explore_seasons))
         .route("/explore/activity", get(explore::explore_activity))
-        .route("/explore/highlights", get(explore::explore_highlights))
-        .route(
-            "/explore/highlights/generate",
-            post(explore::generate_highlight_project),
-        )
         .route(
             "/nle/projects",
             get(nle::list_projects).post(nle::create_project),
@@ -1379,10 +1373,6 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/library/health/verify-checksums",
             post(library_health::verify_checksums),
         )
-        .route("/cull/bursts", get(cull::get_bursts))
-        .route("/cull/status", post(cull::update_cull_status))
-        .route("/cull/purge-rejected", post(cull::purge_rejected))
-        .route("/cull/undo-purge", post(cull::undo_purge))
         .route(
             "/utilities/google-import",
             post(google_import::google_takeout_import),

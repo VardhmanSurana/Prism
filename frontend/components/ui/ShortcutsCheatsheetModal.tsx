@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Keyboard, Sparkles, Navigation, Image, Sliders } from 'lucide-react';
+import { X, Keyboard, Navigation, Image, Sliders } from 'lucide-react';
 
 interface ShortcutsCheatsheetModalProps {
   isOpen: boolean;
@@ -23,22 +23,8 @@ const CATEGORIES: ShortcutCategory[] = [
       { key: '2', description: 'Explore' },
       { key: '3', description: 'Map' },
       { key: '4', description: 'People' },
-      { key: '8', description: 'Culling Workspace' },
       { key: ',', description: 'Utilities & Settings' },
       { key: '?', description: 'Shortcuts Cheatsheet' },
-    ],
-  },
-  {
-    title: 'Fast Culling Workspace',
-    icon: Sparkles,
-    shortcuts: [
-      { key: 'P', description: 'Pick (Green Flag) + Next' },
-      { key: 'X', description: 'Reject (Red Flag) + Next' },
-      { key: 'U', description: 'Unflag + Next' },
-      { key: '1 - 5', description: 'Set Star Rating (1 to 5)' },
-      { key: '0', description: 'Clear Star Rating' },
-      { key: 'C', description: 'Toggle Dual-Photo Comparison' },
-      { key: 'Space', description: 'Toggle 100% Inspection Zoom' },
     ],
   },
   {
