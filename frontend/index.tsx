@@ -6,6 +6,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { applyStoredAccent } from './lib/accent';
 import { hydrateFromStorage } from './services/authTokens';
 import { installAuthFetch } from './services/apiFetch';
+import { startMemoryReminders } from '@/services/memoryReminders';
 import { AuthGate } from './components/auth/AuthGate';
 
 const rootElement = document.getElementById('root');
@@ -28,3 +29,6 @@ root.render(
     </AuthGate>
   </React.StrictMode>
 );
+
+// Gentle, opt-in reminders for today's memory (off until the user turns them on).
+startMemoryReminders();

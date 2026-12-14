@@ -9,6 +9,7 @@ pub mod lan_sync;
 pub mod library_export;
 pub mod library_health;
 pub mod maps;
+pub mod memories;
 pub mod models;
 pub mod nle;
 pub mod packs;
@@ -1187,6 +1188,8 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/explore/insights", get(explore::explore_insights))
         .route("/explore/themes", get(explore::explore_themes))
         .route("/explore/on-this-day", get(explore::explore_on_this_day))
+        .route("/memories/today", get(memories::today))
+        .route("/memories/hide", post(memories::hide))
         .route(
             "/explore/capture-activity",
             get(explore::explore_capture_activity),

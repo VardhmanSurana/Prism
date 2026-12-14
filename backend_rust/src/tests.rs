@@ -4296,6 +4296,7 @@ mod server_enhancement_tests {
                 ("POST", "/api/v1/photos/upload"),
                 ("GET", "/api/v1/albums"),
                 ("GET", "/api/v1/albums/memories/highlights"),
+                ("GET", "/api/v1/memories/today"),
                 ("GET", "/api/v1/people"),
                 ("GET", "/api/v1/explore/timeline"),
                 ("GET", "/api/v1/jobs"),

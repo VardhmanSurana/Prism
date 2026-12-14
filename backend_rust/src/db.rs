@@ -8,7 +8,7 @@ pub type DbPool = Pool<Sqlite>;
 
 /// Bump whenever schema tables, columns, or indexes change so existing
 /// databases run `create_tables` once and fast-path subsequent boots.
-const CURRENT_SCHEMA_VERSION: i32 = 2;
+const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 /// init_db - Initializes SQLite pool and runs migrations.
 pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
@@ -478,6 +478,11 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
             scanned_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )",
         "CREATE INDEX IF NOT EXISTS idx_photos_event ON photos(event_id)",
+        // Daily memories (schema v3): memories the user asked never to see again.
+        "CREATE TABLE IF NOT EXISTS memory_hidden (
+            key TEXT PRIMARY KEY,
+            hidden_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )",
     ] {
         sqlx::query(statement).execute(pool).await.ok();
     }

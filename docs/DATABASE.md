@@ -202,6 +202,16 @@ CREATE TABLE photo_category_scan (
 );
 ```
 
+### memory_hidden (schema v3)
+Daily memories the user chose never to see again (`otd-YYYY-MM-DD` or `event-<id>`).
+
+```sql
+CREATE TABLE memory_hidden (
+    key TEXT PRIMARY KEY,
+    hidden_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
 ### video_projects
 Video editor project state.
 

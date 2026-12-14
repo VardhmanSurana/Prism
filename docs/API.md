@@ -672,6 +672,27 @@ POST /api/v1/albums/smart/refresh
 Rebuilds trips & events and sorts new photos into content albums now. This also runs in the
 background 90 s after start-up and every 30 minutes.
 
+## Memories Endpoints
+
+### Today's Memory
+```http
+GET /api/v1/memories/today?date=YYYY-MM-DD
+```
+One memory for the user's local `date` (defaults to the server's date), or `{"memory": null}`.
+Picked in this order: photos from this day in an earlier year (`on_this_day`, at least 3),
+a trip or event that started within 3 days of this date in an earlier year
+(`trip_anniversary`), then an event at least 60 days old chosen by the date (`rediscover`).
+Trashed and locked photos never appear; up to 60 photos are returned, `photo_count` is the total.
+
+### Hide a Memory
+```http
+POST /api/v1/memories/hide
+Content-Type: application/json
+
+{ "key": "otd-2024-11-01" }
+```
+That memory is never shown again (stored in `memory_hidden`).
+
 ## People Endpoints
 
 ### List People

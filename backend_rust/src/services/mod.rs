@@ -15,6 +15,7 @@ pub mod hardware;
 pub mod image_decode;
 pub mod inference_slot;
 pub mod inpaint;
+pub mod memories;
 pub mod llm_client;
 pub mod llm_server;
 pub mod ml_client;

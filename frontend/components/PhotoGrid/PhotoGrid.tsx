@@ -7,7 +7,7 @@ import { useTimeline } from './hooks/useTimeline';
 import { PhotoGridHeader } from './PhotoGridHeader';
 import { PhotoGridRow } from './PhotoGridRow';
 import { PhotoListItem } from './PhotoListItem';
-import { ArchivalRetrospectiveBanner } from './ArchivalRetrospectiveBanner';
+import { DailyMemoryCard } from '@/components/memories/DailyMemoryCard';
 import { ChronologyRail, ChronologyMilestone } from './ChronologyRail';
 import { StoryViewer } from '@/components/viewers/StoryViewer';
 import { formatDate } from './utils';
@@ -553,24 +553,32 @@ export const PhotoGrid: React.FC<PhotoGridProps> = ({
       <div className="relative z-10 w-full flex">
         {/* Gallery Core Stream */}
         <div className="flex-1 min-w-0">
-          {/* Memory Flashback Banner (Archival Retrospective) */}
-          {!isCompactView && photos.length > 0 && (
+          {/* Today's memory (home screen only) */}
+          {currentView === 'gallery' && !activeQuery && !isCompactView && photos.length > 0 && (
             <div className="pl-4 sm:pl-8 pr-6 sm:pr-8 xl:pr-12 pt-2">
-              <ArchivalRetrospectiveBanner
-                photos={photos}
-                onReliveMemory={(memPhotos) => {
-                  if (memPhotos.length > 0) {
-                    setActiveStoryHighlight({
-                      id: 'retrospective',
-                      title: memPhotos[0]?.caption || 'Archival Retrospective',
-                      subtitle: 'Curated 35mm film captures preserved in uncompressed high dynamic range.',
-                      type: 'retrospective',
-                      photo_count: memPhotos.length,
-                      cover_url: memPhotos[0]?.url || null,
-                      photos: memPhotos,
-                    });
-                  }
-                }}
+              <DailyMemoryCard
+                onOpen={(m) =>
+                  setActiveStoryHighlight({
+                    id: m.key,
+                    title: m.title,
+                    subtitle: m.subtitle,
+                    type: 'memory',
+                    photo_count: m.photo_count,
+                    cover_url: m.cover_url ?? null,
+                    photos: m.photos.map((p) => ({
+                      id: p.id,
+                      uuid: p.uuid ?? undefined,
+                      url: p.url,
+                      path: '',
+                      width: p.width,
+                      height: p.height,
+                      date: p.date_taken ?? '',
+                      isFavorite: p.is_favorite,
+                      filename: p.filename,
+                      mime_type: p.mime_type ?? undefined,
+                    })),
+                  })
+                }
               />
             </div>
           )}
