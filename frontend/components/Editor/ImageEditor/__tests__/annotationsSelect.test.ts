@@ -14,9 +14,9 @@ import {
   getWidthAtParam,
   clipSegmentWithEraser,
   partialEraseAnnotation,
-} from '@plugins/retouch-metadata-studio/AnnotationCanvas/utils';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
-import { AnnotationCanvas } from '@plugins/retouch-metadata-studio/AnnotationCanvas/AnnotationCanvas';
+} from '@plugins/retouch-metadata/AnnotationCanvas/utils';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
+import { AnnotationCanvas } from '@plugins/retouch-metadata/AnnotationCanvas/AnnotationCanvas';
 import { useAnnotationsState } from '../EditingMode/useAnnotationsState';
 
 describe('Annotation Select Tool & Utils', () => {

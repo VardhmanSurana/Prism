@@ -1,10 +1,12 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Play, Square } from 'lucide-react';
 import { resolveUrl } from '@/constants';
 import { ImageDisplayProps } from './types';
 
 /**
  * Renders the lightbox image with progressive high-res loading.
  * Computes CSS transform for zoom/pan; optionally applies Ken Burns animation when idle.
+ * Supports playing embedded/paired Motion & Live Photos directly in the viewer.
  */
 export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   photo,
@@ -15,6 +17,14 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   currentHighResUrl,
   kenBurns = false,
 }) => {
+  const [isPlayingMotion, setIsPlayingMotion] = useState(false);
+
+  useEffect(() => {
+    setIsPlayingMotion(false);
+  }, [photo.id]);
+
+  const motionVideoSrc =
+    photo.is_motion_photo && photo.motion_video_url ? resolveUrl(photo.motion_video_url) : null;
   const useKenBurns = kenBurns && zoomScale === 1;
   const isHighResReady = Boolean(
     highResStatus === 'loaded' || (currentHighResUrl && currentHighResUrl.startsWith('blob:'))
@@ -108,6 +118,37 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
             ${isHighResReady ? 'opacity-100' : 'opacity-0'}
           `}
         />
+      )}
+
+      {motionVideoSrc && isPlayingMotion && (
+        <video
+          src={motionVideoSrc}
+          style={imageStyles}
+          autoPlay
+          playsInline
+          onEnded={() => setIsPlayingMotion(false)}
+          onError={() => setIsPlayingMotion(false)}
+          className="absolute object-contain shadow-2xl select-none z-[5]"
+        />
+      )}
+
+      {motionVideoSrc && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsPlayingMotion((v) => !v);
+          }}
+          className={`absolute top-16 left-4 z-20 px-2.5 py-1 rounded-full backdrop-blur-md border text-[11px] font-mono uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer shadow-lg ${
+            isPlayingMotion
+              ? 'bg-purple-500/80 border-purple-300/40 text-white'
+              : 'bg-[#1d1b1a]/80 border-white/15 text-zinc-200 hover:bg-[#1d1b1a] hover:text-white'
+          }`}
+          title={isPlayingMotion ? 'Stop Live Photo' : 'Play Live Photo'}
+        >
+          {isPlayingMotion ? <Square size={10} className="fill-current" /> : <Play size={10} className="fill-current" />}
+          LIVE
+        </button>
       )}
     </>
   );

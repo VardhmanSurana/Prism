@@ -11,7 +11,7 @@ import type {
   EnhanceAction,
   CaptionTask,
   InpaintCanvasHandle,
-} from '@plugins/ai-vision-studio';
+} from '@plugins/ai-vision';
 import { API_BASE } from '@/constants';
 import { HistoryActionType } from '../../history';
 import { useEditingHistory } from '../useEditingHistory';

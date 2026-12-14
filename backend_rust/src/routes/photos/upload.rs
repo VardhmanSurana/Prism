@@ -531,6 +531,17 @@ pub async fn upload_blob(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .last_insert_rowid();
 
+    crate::services::motion_photo::process_motion_and_live_photo(
+        &state.db,
+        &state.config.thumbnails_dir,
+        id,
+        &new_uuid,
+        &filename,
+        &target_path,
+        false,
+    )
+    .await;
+
     let mut photo = sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE id = ?")
         .bind(id)
         .fetch_one(&state.db)
@@ -787,8 +798,8 @@ pub async fn import_from_url(
 
     let id = sqlx::query(
         r#"
-        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size, latitude, longitude)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#
     )
     .bind(&uuid_str)
@@ -801,16 +812,42 @@ pub async fn import_from_url(
     .bind(&exif.model)
     .bind(&exif.iso)
     .bind(&exif.focal_length)
-    .bind(&now_str)
-    .bind(&now_str)
+    .bind(exif.date_taken.as_deref().unwrap_or(&now_str))
+    .bind(exif.date_taken.as_deref().unwrap_or(&now_str))
     .bind(&now_str)
     .bind(if is_video { "video" } else { "image" })
     .bind(&mime)
     .bind(file_size)
+    .bind(exif.latitude)
+    .bind(exif.longitude)
     .execute(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .last_insert_rowid();
+
+    crate::services::motion_photo::process_motion_and_live_photo(
+        &state.db,
+        &state.config.thumbnails_dir,
+        id,
+        &uuid_str,
+        &filename,
+        &target_path,
+        is_video,
+    )
+    .await;
+
+    let known_duration = if is_video {
+        let info = crate::services::video_probe::probe_and_update_video_metadata(
+            &state.db,
+            id,
+            &target_path,
+        )
+        .await;
+        crate::services::video_proxy::notify_proxy_prewarm();
+        info.map(|p| p.duration)
+    } else {
+        None
+    };
 
     let mut photo = sqlx::query_as::<_, Photo>("SELECT * FROM photos WHERE id = ?")
         .bind(id)
@@ -856,12 +893,13 @@ pub async fn import_from_url(
     let thumb_quality = state.config.thumb_quality.clone();
     tokio::task::spawn_blocking(move || {
         let result = if is_video {
-            crate::services::video_thumb::generate_video_thumbnail(
+            crate::services::video_thumb::generate_video_thumbnail_with_duration(
                 &src_path,
                 &thumb_dir,
                 photo_id,
                 400,
                 Some(&thumb_quality),
+                known_duration,
             )
         } else {
             crate::services::thumbnail::generate_thumbnail(

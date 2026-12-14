@@ -27,7 +27,6 @@ import {
   LayoutList,
   SlidersHorizontal,
   ShieldCheck,
-  ShieldAlert,
   Play,
 } from 'lucide-react';
 
@@ -316,7 +315,6 @@ export function buildDefaultCommands(actions: {
   onUpload: () => void;
   onSearch: (query: string) => void;
   onToggleLock: () => void;
-  onToggleSafeMode?: () => void;
 }): CommandItem[] {
   return [
     // Navigation
@@ -380,16 +378,6 @@ export function buildDefaultCommands(actions: {
       action: () => actions.onNavigate('trash'),
       keywords: ['deleted', 'bin'],
     },
-    {
-      id: 'nav:agent',
-      label: 'Go to AI Agent',
-      description: 'Chat with Prism AI',
-      icon: <Bot className="w-4 h-4" />,
-      shortcut: '7',
-      category: 'Navigation',
-      action: () => actions.onNavigate('agent'),
-      keywords: ['ai', 'chat', 'assistant'],
-    },
 
     // Actions
     {
@@ -441,17 +429,6 @@ export function buildDefaultCommands(actions: {
       category: 'View',
       action: () => actions.onNavigate('gallery'),
       keywords: ['layout', 'details'],
-    },
-
-    // System
-    {
-      id: 'system:safeMode',
-      label: 'Toggle Safe Mode',
-      description: 'Disable third-party plugins and isolate custom UI for recovery',
-      icon: <ShieldAlert className="w-4 h-4 text-amber-400" />,
-      category: 'System',
-      action: () => actions.onToggleSafeMode?.(),
-      keywords: ['safe', 'mode', 'troubleshoot', 'recovery', 'plugins'],
     },
   ];
 }

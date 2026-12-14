@@ -51,7 +51,7 @@ export const ZoomControls: React.FC<ZoomControlsProps> = ({
         title="Fit to Screen (Ctrl+0)"
         className={`px-2.5 py-1 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
           localZoom !== 50 && localZoom !== 100 && localZoom !== 200
-            ? 'bg-[#e5a93c] text-[#151312] font-bold shadow-[0_0_10px_rgba(229,169,60,0.35)]'
+            ? 'bg-white text-[#111111] font-bold shadow-[0_0_10px_rgba(255,255,255,0.22)]'
             : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.08]'
         }`}
       >
@@ -71,7 +71,7 @@ export const ZoomControls: React.FC<ZoomControlsProps> = ({
             title={`Zoom to ${pct}%`}
             className={`px-2 py-1 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
               isActive
-                ? 'bg-[#e5a93c] text-[#151312] font-bold shadow-[0_0_10px_rgba(229,169,60,0.35)]'
+                ? 'bg-white text-[#111111] font-bold shadow-[0_0_10px_rgba(255,255,255,0.22)]'
                 : 'bg-white/[0.04] text-zinc-400 hover:text-white hover:bg-white/[0.08]'
             }`}
           >
@@ -96,7 +96,7 @@ export const ZoomControls: React.FC<ZoomControlsProps> = ({
       <div className="w-20 relative h-3 flex items-center group/zoom-slider">
         <div className="absolute w-full h-[2px] bg-white/15 rounded-full" />
         <div
-          className="absolute h-[2px] rounded-full pointer-events-none bg-[#e5a93c]"
+          className="absolute h-[2px] rounded-full pointer-events-none bg-[#D3D3D3]"
           style={{
             left: '0%',
             width: `${((localZoom - minZoom) / (maxZoom - minZoom)) * 100}%`,

@@ -12,11 +12,7 @@ export interface OverlayRefs {
   beforeImageRef: MutableRefObject<HTMLImageElement | null>;
   annotationsContainerRef: MutableRefObject<HTMLDivElement | null>;
   inpaintContainerRef: MutableRefObject<HTMLDivElement | null>;
-  healingContainerRef: MutableRefObject<HTMLDivElement | null>;
-  lassoContainerRef: MutableRefObject<HTMLDivElement | null>;
-  paletteContainerRef: MutableRefObject<HTMLDivElement | null>;
   faceBBoxContainerRef: MutableRefObject<HTMLDivElement | null>;
-  liquifyContainerRef: MutableRefObject<HTMLDivElement | null>;
   beforeLabelRef: MutableRefObject<HTMLDivElement | null>;
   afterLabelRef: MutableRefObject<HTMLDivElement | null>;
   compareDividerRef: MutableRefObject<HTMLDivElement | null>;
@@ -117,11 +113,7 @@ export function useImageRectSync(p: UseImageRectSyncParams): UseImageRectSyncApi
       p.overlays.beforeImageRef.current,
       p.overlays.annotationsContainerRef.current,
       p.overlays.inpaintContainerRef.current,
-      p.overlays.healingContainerRef.current,
-      p.overlays.lassoContainerRef.current,
-      p.overlays.paletteContainerRef.current,
       p.overlays.faceBBoxContainerRef.current,
-      p.overlays.liquifyContainerRef.current,
     ];
 
     for (const el of elementsToSync) {

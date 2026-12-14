@@ -22,7 +22,6 @@ use crate::services::llm_server::LlmServer;
 use crate::services::ml_client::MlClient;
 use crate::services::model_manager::ModelManager;
 use crate::services::packs::PackManager;
-use crate::services::plugins::PluginManager;
 use crate::services::telemetry::TelemetryService;
 use crate::services::vector_index;
 use crate::services::worker::{spawn_worker_loop, AnalyzerRegistry, JobScheduler, WorkerState};
@@ -68,7 +67,6 @@ pub struct AppState {
     pub registry: Arc<AnalyzerRegistry>,
     pub model_manager: Arc<ModelManager>,
     pub pack_manager: Arc<PackManager>,
-    pub plugin_manager: Arc<PluginManager>,
     pub lan_beacon: Arc<LanBeaconService>,
 }
 
@@ -95,8 +93,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&config.thumbnails_dir).ok();
     std::fs::create_dir_all(&config.map_cache_dir).ok();
 
-    recover_interrupted_operations(&config);
-
     let db_pool = init_db(&config.database_url).await?;
 
     // ── Vault + DB-backed advanced config (no .env required) ────────────────
@@ -119,6 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let advanced = services::app_config::load(&db_pool).await;
     services::app_config::apply_overrides(&advanced, &mut config);
+    services::video_proxy::load_transcode_settings_from_db(&db_pool).await;
 
     // Migrate any legacy plaintext api_key_value into the encrypted vault
     if let Ok(Some(legacy_key)) =
@@ -159,13 +156,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&config.upload_dir).ok();
     std::fs::create_dir_all(&config.thumbnails_dir).ok();
     std::fs::create_dir_all(&config.models_dir).ok();
-    std::fs::create_dir_all(&config.plugins_dir).ok();
     std::fs::create_dir_all(&config.map_cache_dir).ok();
+    services::video_proxy::init_proxy_dir(config.thumbnails_dir.join("proxies"));
 
-    // Initialize HNSW vector index for fast semantic search
+    // Recover interrupted backup files off the critical startup path.
+    let recovery_config = config.clone();
+    tokio::task::spawn_blocking(move || recover_interrupted_operations(&recovery_config));
+
+    // Initialize HNSW vector index in the background so it never delays server bind.
     let vector_index_instance =
         vector_index::init_global(db_pool.clone(), config.models_dir.clone());
-    vector_index_instance.init().await;
+    tokio::spawn(async move {
+        vector_index_instance.init().await;
+    });
 
     let llm_server = LlmServer::new(config.models_dir.clone(), config.gpu_mode.clone());
     let ml_client = MlClient::new(LlmClient::new(llm_server.clone()));
@@ -175,52 +178,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let worker = WorkerState::new(&analyzer_names);
     let scheduler = JobScheduler::new(config.upload_dir.clone(), config.thumbnails_dir.clone());
 
-    telemetry
-        .log_event(
-            "system",
-            None,
-            "startup",
-            Some("main"),
-            Some("server_start"),
-            None,
-            Some("ok"),
-            None,
-        )
-        .await
-        .ok();
-
-    // Restore telemetry settings from DB (survive restarts)
-    {
-        use crate::routes::{
-            set_telemetry_enabled, set_telemetry_response_logging, set_telemetry_sample_rate,
-        };
-        if let Ok(Some(val)) = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'telemetry_enabled'",
-        )
-        .fetch_optional(&db_pool)
-        .await
-        {
-            set_telemetry_enabled(val == "true");
-        }
-        if let Ok(Some(val)) = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'telemetry_sample_rate'",
-        )
-        .fetch_optional(&db_pool)
-        .await
-        {
-            if let Ok(rate) = val.parse::<u64>() {
-                set_telemetry_sample_rate(rate.min(1000));
-            }
-        }
-        if let Ok(Some(val)) = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'telemetry_response_logging'",
-        )
-        .fetch_optional(&db_pool)
-        .await
-        {
-            set_telemetry_response_logging(val == "true");
-        }
-    }
+    let telemetry_bg = TelemetryService::new(db_pool.clone());
+    tokio::spawn(async move {
+        let _ = telemetry_bg
+            .log_event(
+                "system",
+                None,
+                "startup",
+                Some("main"),
+                Some("server_start"),
+                None,
+                Some("ok"),
+                None,
+            )
+            .await;
+    });
 
     // Spawn the scheduler-driven AI worker loop
     spawn_worker_loop(
@@ -236,34 +208,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.packs_dir.clone(),
         config.models_dir.clone(),
     ));
-    pack_manager.refresh().await;
+
+    // Run independent startup I/O (pack scan, settings batch, peer ID) concurrently.
+    let settings_fut = sqlx::query_as::<_, (String, String)>(
+        "SELECT key, value FROM settings \
+         WHERE key IN ('telemetry_enabled', 'telemetry_sample_rate', 'telemetry_response_logging') \
+            OR (key LIKE 'pack_ack_%' AND value = 'true')",
+    )
+    .fetch_all(&db_pool);
+
+    let (_, settings_rows, local_peer_id) = tokio::join!(
+        pack_manager.refresh(),
+        settings_fut,
+        routes::lan_sync::get_or_create_local_peer_id(&db_pool),
+    );
+
     let pack_models = pack_manager.to_model_definitions().await;
     model_manager_instance.register_dynamic(pack_models);
 
-    // Restore persisted license acknowledgments
-    if let Ok(rows) = sqlx::query_as::<_, (String, String)>(
-        "SELECT key, value FROM settings WHERE key LIKE 'pack_ack_%' AND value = 'true'",
-    )
-    .fetch_all(&db_pool)
-    .await
     {
-        for (key, _) in rows {
-            if let Some(model_id) = key.strip_prefix("pack_ack_") {
-                pack_manager.acknowledge_license(model_id);
-                model_manager_instance.acknowledge_license(model_id).await;
+        use crate::routes::{
+            set_telemetry_enabled, set_telemetry_response_logging, set_telemetry_sample_rate,
+        };
+        if let Ok(rows) = settings_rows {
+            for (key, val) in rows {
+                match key.as_str() {
+                    "telemetry_enabled" => set_telemetry_enabled(val == "true"),
+                    "telemetry_sample_rate" => {
+                        if let Ok(rate) = val.parse::<u64>() {
+                            set_telemetry_sample_rate(rate.min(1000));
+                        }
+                    }
+                    "telemetry_response_logging" => {
+                        set_telemetry_response_logging(val == "true");
+                    }
+                    _ => {
+                        if let Some(model_id) = key.strip_prefix("pack_ack_") {
+                            pack_manager.acknowledge_license(model_id);
+                            model_manager_instance.acknowledge_license(model_id).await;
+                        }
+                    }
+                }
             }
         }
     }
 
     let model_manager = Arc::new(model_manager_instance);
 
-    let plugin_manager = Arc::new(PluginManager::new(
-        config.plugins_dir.clone(),
-        config.packs_dir.clone(),
-        config.models_dir.clone(),
-    ));
-
-    let local_peer_id = routes::lan_sync::get_or_create_local_peer_id(&db_pool).await;
     let lan_beacon = Arc::new(LanBeaconService::new(local_peer_id, config.port));
     lan_beacon.start();
 
@@ -281,7 +272,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         registry,
         model_manager,
         pack_manager,
-        plugin_manager,
         lan_beacon,
     });
 
@@ -295,6 +285,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.db.clone(),
         state.config.thumbnails_dir.clone(),
     ));
+    crate::services::video_proxy::spawn_proxy_prewarm_loop(
+        state.db.clone(),
+        Arc::clone(&state.worker),
+    );
 
     let app = routes::create_router(state);
 

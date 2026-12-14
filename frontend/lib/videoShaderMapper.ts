@@ -86,6 +86,61 @@ const FRAGMENT_SHADER_SRC = `
   }
 `;
 
+/**
+ * sourceAspectOf - Returns width/height of any texture source, or undefined.
+ */
+export function sourceAspectOf(
+  source: HTMLVideoElement | VideoFrame | HTMLImageElement | HTMLCanvasElement,
+): number | undefined {
+  if (typeof VideoFrame !== 'undefined' && source instanceof VideoFrame) {
+    return source.codedWidth > 0 && source.codedHeight > 0
+      ? source.codedWidth / source.codedHeight
+      : undefined;
+  }
+  if (typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement) {
+    return source.width > 0 && source.height > 0 ? source.width / source.height : undefined;
+  }
+  if ('naturalWidth' in source) {
+    const img = source as HTMLImageElement;
+    return img.naturalWidth > 0 && img.naturalHeight > 0
+      ? img.naturalWidth / img.naturalHeight
+      : undefined;
+  }
+  if ('videoWidth' in source) {
+    const video = source as HTMLVideoElement;
+    return video.videoWidth > 0 && video.videoHeight > 0
+      ? video.videoWidth / video.videoHeight
+      : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * computeFitScale - Quad scale factors preserving aspect. `fit` letterboxes,
+ * `fill` covers/crops. Unknown aspect -> unit scale (full-frame quad).
+ */
+export function computeFitScale(
+  sourceAspect: number | undefined,
+  canvasWidth: number,
+  canvasHeight: number,
+  fitMode: 'fit' | 'fill',
+): { x: number; y: number } {
+  if (
+    !sourceAspect ||
+    !Number.isFinite(sourceAspect) ||
+    sourceAspect <= 0 ||
+    canvasWidth <= 0 ||
+    canvasHeight <= 0
+  ) {
+    return { x: 1, y: 1 };
+  }
+  const ratio = sourceAspect / (canvasWidth / canvasHeight);
+  if (fitMode === 'fit') {
+    return ratio > 1 ? { x: 1, y: 1 / ratio } : { x: ratio, y: 1 };
+  }
+  return ratio > 1 ? { x: ratio, y: 1 } : { x: 1, y: 1 / ratio };
+}
+
 export interface ChromaKeySettings {
   enabled: boolean;
   keyColor: [number, number, number]; // RGB 0..1
@@ -113,9 +168,24 @@ export class WebGLVideoRenderer {
     this.gl = gl;
     this.program = this.initShaderProgram(VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC);
     // Cache all uniform locations once after link
-    const names = ['u_brightness','u_contrast','u_saturation','u_temperature','u_highlights',
-      'u_shadows','u_vignette','u_opacity','u_chromaKeyEnabled','u_chromaKeyColor',
-      'u_chromaSimilarity','u_chromaSmoothness','u_matrix','u_image','u_matte','u_hasMatte'];
+    const names = [
+      'u_brightness',
+      'u_contrast',
+      'u_saturation',
+      'u_temperature',
+      'u_highlights',
+      'u_shadows',
+      'u_vignette',
+      'u_opacity',
+      'u_chromaKeyEnabled',
+      'u_chromaKeyColor',
+      'u_chromaSimilarity',
+      'u_chromaSmoothness',
+      'u_matrix',
+      'u_image',
+      'u_matte',
+      'u_hasMatte',
+    ];
     for (const n of names) this.u[n] = gl.getUniformLocation(this.program, n);
     this.initBuffers();
     this.initTexture();
@@ -154,26 +224,12 @@ export class WebGLVideoRenderer {
 
     this.positionBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-    const positions = [
-      -1.0, -1.0,
-       1.0, -1.0,
-      -1.0,  1.0,
-      -1.0,  1.0,
-       1.0, -1.0,
-       1.0,  1.0,
-    ];
+    const positions = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0];
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
 
     this.texCoordBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
-    const texCoords = [
-      0.0, 1.0,
-      1.0, 1.0,
-      0.0, 0.0,
-      0.0, 0.0,
-      1.0, 1.0,
-      1.0, 0.0,
-    ];
+    const texCoords = [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(texCoords), gl.STATIC_DRAW);
   }
 
@@ -193,11 +249,28 @@ export class WebGLVideoRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     // 1×1 opaque matte so the sampler stays complete before a matte video loads.
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([255, 255, 255, 255]),
+    );
   }
 
-  private isSourceReady(source: HTMLVideoElement | VideoFrame | HTMLImageElement): boolean {
+  private isSourceReady(
+    source: HTMLVideoElement | VideoFrame | HTMLImageElement | HTMLCanvasElement,
+  ): boolean {
     if (!source) return false;
+
+    // Solid-color/backdrop canvases (1×1 tiles) are valid texture sources.
+    if (typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement) {
+      return source.width > 0 && source.height > 0;
+    }
 
     if (typeof VideoFrame !== 'undefined' && source instanceof VideoFrame) {
       try {
@@ -226,14 +299,15 @@ export class WebGLVideoRenderer {
   }
 
   public render(
-    source: HTMLVideoElement | VideoFrame | HTMLImageElement,
+    source: HTMLVideoElement | VideoFrame | HTMLImageElement | HTMLCanvasElement,
     effects: ClipEffects,
     transform: ClipTransform,
     canvasWidth: number,
     canvasHeight: number,
     chromaKey?: ChromaKeySettings,
     skipTextureUpload = false,
-    matteSource?: HTMLVideoElement | VideoFrame | HTMLImageElement | null
+    matteSource?: HTMLVideoElement | VideoFrame | HTMLImageElement | HTMLCanvasElement | null,
+    fitMode: 'fit' | 'fill' = 'fill',
   ) {
     if (!this.isSourceReady(source)) {
       return;
@@ -304,7 +378,13 @@ export class WebGLVideoRenderer {
     gl.uniform1f(this.u['u_chromaSimilarity'], similarity);
     gl.uniform1f(this.u['u_chromaSmoothness'], smoothness);
 
-    const matrix = this.buildTransformMatrix(transform, canvasWidth, canvasHeight);
+    const matrix = this.buildTransformMatrix(
+      transform,
+      canvasWidth,
+      canvasHeight,
+      sourceAspectOf(source),
+      fitMode,
+    );
     gl.uniformMatrix3fv(this.u['u_matrix'], false, matrix);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -316,7 +396,13 @@ export class WebGLVideoRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
   }
 
-  private buildTransformMatrix(transform: ClipTransform, width: number, height: number): Float32Array {
+  private buildTransformMatrix(
+    transform: ClipTransform,
+    width: number,
+    height: number,
+    sourceAspect?: number,
+    fitMode: 'fit' | 'fill' = 'fill',
+  ): Float32Array {
     const tx = (2.0 * transform.x) / width;
     const ty = (-2.0 * transform.y) / height;
 
@@ -324,14 +410,26 @@ export class WebGLVideoRenderer {
     const c = Math.cos(angleRad);
     const s = Math.sin(angleRad);
 
-    const sx = transform.scaleX;
-    const sy = transform.scaleY;
+    // Aspect handling: the quad maps the full texture to NDC, so scale the
+    // quad (not the UVs) to preserve the source aspect ratio. 'fit'
+    // letterboxes/pillarboxes; 'fill' scales up and crops the overflow.
+    // Solid 1x1 backdrop canvases must pass fitMode 'fill' to cover.
+    const fit = computeFitScale(sourceAspect, width, height, fitMode);
+
+    const sx = transform.scaleX * fit.x;
+    const sy = transform.scaleY * fit.y;
 
     // ponytail: write into pre-allocated scratch — zero alloc per frame
     const m = this.scratchMatrix;
-    m[0] = sx * c;  m[1] = sx * s;  m[2] = 0;
-    m[3] = -sy * s; m[4] = sy * c;  m[5] = 0;
-    m[6] = tx;      m[7] = ty;      m[8] = 1;
+    m[0] = sx * c;
+    m[1] = sx * s;
+    m[2] = 0;
+    m[3] = -sy * s;
+    m[4] = sy * c;
+    m[5] = 0;
+    m[6] = tx;
+    m[7] = ty;
+    m[8] = 1;
     return m;
   }
 

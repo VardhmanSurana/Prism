@@ -56,7 +56,6 @@ gallery state is ordinary React state (see *Gallery data path* below).
 | `galleryLayoutStore` | `store/galleryLayoutStore.ts` | Grid layout mode |
 | `capabilitiesStore` | `store/capabilitiesStore.ts` | Model load/unload state |
 | `aiLoadingStore` | `store/aiLoadingStore.ts` | Busy flag for in-flight AI operations |
-| `pluginStore` | `store/pluginStore.ts` | Installed plugins |
 | `mobileStore` | `store/mobileStore.ts` | PWA pairing and backup queue |
 | `safeModeStore` | `store/safeModeStore.ts` | Persisted safe-mode flag |
 | `videoPlayerStore` | `store/videoPlayerStore.ts` | Video player state |
@@ -155,13 +154,13 @@ the finished `AppState`:
 7. HNSW vector index built from `photos.embedding_blob`
 8. `AnalyzerRegistry` → `WorkerState` → `JobScheduler` → `spawn_worker_loop`
 9. `ModelManager` (+ dynamic pack-registered models, licence acknowledgements restored),
-   `PackManager`, `PluginManager`
+   `PackManager`
 10. LAN beacon start, `AppState` assembly, then `spawn_watcher`
 11. Router + bind; graceful shutdown on Ctrl-C also stops `llama-server`
 
 Everything is reachable from one `AppState` ([`main.rs:30`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/main.rs#L30)):
 `config`, `db`, `vault_key`, `ml_client`, `telemetry`, `worker`, `scheduler`, `registry`,
-`model_manager`, `pack_manager`, `plugin_manager`, `lan_beacon`.
+`model_manager`, `pack_manager`, `lan_beacon`.
 
 ### Service Architecture
 
@@ -309,8 +308,7 @@ fallback, so one backend process can host both API and UI in web mode.
 ### Route Surface
 
 `routes/mod.rs` is the single composition point: ~229 explicit `.route()` registrations plus
-six `nest()`ed sub-routers (`models`, `packs`, `plugins`, `capabilities`, `jobs`, `admin`),
-grouped under `/api/v1`. There are 35 route modules and 54 service modules.
+`nest()`ed sub-routers (`models`, `packs`, `capabilities`, `jobs`) under `/api/v1`, with `/admin` nested at the root. There are 35 route modules and 54 service modules.
 
 Two conventions worth noticing:
 
@@ -547,6 +545,6 @@ Observations from reading the code, recorded so the next reader does not redisco
 
 - [PRISM_MASTER_SPECIFICATION.md](PRISM_MASTER_SPECIFICATION.md) — exhaustive schema/API reference
 - [THUMBNAIL_SYSTEM.md](THUMBNAIL_SYSTEM.md) — thumbnail pipeline detail
-- [AI_FEATURES.md](AI_FEATURES.md), [VIDEO_EDITOR.md](VIDEO_EDITOR.md), [PLUGINS.md](PLUGINS.md)
+- [AI_FEATURES.md](AI_FEATURES.md), [VIDEO_EDITOR.md](VIDEO_EDITOR.md)
 - [SECURITY.md](SECURITY.md), [ECOSYSTEM.md](ECOSYSTEM.md), [QUICK_LOOK.md](QUICK_LOOK.md)
 

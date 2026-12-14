@@ -165,6 +165,7 @@ export interface PendingFace {
   photo_id: number;
   person_id: number | null;
   candidate_name: string;
+  person_avatar?: string | null;
   match_score: number | null;
   thumbnail: string | null;
   context_tag: string | null;

@@ -219,8 +219,29 @@ struct UnassignedFace {
     photo_ref: String,
 }
 
+/// Serializes clustering passes so concurrent post-scan triggers never mint
+/// duplicate people from the same unassigned face set.
+static CLUSTER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Helper to build a padded face-crop URL when a bounding box is available,
+/// falling back to the full photo thumbnail otherwise.
+pub fn build_face_crop_url(photo_ref: &str, box_json: Option<&str>) -> String {
+    if let Some(raw) = box_json {
+        if let Ok(arr) = serde_json::from_str::<[i64; 4]>(raw) {
+            if arr[2] > 0 && arr[3] > 0 {
+                return format!(
+                    "/api/v1/photos/{}/face-crop?box={},{},{},{}",
+                    photo_ref, arr[0], arr[1], arr[2], arr[3]
+                );
+            }
+        }
+    }
+    format!("/api/v1/photos/{}/thumbnail", photo_ref)
+}
+
 /// Scans and clusters unassigned faces in the database into people and pending triage.
 pub async fn cluster_unassigned_faces(pool: &DbPool) -> Result<ClusterResult, String> {
+    let _cluster_guard = CLUSTER_LOCK.lock().await;
     // User-tunable strictness from the Settings page; falls back to the
     // built-in threshold when never customized.
     let config = load_people_config(pool).await;
@@ -376,7 +397,7 @@ pub async fn cluster_unassigned_faces(pool: &DbPool) -> Result<ClusterResult, St
                 let target_person_id = clusters[idx].id;
                 let score = ((best_sim * 100.0) * 10.0).round() / 10.0;
 
-                // Check if this photo is already linked to this person
+                // Check if this photo is already linked to this person or already queued for triage
                 let already_linked: Option<i64> = sqlx::query_scalar(
                     "SELECT 1 FROM photo_people WHERE photo_id = ? AND person_id = ?",
                 )
@@ -386,7 +407,20 @@ pub async fn cluster_unassigned_faces(pool: &DbPool) -> Result<ClusterResult, St
                 .await
                 .unwrap_or(None);
 
-                if already_linked.is_none() {
+                let already_pending: Option<i64> = if already_linked.is_none() {
+                    sqlx::query_scalar(
+                        "SELECT 1 FROM pending_faces WHERE photo_id = ? AND person_id = ?",
+                    )
+                    .bind(face.photo_id)
+                    .bind(target_person_id)
+                    .fetch_optional(pool)
+                    .await
+                    .unwrap_or(None)
+                } else {
+                    None
+                };
+
+                if already_linked.is_none() && already_pending.is_none() {
                     let emb_json = serde_json::to_string(&face.embedding).unwrap_or_default();
                     sqlx::query(
                         "INSERT INTO pending_faces (photo_id, person_id, face_embedding, match_score) VALUES (?, ?, ?, ?)"
@@ -481,7 +515,7 @@ pub async fn cluster_unassigned_faces(pool: &DbPool) -> Result<ClusterResult, St
         total_people_count += 1;
         let person_name = format!("Person {}", total_people_count);
         let person_uuid = Uuid::new_v4().to_string();
-        let cover_thumb = format!("/api/v1/photos/{}/thumbnail", cover.photo_ref);
+        let cover_thumb = build_face_crop_url(&cover.photo_ref, cover.box_json.as_deref());
         let emb_json = serde_json::to_string(&group.centroid).unwrap_or_default();
 
         let insert_res = sqlx::query(

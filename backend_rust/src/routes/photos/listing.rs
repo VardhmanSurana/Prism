@@ -70,6 +70,7 @@ pub async fn list_photos(
         crate::models::PHOTO_LIST_COLUMNS
     ));
     qb.push_bind(is_trash);
+    qb.push(" AND COALESCE(is_live_video, 0) = 0");
     qb.push(" AND is_locked = ").push_bind(is_locked);
 
     // `is_favorite=false` must exclude favorites too; previously it was ignored.
@@ -913,6 +914,150 @@ pub async fn get_photo_thumbnail(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FaceCropQuery {
+    #[serde(rename = "box")]
+    pub face_box: Option<String>,
+    pub size: Option<u32>,
+}
+
+/// get_photo_face_crop - Serves a padded square face-crop thumbnail for a photo,
+/// caching the cropped JPEG on disk. Falls back to `get_photo_thumbnail` when
+/// no valid bounding box is provided or for videos.
+pub async fn get_photo_face_crop(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(query): Query<FaceCropQuery>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    let parsed_box = query.face_box.as_deref().and_then(|raw| {
+        let parts: Vec<i64> = raw
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i64>().ok())
+            .collect();
+        if parts.len() == 4 && parts[2] > 0 && parts[3] > 0 {
+            Some([parts[0], parts[1], parts[2], parts[3]])
+        } else {
+            None
+        }
+    });
+
+    let Some([bx, by, bw, bh]) = parsed_box else {
+        return get_photo_thumbnail(
+            State(state),
+            Path(id),
+            Query(ThumbnailQuery { size: query.size }),
+            headers,
+        )
+        .await;
+    };
+
+    let meta = find_thumbnail_meta(&state.db, &id).await?;
+    if meta.is_video() || meta.is_locked {
+        return get_photo_thumbnail(
+            State(state),
+            Path(id),
+            Query(ThumbnailQuery { size: query.size }),
+            headers,
+        )
+        .await;
+    }
+
+    let target_size = query.size.unwrap_or(320).clamp(64, 640);
+    let cache_filename = format!(
+        "face_crop_{}_{}_{}_{}_{}_{}.jpg",
+        meta.id, bx, by, bw, bh, target_size
+    );
+    let cache_path = state.config.thumbnails_dir.join(&cache_filename);
+
+    if cache_path.exists() {
+        let file = File::open(&cache_path)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(
+                header::CACHE_CONTROL,
+                "private, max-age=86400, stale-while-revalidate=604800",
+            )
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(axum::body::Body::from_stream(ReaderStream::new(file)))
+            .unwrap());
+    }
+
+    let source_path = match resolve_photo_content(&meta.path, false).await {
+        Ok(PhotoContent::File(path)) => path,
+        _ => {
+            return get_photo_thumbnail(
+                State(state),
+                Path(id),
+                Query(ThumbnailQuery { size: query.size }),
+                headers,
+            )
+            .await;
+        }
+    };
+
+    let cache_path_clone = cache_path.clone();
+    let jpeg_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let img = crate::services::image_decode::decode_file(&source_path)?;
+        let img_w = img.width() as i64;
+        let img_h = img.height() as i64;
+        if img_w <= 0 || img_h <= 0 {
+            return Err("Empty image dimensions".to_string());
+        }
+
+        // Expand face box by ~75% (37.5% padding per side) into a square crop
+        let side = ((bw.max(bh) as f32) * 1.75).round() as i64;
+        let side = side.clamp(32, img_w.min(img_h).max(32));
+        let cx = bx + bw / 2;
+        let cy = by + bh / 2;
+        let crop_x = (cx - side / 2).clamp(0, (img_w - side).max(0));
+        let crop_y = (cy - side / 2).clamp(0, (img_h - side).max(0));
+        let crop_w = side.min(img_w - crop_x).max(1) as u32;
+        let crop_h = side.min(img_h - crop_y).max(1) as u32;
+
+        let cropped = img.crop_imm(crop_x as u32, crop_y as u32, crop_w, crop_h);
+        let resized = cropped.resize_to_fill(
+            target_size,
+            target_size,
+            image::imageops::FilterType::Triangle,
+        );
+
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 86);
+        encoder
+            .encode_image(&resized.to_rgb8())
+            .map_err(|e| format!("Failed to encode face crop JPEG: {e}"))?;
+        let bytes = buf.into_inner();
+        let _ = std::fs::write(&cache_path_clone, &bytes);
+        Ok(bytes)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    match jpeg_bytes {
+        Ok(bytes) => Ok(Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(
+                header::CACHE_CONTROL,
+                "private, max-age=86400, stale-while-revalidate=604800",
+            )
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(axum::body::Body::from(bytes))
+            .unwrap()),
+        Err(_) => {
+            get_photo_thumbnail(
+                State(state),
+                Path(id),
+                Query(ThumbnailQuery { size: query.size }),
+                headers,
+            )
+            .await
+        }
+    }
+}
+
 /// get_photo_animated - Serves the short animated WebP hover preview for a
 /// video, generating and caching it on first request.
 pub async fn get_photo_animated(
@@ -953,6 +1098,57 @@ pub async fn get_photo_animated(
 
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CACHE_CONTROL, "private, max-age=86400")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(axum::body::Body::from_stream(ReaderStream::new(file)))
+        .unwrap())
+}
+
+/// get_photo_motion - Streams the embedded or paired motion video for a Motion/Live Photo.
+pub async fn get_photo_motion(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Response, (StatusCode, String)> {
+    let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+    if !photo.is_motion_photo {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Not a motion or live photo".to_string(),
+        ));
+    }
+
+    let motion_path = photo
+        .motion_video_path
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            "Motion video path not found".to_string(),
+        ))?;
+
+    let resolved =
+        resolve_photo_path(motion_path).unwrap_or_else(|| std::path::PathBuf::from(motion_path));
+
+    let file = File::open(&resolved).await.map_err(|e| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("Motion video unavailable: {}", e),
+        )
+    })?;
+
+    let content_type = if resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("mov"))
+        .unwrap_or(false)
+    {
+        "video/quicktime"
+    } else {
+        "video/mp4"
+    };
+
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "private, max-age=86400")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(axum::body::Body::from_stream(ReaderStream::new(file)))

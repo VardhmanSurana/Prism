@@ -1,6 +1,7 @@
 import React from 'react';
 import { Settings, Upload } from 'lucide-react';
 import type { ViewMode, SearchFilters, SortMode } from '@/types';
+import { PrismLogo } from '@/components/ui/PrismLogo';
 import { SearchBar } from './SearchBar';
 import { NotificationsButton } from './NotificationsButton';
 import { AccountMenu } from './AccountMenu';
@@ -11,6 +12,7 @@ interface MobileHeaderProps {
   onSearch: (filters: SearchFilters | null) => void;
   sortMode: SortMode;
   onSortChange: (mode: SortMode) => void;
+  activeQuery?: string;
   onChangeView: (view: ViewMode) => void;
   onUpload?: () => void;
   onOpenServerModal?: () => void;
@@ -24,6 +26,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   onSearch,
   sortMode,
   onSortChange,
+  activeQuery,
   onChangeView,
   onUpload,
   onOpenServerModal,
@@ -31,8 +34,8 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   return (
     <header className="min-h-16 pt-safe bg-[#12151e]/90 backdrop-blur-2xl px-3.5 py-2 flex items-center justify-between gap-2 shrink-0 z-40 sticky top-0 border-b border-white/10 select-none">
       <div className="flex items-center gap-2 shrink-0">
-        <div className="w-8 h-8 rounded-xl bg-black/60 border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
-          <img src="/prism-logo.png" alt="Prism" className="w-full h-full object-cover" />
+        <div className="w-8 h-8 rounded-xl bg-[#141312] border border-white/10 p-0.5 overflow-hidden flex items-center justify-center shrink-0">
+          <PrismLogo alt="Prism" />
         </div>
         <span className="text-base font-serif italic text-white tracking-wide hidden xs:inline">Prism</span>
       </div>
@@ -42,6 +45,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
           onSearch={onSearch}
           sortMode={sortMode}
           onSortChange={onSortChange}
+          activeQuery={activeQuery}
         />
       </div>
 

@@ -7,8 +7,9 @@
 import { MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { HistoryActionType } from '../../history';
 import { useEditingHistory } from '../useEditingHistory';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import { remapAnnotationToCrop } from '../../editedPreviewHelper';
+import { renderTransformedCanvas } from '../../utils/transformUtils';
 import type { CropNormalizedRect } from '../../CanvasArea/overlays/CropOverlay';
 
 export interface UseTransformControlsParams {
@@ -70,20 +71,18 @@ export function useTransformControls(p: UseTransformControlsParams) {
         const natH = img.naturalHeight;
         if (natW <= 0 || natH <= 0) return;
 
+        const canvas = renderTransformedCanvas(img, {
+          cropRect,
+          totalRotation: p.totalRotation,
+          straightenAngle: p.straightenAngle,
+          flipH: p.flipH,
+          flipV: p.flipV,
+        });
+        if (!canvas) return;
+        const sw = canvas.width;
+        const sh = canvas.height;
         const sx = Math.max(0, Math.round(cropRect.x * natW));
         const sy = Math.max(0, Math.round(cropRect.y * natH));
-        const sw = Math.min(natW - sx, Math.max(1, Math.round(cropRect.width * natW)));
-        const sh = Math.min(natH - sy, Math.max(1, Math.round(cropRect.height * natH)));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = sw;
-        canvas.height = sh;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
 
         canvas.toBlob((blob) => {
           if (!blob) return;
@@ -160,22 +159,6 @@ export function useTransformControls(p: UseTransformControlsParams) {
     }
   }, []);
 
-  const handleSetFocalCrop = useCallback((ratio: number, focal: { x: number; y: number }) => {
-    setCurrentRatio(ratio);
-    if (!isNaN(ratio) && ratio > 0) {
-      let newW = 1;
-      let newH = newW / ratio;
-      if (newH > 1) {
-        newH = 1;
-        newW = newH * ratio;
-      }
-      const newX = Math.max(0, Math.min(1 - newW, focal.x - newW / 2));
-      const newY = Math.max(0, Math.min(1 - newH, focal.y - newH / 2));
-      setCropRect({ x: newX, y: newY, width: newW, height: newH });
-      setHasCropSelection(true);
-    }
-  }, []);
-
   const handleReady = useCallback(() => {
     // Transform system ready
   }, []);
@@ -208,7 +191,6 @@ export function useTransformControls(p: UseTransformControlsParams) {
     handleResetCrop,
     handleRotate,
     handleSetAspectRatio,
-    handleSetFocalCrop,
     handleReady,
     handleFlipH,
     handleFlipV,

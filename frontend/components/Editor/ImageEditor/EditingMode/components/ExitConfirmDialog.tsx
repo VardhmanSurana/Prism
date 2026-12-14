@@ -27,8 +27,8 @@ export const ExitConfirmDialog: React.FC<ExitConfirmDialogProps> = ({
           className="bg-[#18181b] border border-white/10 rounded-2xl p-6 max-w-sm w-full shadow-2xl space-y-4"
         >
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-              <AlertCircle className="w-5 h-5 text-amber-400" />
+            <div className="w-10 h-10 rounded-full bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-5 h-5 text-[#D3D3D3]" />
             </div>
             <div>
               <h3 className="text-sm font-semibold text-white">Unsaved Changes</h3>

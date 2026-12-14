@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Eye, RotateCcw } from 'lucide-react';
+import { Check, Eye, RefreshCw, RotateCcw } from 'lucide-react';
 import { API_BASE, resolveUrl } from '../../constants';
 import { Switch } from '../ui/Switch';
 import {
@@ -181,6 +181,8 @@ export const PeopleSettings: React.FC = () => {
 
   const [videoFaceScanning, setVideoFaceScanning] = useState(true);
   const [savingVideoFace, setSavingVideoFace] = useState(false);
+  const [isRescanningFaces, setIsRescanningFaces] = useState(false);
+  const [rescanStatus, setRescanStatus] = useState<string | null>(null);
 
   const committedThreshold = useRef<number | null>(null);
 
@@ -237,6 +239,28 @@ export const PeopleSettings: React.FC = () => {
     }
     committedThreshold.current = matchThreshold;
     void commitMatchThreshold();
+  };
+
+  const handleRescanAllFaces = async () => {
+    if (isRescanningFaces) return;
+    setIsRescanningFaces(true);
+    setRescanStatus(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/people/rescan-all`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to queue rescan (${res.status})`);
+      }
+      const data = await res.json();
+      const count = typeof data.photos_queued === 'number' ? data.photos_queued : 0;
+      setRescanStatus(`Queued ${count} ${count === 1 ? 'photo' : 'photos'} for face rescan & clustering.`);
+    } catch {
+      setRescanStatus('Failed to start face rescan. Please try again.');
+    } finally {
+      setIsRescanningFaces(false);
+    }
   };
 
   const thresholdPercent = Math.round(matchThreshold * 100);
@@ -492,6 +516,37 @@ export const PeopleSettings: React.FC = () => {
           checked={showFaceBoxesInLightbox}
           onChange={setShowFaceBoxesInLightbox}
         />
+      </div>
+
+      <div className="w-full h-px bg-white/5" />
+
+      {/* ── Library Face Rescan ── */}
+      <div className="flex flex-col gap-3">
+        <SectionLabel>Library Face Rescan</SectionLabel>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-white/5 bg-[#1a1817] px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#f5f0ed]">
+              Rescan Faces in Every Photo
+            </p>
+            <p className="text-[11px] text-[#78716c] mt-0.5 leading-relaxed">
+              Clears existing face detections and rebuilds people clusters across your entire library.
+            </p>
+            {rescanStatus && (
+              <p role="status" className="text-[11px] font-mono text-[#a8a29e] mt-1.5">
+                {rescanStatus}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRescanAllFaces()}
+            disabled={isRescanningFaces}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full bg-[#2c2928] hover:bg-[#373433] disabled:opacity-50 text-xs font-medium text-[#f5f0ed] border border-white/10 transition-colors shrink-0 cursor-pointer"
+          >
+            <RefreshCw size={13} className={isRescanningFaces ? 'animate-spin' : ''} />
+            <span>{isRescanningFaces ? 'Queuing…' : 'Rescan Every Photo'}</span>
+          </button>
+        </div>
       </div>
 
       <div className="w-full h-px bg-white/5" />

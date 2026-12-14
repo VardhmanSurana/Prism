@@ -4,7 +4,6 @@ import {
   Palette,
   Cpu,
   Sparkles,
-  Package,
   Lock,
   Settings,
   Search,
@@ -13,6 +12,7 @@ import {
   Users,
   X,
   Folder,
+  Film,
 } from 'lucide-react';
 import { API_BASE } from '../../constants';
 import { useUtilities } from '../../hooks/utilities';
@@ -23,11 +23,12 @@ import { SyncSettings } from '../utilities/SyncSettings';
 import { FaceSettings } from '../utilities/FaceSettings';
 import { PeopleSettings } from '../utilities/PeopleSettings';
 import { ModelManager } from '../utilities/ModelManager';
-import { PluginManager } from '../utilities/PluginManager';
 import { SecuritySettings } from '../utilities/SecuritySettings';
 import { AdvancedSettings } from '../utilities/AdvancedSettings';
+import { VideoTranscodingSettings } from './VideoTranscodingSettings';
+import { Dropdown } from '../ui/Dropdown';
 
-export type SettingsTabId = 'appearance' | 'people' | 'engine' | 'models' | 'plugins' | 'security' | 'advanced';
+export type SettingsTabId = 'appearance' | 'people' | 'video' | 'engine' | 'models' | 'security' | 'advanced';
 
 interface SettingsViewProps {
   initialTab?: SettingsTabId;
@@ -60,6 +61,14 @@ const TABS: TabDef[] = [
     tag: 'Faces & UI',
   },
   {
+    id: 'video',
+    label: 'Video & Transcoding',
+    displayLabel: 'Video Transcoding & Streaming',
+    description: 'Transcode policy, resolution, CRF quality, tone-mapping, and GPU acceleration.',
+    icon: Film,
+    tag: 'FFmpeg',
+  },
+  {
     id: 'engine',
     label: 'Engine & AI',
     displayLabel: 'Hardware, AI & Watchers',
@@ -74,14 +83,6 @@ const TABS: TabDef[] = [
     description: 'ONNX runtime weights, SigLIP2 embeddings, Whisper stems, and FaceNet models.',
     icon: Sparkles,
     tag: 'On-device',
-  },
-  {
-    id: 'plugins',
-    label: 'Plugins',
-    displayLabel: 'Extension Modules & WASM Plugins',
-    description: 'Neural inference plugins, WASM sandboxes, and hardware acceleration extensions.',
-    icon: Package,
-    tag: 'Extensions',
   },
   {
     id: 'security',
@@ -393,15 +394,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                           <label className="text-xs font-medium text-[#f5f0ed]">
                             GPU Acceleration Mode
                           </label>
-                          <select
+                          <Dropdown
+                            className="w-full"
                             value={gpuMode}
-                            onChange={(e) => setGpuMode(e.target.value)}
-                            className="px-4 py-2.5 rounded-xl bg-[#1d1b1a] border border-white/10 text-xs font-mono text-[#e7e1df] focus:outline-none focus:border-white/20 cursor-pointer"
-                          >
-                            <option value="webgpu">WebGPU (Metal / Vulkan Hardware SIMD)</option>
-                            <option value="dx12">DirectX 12 Compute (Native Windows)</option>
-                            <option value="cpu">CPU Fallback (Eigen Multi-threading / AVX-512)</option>
-                          </select>
+                            onChange={setGpuMode}
+                            options={[
+                              { value: 'webgpu', label: 'WebGPU (Metal / Vulkan Hardware SIMD)' },
+                              { value: 'dx12', label: 'DirectX 12 Compute (Native Windows)' },
+                              { value: 'cpu', label: 'CPU Fallback (Eigen Multi-threading / AVX-512)' },
+                            ]}
+                          />
                           <span className="text-[11px] text-[#78716c]">
                             Routes vector embeddings and shader image processing to discrete GPU cores.
                           </span>
@@ -471,15 +473,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                           <label className="text-xs font-medium text-[#f5f0ed]">
                             Proxy Generation Quality
                           </label>
-                          <select
+                          <Dropdown
+                            className="w-full"
                             value={proxyQuality}
-                            onChange={(e) => setProxyQuality(e.target.value)}
-                            className="px-4 py-2.5 rounded-xl bg-[#1d1b1a] border border-white/10 text-xs font-mono text-[#e7e1df] focus:outline-none focus:border-white/20 cursor-pointer"
-                          >
-                            <option value="prores-proxy">ProRes 422 Proxy (1080p, 50% Bitrate)</option>
-                            <option value="hevc-10bit">H.265 / HEVC 10-bit (Fast scrubbing)</option>
-                            <option value="av1">AV1 Near-Lossless (High compression)</option>
-                          </select>
+                            onChange={setProxyQuality}
+                            options={[
+                              { value: 'prores-proxy', label: 'ProRes 422 Proxy (1080p, 50% Bitrate)' },
+                              { value: 'hevc-10bit', label: 'H.265 / HEVC 10-bit (Fast scrubbing)' },
+                              { value: 'av1', label: 'AV1 Near-Lossless (High compression)' },
+                            ]}
+                          />
                           <span className="text-[11px] text-[#78716c]">
                             High-performance intermediate render target for real-time video playback.
                           </span>
@@ -560,12 +563,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                 </div>
               )}
 
-              {activeTab === 'plugins' && (
-                <div className="space-y-6 animate-in fade-in duration-200">
-                  <PluginManager />
-                </div>
-              )}
-
               {activeTab === 'security' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <SecuritySettings />
@@ -575,6 +572,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
               {activeTab === 'advanced' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <AdvancedSettings />
+                </div>
+              )}
+
+              {activeTab === 'video' && (
+                <div className="space-y-6 animate-in fade-in duration-200">
+                  <VideoTranscodingSettings onSaved={showToast} />
                 </div>
               )}
             </div>

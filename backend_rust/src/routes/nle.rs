@@ -1,8 +1,9 @@
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    response::Json,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{Json, Response},
 };
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -66,17 +67,34 @@ fn derive_status_from_timeline(project_json: Option<&str>, current: Option<&str>
     if current == Some("final") {
         return "final".to_string();
     }
-    let has_clips = project_json
-        .and_then(|json| serde_json::from_str::<Value>(json).ok())
-        .and_then(|value| value.get("tracks").and_then(|t| t.as_array()).cloned())
-        .map(|tracks| {
-            tracks.iter().any(|track| {
-                track
-                    .get("clips")
-                    .and_then(|c| c.as_array())
-                    .map(|clips| !clips.is_empty())
-                    .unwrap_or(false)
-            })
+    let parsed = project_json.and_then(|json| serde_json::from_str::<Value>(json).ok());
+    let has_clips = parsed
+        .as_ref()
+        .map(|value| {
+            let has_spine = value
+                .get("spine")
+                .and_then(|s| s.as_array())
+                .is_some_and(|clips| !clips.is_empty());
+            let has_overlays = value
+                .get("overlays")
+                .and_then(|o| o.as_array())
+                .is_some_and(|items| !items.is_empty());
+            let has_audio = value
+                .get("audio")
+                .and_then(|a| a.as_array())
+                .is_some_and(|clips| !clips.is_empty());
+            let has_tracks = value
+                .get("tracks")
+                .and_then(|t| t.as_array())
+                .is_some_and(|tracks| {
+                    tracks.iter().any(|track| {
+                        track
+                            .get("clips")
+                            .and_then(|c| c.as_array())
+                            .is_some_and(|clips| !clips.is_empty())
+                    })
+                });
+            has_spine || has_overlays || has_audio || has_tracks
         })
         .unwrap_or(false);
 
@@ -85,6 +103,28 @@ fn derive_status_from_timeline(project_json: Option<&str>, current: Option<&str>
     } else {
         current.unwrap_or("draft").to_string()
     }
+}
+
+async fn validate_media_path(
+    raw_path: &str,
+    state: &AppState,
+) -> Result<std::path::PathBuf, (StatusCode, String)> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "source_path is required".to_string(),
+        ));
+    }
+    let canonical =
+        crate::services::media_stream::resolve_media_path(trimmed).ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "Source video file not found".to_string(),
+            )
+        })?;
+    crate::services::media_stream::ensure_streamable_path(&canonical, trimmed, state).await?;
+    Ok(canonical)
 }
 
 /// find_project_by_id_or_uuid - Performs find project by id or uuid.
@@ -115,15 +155,30 @@ pub async fn find_project_by_id_or_uuid(
     Err((StatusCode::NOT_FOUND, "Project not found".to_string()))
 }
 
+#[derive(Deserialize, Default)]
+pub struct ListProjectsQuery {
+    pub cover_photo_id: Option<i64>,
+}
+
 /// list_projects - Retrieves list projects.
 pub async fn list_projects(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<ListProjectsQuery>,
 ) -> Result<Json<Vec<VideoProject>>, (StatusCode, String)> {
-    let projects = sqlx::query_as::<_, VideoProject>(
-        "SELECT * FROM video_projects ORDER BY updated_at DESC, id DESC",
-    )
-    .fetch_all(&state.db)
-    .await
+    let projects = if let Some(cover_photo_id) = query.cover_photo_id {
+        sqlx::query_as::<_, VideoProject>(
+            "SELECT * FROM video_projects WHERE cover_photo_id = ? ORDER BY updated_at DESC, id DESC",
+        )
+        .bind(cover_photo_id)
+        .fetch_all(&state.db)
+        .await
+    } else {
+        sqlx::query_as::<_, VideoProject>(
+            "SELECT * FROM video_projects ORDER BY updated_at DESC, id DESC",
+        )
+        .fetch_all(&state.db)
+        .await
+    }
     .unwrap_or_default();
 
     Ok(Json(projects))
@@ -312,15 +367,11 @@ pub struct ProbeRequest {
 /// play it natively. Runs ffprobe on the blocking pool so it never stalls a
 /// tokio worker.
 pub async fn probe_video(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<ProbeRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let source = payload.source_path;
-    if !std::path::Path::new(&source).exists() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            "Source video file not found".to_string(),
-        ));
-    }
+    let canonical = validate_media_path(&payload.source_path, &state).await?;
+    let source = canonical.to_string_lossy().to_string();
     let info = tokio::task::spawn_blocking(move || {
         crate::services::video_probe::probe_video_blocking(&source)
     })
@@ -337,8 +388,10 @@ pub async fn probe_video(
 /// encode. Returns a `job_id` to poll at `/nle/clips/proxy/:job_id`, or an
 /// immediate `ready` + `proxy_path` when the proxy already exists.
 pub async fn generate_proxy_video(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<GenerateProxyRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let canonical = validate_media_path(&payload.source_path, &state).await?;
     if !is_ffmpeg_installed() {
         return Ok(Json(json!({
             "status": "skipped",
@@ -347,14 +400,7 @@ pub async fn generate_proxy_video(
         })));
     }
 
-    let source = payload.source_path;
-    if !std::path::Path::new(&source).exists() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            "Source video file not found".to_string(),
-        ));
-    }
-
+    let source = canonical.to_string_lossy().to_string();
     let height = payload.target_height.unwrap_or(720).max(1) as u32;
     let start = crate::services::video_proxy::start_or_reuse(&source, height);
 
@@ -471,15 +517,11 @@ pub async fn analyze_video_clip(
             "source_path or photo_id required".to_string(),
         ));
     }
-    if !std::path::Path::new(&source).exists() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            "Source video file not found".to_string(),
-        ));
-    }
+    let canonical = validate_media_path(&source, &state).await?;
+    let canonical_source = canonical.to_string_lossy().to_string();
 
     // ffprobe is a process spawn — keep it off the async runtime.
-    let probe_source = source.clone();
+    let probe_source = canonical_source.clone();
     let info = tokio::task::spawn_blocking(move || {
         crate::services::video_probe::probe_video_blocking(&probe_source)
     })
@@ -492,7 +534,7 @@ pub async fn analyze_video_clip(
     } else if !is_ffmpeg_installed() {
         (Value::Null, "unavailable", Value::Null)
     } else {
-        let start = crate::services::video_proxy::start_or_reuse(&source, 720);
+        let start = crate::services::video_proxy::start_or_reuse(&canonical_source, 720);
         let proxy_path = start.proxy_path.map(Value::String).unwrap_or(Value::Null);
         let job_id = if start.job_id.is_empty() {
             Value::Null
@@ -504,7 +546,7 @@ pub async fn analyze_video_clip(
 
     Ok(Json(json!({
         "clip_id": photo_id,
-        "source_path": source,
+        "source_path": canonical_source,
         "duration": info.duration,
         "fps": if info.fps > 0.0 { info.fps } else { 30.0 },
         "width": info.width,
@@ -541,6 +583,59 @@ pub async fn stream_video(
     crate::services::media_stream::serve_stream_route(&state, headers, &query.path).await
 }
 
+#[derive(Deserialize)]
+pub struct StreamTranscodeQuery {
+    pub path: String,
+    pub height: Option<u32>,
+}
+
+/// stream_transcode_video - Serves a cached H.264 proxy with Range support when
+/// ready, or streams a live low-latency fragmented MP4 (`ffmpeg` -> `pipe:1`)
+/// so the first frame renders in < 0.5s instead of waiting for full transcode.
+pub async fn stream_transcode_video(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<StreamTranscodeQuery>,
+) -> Result<axum::response::Response, (StatusCode, String)> {
+    let canonical = tokio::fs::canonicalize(&query.path)
+        .await
+        .map_err(|_| (StatusCode::NOT_FOUND, "File not found".to_string()))?;
+    crate::services::media_stream::ensure_streamable_path(&canonical, &query.path, &state).await?;
+
+    let height = query.height.unwrap_or(1080).clamp(240, 2160);
+    let cached_proxy = crate::services::video_proxy::proxy_path_for(&query.path, height);
+    if let Ok(meta) = tokio::fs::metadata(&cached_proxy).await {
+        if meta.len() > 0 {
+            let proxy_str = cached_proxy.to_string_lossy().to_string();
+            return crate::services::media_stream::serve_stream_route(&state, headers, &proxy_str)
+                .await;
+        }
+    }
+
+    let source_str = canonical.to_string_lossy().to_string();
+    let mut child = crate::services::video_proxy::spawn_live_fmp4_stream(&source_str, height)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let stdout = child.stdout.take().ok_or((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "ffmpeg stdout unavailable".to_string(),
+    ))?;
+
+    let reader_stream = tokio_util::io::ReaderStream::with_capacity(stdout, 64 * 1024);
+    let body_stream =
+        futures::stream::unfold((reader_stream, child), |(mut stream, child)| async move {
+            use futures::StreamExt;
+            stream.next().await.map(|item| (item, (stream, child)))
+        });
+
+    Ok(axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "video/mp4")
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .header(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(axum::body::Body::from_stream(body_stream))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
+}
+
 // ---------------------------------------------------------------------------
 // Thumbnail strip — returns empty array (real generation needs FFmpeg).
 // ClipElement.tsx silently ignores an empty thumbnails array.
@@ -556,25 +651,29 @@ pub struct ThumbnailStripRequest {
     pub out_point: Option<f64>,
 }
 
-/// thumbnail_strip - Performs single-pass generation of timeline thumbnail strip.
+/// thumbnail_strip - Performs single-pass generation of timeline thumbnail strip
+/// returning base64-encoded JPEG strings and cleaning up temporary JPEGs.
 pub async fn thumbnail_strip(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<ThumbnailStripRequest>,
-) -> axum::response::Json<Value> {
-    tokio::task::spawn_blocking(move || {
-        let path = payload.source_path.clone().unwrap_or_default();
-        if path.is_empty() {
-            return Json(json!({ "thumbnails": [] }));
-        }
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let raw_path = payload.source_path.as_deref().unwrap_or("").trim();
+    if raw_path.is_empty() {
+        return Ok(Json(json!({ "thumbnails": [] })));
+    }
 
-        let in_point = payload.in_point.unwrap_or(0.0).max(0.0);
-        let out_point = payload.out_point.unwrap_or(60.0);
-        if out_point <= in_point {
-            return Json(json!({ "thumbnails": [] }));
-        }
+    let in_point = payload.in_point.unwrap_or(0.0).max(0.0);
+    let out_point = payload.out_point.unwrap_or(60.0);
+    if !in_point.is_finite() || !out_point.is_finite() || out_point <= in_point {
+        return Ok(Json(json!({ "thumbnails": [] })));
+    }
 
-        let count = payload.num_thumbnails.unwrap_or(12).clamp(1, 50);
+    let canonical = validate_media_path(raw_path, &state).await?;
+    let path = canonical.to_string_lossy().to_string();
+    let count = payload.num_thumbnails.unwrap_or(12).clamp(1, 50);
+
+    let thumbnails = tokio::task::spawn_blocking(move || -> Vec<String> {
         let duration = out_point - in_point;
-        let interval = duration / count as f64;
         let session_id = Uuid::new_v4();
         let temp_dir = std::env::temp_dir();
         let mut thumbnails = Vec::new();
@@ -600,7 +699,12 @@ pub async fn thumbnail_strip(
                 ])
                 .output();
             if out.exists() {
-                thumbnails.push(json!({ "timestamp": in_point, "path": out.to_string_lossy() }));
+                if let Ok(bytes) = std::fs::read(&out) {
+                    if !bytes.is_empty() {
+                        thumbnails.push(base64::engine::general_purpose::STANDARD.encode(bytes));
+                    }
+                }
+                let _ = std::fs::remove_file(&out);
             }
         } else {
             let fps_filter = format!("fps={count}/{duration},scale=160:-1");
@@ -631,130 +735,187 @@ pub async fn thumbnail_strip(
             for i in 0..count {
                 let thumb_path = temp_dir.join(format!("thumb_{}_{:04}.jpg", session_id, i + 1));
                 if thumb_path.exists() {
-                    let t = in_point + (i as f64) * interval;
-                    thumbnails
-                        .push(json!({ "timestamp": t, "path": thumb_path.to_string_lossy() }));
+                    if let Ok(bytes) = std::fs::read(&thumb_path) {
+                        if !bytes.is_empty() {
+                            thumbnails
+                                .push(base64::engine::general_purpose::STANDARD.encode(bytes));
+                        }
+                    }
+                    let _ = std::fs::remove_file(&thumb_path);
                 }
             }
         }
 
-        Json(json!({ "thumbnails": thumbnails }))
+        thumbnails
     })
     .await
-    .unwrap_or_else(|_| Json(json!({ "thumbnails": [] })))
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(json!({ "thumbnails": thumbnails })))
 }
 
 /// get_timeline_thumbnails - Alias for thumbnail_strip.
 pub async fn get_timeline_thumbnails(
+    State(state): State<Arc<AppState>>,
     payload: Json<ThumbnailStripRequest>,
-) -> axum::response::Json<Value> {
-    thumbnail_strip(payload).await
+) -> Result<Json<Value>, (StatusCode, String)> {
+    thumbnail_strip(State(state), payload).await
 }
-
-// ── NLE endpoints (Python-only, TODO stubs) ────────────────────────────────
 
 #[derive(serde::Deserialize)]
 #[allow(dead_code)]
 pub struct WaveformRequest {
+    #[serde(default)]
     pub source_path: String,
     #[serde(default)]
     pub photo_id: Option<i64>,
+    #[serde(default)]
+    pub in_point: Option<f64>,
+    #[serde(default)]
+    pub out_point: Option<f64>,
+    #[serde(default)]
+    pub speed: Option<f64>,
 }
 
 /// POST /api/v1/nle/clips/waveform — Extract audio waveform peaks for visualization.
 pub async fn get_waveform(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<WaveformRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let output = Command::new("ffmpeg")
-        .args([
-            "-i",
-            &payload.source_path,
-            "-ac",
-            "1",
-            "-ar",
-            "44100",
-            "-f",
-            "f32le",
-            "-",
-        ])
-        .output()
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("FFmpeg not found: {}", e),
-            )
-        })?;
-
-    if !output.status.success() {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "FFmpeg audio extraction failed".to_string(),
-        ));
+    let mut raw_source = payload.source_path.trim().to_string();
+    if raw_source.is_empty() {
+        if let Some(pid) = payload.photo_id {
+            raw_source = sqlx::query_scalar::<_, String>("SELECT path FROM photos WHERE id = ?")
+                .bind(pid)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                .ok_or_else(|| (StatusCode::NOT_FOUND, "Source video not found".to_string()))?;
+        }
     }
 
-    let bytes = &output.stdout;
-    let samples: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect();
+    let canonical = validate_media_path(&raw_source, &state).await?;
+    let source = canonical.to_string_lossy().to_string();
+    let in_point = payload.in_point.filter(|v| v.is_finite() && *v >= 0.0);
+    let out_point = payload.out_point.filter(|v| v.is_finite());
 
-    // Downsample to 200 peaks
-    let num_peaks = 200;
-    let chunk_size = (samples.len() / num_peaks).max(1);
-    let peaks: Vec<f32> = samples
-        .chunks(chunk_size)
-        .map(|chunk| chunk.iter().map(|s| s.abs()).fold(0.0f32, f32::max))
-        .take(num_peaks)
-        .collect();
+    let normalized =
+        tokio::task::spawn_blocking(move || -> Result<Vec<f32>, (StatusCode, String)> {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.arg("-nostdin");
+            let start = in_point.unwrap_or(0.0);
+            if start > 0.0 {
+                cmd.args(["-ss", &format!("{start:.3}")]);
+            }
+            cmd.args(["-i", &source]);
+            if let Some(end) = out_point {
+                if end > start {
+                    cmd.args(["-t", &format!("{:.3}", end - start)]);
+                }
+            }
+            cmd.args(["-vn", "-ac", "1", "-ar", "44100", "-f", "f32le", "-"]);
 
-    let max_peak = peaks.iter().cloned().fold(0.0f32, f32::max).max(0.001);
-    let normalized: Vec<f32> = peaks.iter().map(|p| p / max_peak).collect();
+            let output = cmd.output().map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("FFmpeg not found: {}", e),
+                )
+            })?;
+
+            if !output.status.success() {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "FFmpeg audio extraction failed".to_string(),
+                ));
+            }
+
+            let bytes = &output.stdout;
+            let samples: Vec<f32> = bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+
+            let num_peaks = 200;
+            let chunk_size = (samples.len() / num_peaks).max(1);
+            let peaks: Vec<f32> = samples
+                .chunks(chunk_size)
+                .map(|chunk| chunk.iter().map(|s| s.abs()).fold(0.0f32, f32::max))
+                .take(num_peaks)
+                .collect();
+
+            let max_peak = peaks.iter().cloned().fold(0.0f32, f32::max).max(0.001);
+            Ok(peaks.iter().map(|p| p / max_peak).collect())
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
 
     Ok(Json(json!({ "peaks": normalized })))
 }
 
 /// POST /api/v1/nle/preview/render — Preview rendering.
 pub async fn render_preview(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let source = payload.get("source").and_then(|v| v.as_str()).unwrap_or("");
-    let time = payload.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let width = payload.get("width").and_then(|v| v.as_u64()).unwrap_or(640) as u32;
+    let raw_source = payload
+        .get("source")
+        .or_else(|| payload.get("source_path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let canonical = validate_media_path(raw_source, &state).await?;
+    let source = canonical.to_string_lossy().to_string();
+
+    let time = payload
+        .get("time")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let width = payload
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(640)
+        .clamp(64, 3840) as u32;
 
     let output_path = std::env::temp_dir().join(format!("prism_preview_{}.jpg", Uuid::new_v4()));
-    let ts = format!("{:.3}", time);
+    let out_clone = output_path.clone();
 
-    let output = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-ss",
-            &ts,
-            "-i",
-            source,
-            "-frames:v",
-            "1",
-            "-q:v",
-            "5",
-            "-vf",
-            &format!("scale={}:-1", width),
-            output_path.to_str().unwrap_or_default(),
-        ])
-        .output()
-        .map_err(|e| {
-            (
+    tokio::task::spawn_blocking(move || -> Result<(), (StatusCode, String)> {
+        let ts = format!("{:.3}", time);
+        let output = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-y",
+                "-ss",
+                &ts,
+                "-i",
+                &source,
+                "-frames:v",
+                "1",
+                "-q:v",
+                "5",
+                "-vf",
+                &format!("scale={}:-1", width),
+                out_clone.to_str().unwrap_or_default(),
+            ])
+            .output()
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("FFmpeg not found: {}", e),
+                )
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("FFmpeg not found: {}", e),
-            )
-        })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("FFmpeg failed: {}", stderr),
-        ));
-    }
+                format!("FFmpeg failed: {}", stderr),
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
 
     Ok(Json(json!({
         "status": "success",
@@ -762,97 +923,16 @@ pub async fn render_preview(
     })))
 }
 
-/// POST /api/v1/nle/export — NLE project export via FFmpeg.
+/// POST /api/v1/nle/export — Start async linear FFmpeg export job.
 pub async fn export_project(
-    Json(payload): Json<Value>,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<crate::services::video_export::ExportProjectRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let project_json = payload
-        .get("project_json")
-        .and_then(|v| v.as_str())
-        .unwrap_or("{}");
-    let project: Value = serde_json::from_str(project_json).unwrap_or(json!({}));
-
-    let tracks = project
-        .get("tracks")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut inputs = Vec::new();
-    let mut filter_parts = Vec::new();
-
-    for track in tracks.iter() {
-        let clips = track
-            .get("clips")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        for clip in clips.iter() {
-            if let Some(path) = clip.get("path").and_then(|v| v.as_str()) {
-                inputs.push(path.to_string());
-                let idx = inputs.len() - 1;
-                filter_parts.push(format!(
-                    "[{}:v]trim=start={}:duration={},setpts=PTS-STARTPTS[v{}]",
-                    idx, 0, 4, idx
-                ));
-            }
-        }
-    }
-
-    if inputs.is_empty() {
-        return Ok(Json(
-            json!({ "status": "error", "message": "No clips to export" }),
-        ));
-    }
-
-    let output_path = std::env::temp_dir().join(format!("prism_export_{}.mp4", Uuid::new_v4()));
-    let mut cmd = Command::new("ffmpeg");
-    cmd.arg("-y");
-    for input in &inputs {
-        cmd.args(["-i", input]);
-    }
-
-    let filter = if filter_parts.len() == 1 {
-        filter_parts.join(";")
-    } else {
-        format!(
-            "{};{}",
-            filter_parts.join(";"),
-            (0..filter_parts.len())
-                .map(|i| format!("[v{}]", i))
-                .collect::<Vec<_>>()
-                .join("")
-                + "concat=n="
-                + &filter_parts.len().to_string()
-                + ":v=1:a=0[outv]"
-        )
-    };
-
-    cmd.args(["-filter_complex", &filter, "-map", "[outv]"]);
-    cmd.args(["-c:v", "libx264", "-preset", "fast", "-crf", "23"]);
-    cmd.arg(output_path.to_str().unwrap_or_default());
-
-    let output = cmd.output().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("FFmpeg not found: {}", e),
-        )
-    })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("FFmpeg export failed: {}", stderr),
-        ));
-    }
-
-    Ok(Json(json!({
-        "status": "success",
-        "output_path": output_path.to_string_lossy(),
-    })))
+    let job = crate::services::video_export::start_export_job(&state, payload).await?;
+    Ok(Json(
+        serde_json::to_value(job).unwrap_or_else(|_| json!({})),
+    ))
 }
-
-// ── New stubs for Python-parity endpoints ──────────────────────────────────
 
 #[derive(Deserialize)]
 pub struct PreviewFrameRequest {
@@ -869,41 +949,54 @@ fn default_width() -> u32 {
 
 /// POST /api/v1/nle/preview/frame — Render a single preview frame via FFmpeg.
 pub async fn preview_frame(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<PreviewFrameRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let canonical = validate_media_path(&payload.video_path, &state).await?;
+    let source = canonical.to_string_lossy().to_string();
+    let timestamp = payload.timestamp.max(0.0);
+    let width = payload.width.clamp(64, 3840);
+
     let output_path = std::env::temp_dir().join(format!("prism_frame_{}.jpg", Uuid::new_v4()));
-    let ts = format!("{:.3}", payload.timestamp);
+    let out_clone = output_path.clone();
 
-    let output = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-ss",
-            &ts,
-            "-i",
-            &payload.video_path,
-            "-frames:v",
-            "1",
-            "-q:v",
-            "5",
-            "-vf",
-            &format!("scale={}:-1", payload.width),
-            output_path.to_str().unwrap_or_default(),
-        ])
-        .output()
-        .map_err(|e| {
-            (
+    tokio::task::spawn_blocking(move || -> Result<(), (StatusCode, String)> {
+        let ts = format!("{:.3}", timestamp);
+        let output = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-y",
+                "-ss",
+                &ts,
+                "-i",
+                &source,
+                "-frames:v",
+                "1",
+                "-q:v",
+                "5",
+                "-vf",
+                &format!("scale={}:-1", width),
+                out_clone.to_str().unwrap_or_default(),
+            ])
+            .output()
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("FFmpeg not found: {}", e),
+                )
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("FFmpeg not found: {}", e),
-            )
-        })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("FFmpeg failed: {}", stderr),
-        ));
-    }
+                format!("FFmpeg failed: {}", stderr),
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
 
     Ok(Json(json!({
         "status": "success",
@@ -923,48 +1016,70 @@ pub struct PreviewSegmentRequest {
 
 /// POST /api/v1/nle/preview/segment — Render a preview segment via FFmpeg.
 pub async fn preview_segment(
+    State(state): State<Arc<AppState>>,
     Json(payload): Json<PreviewSegmentRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let output_path = std::env::temp_dir().join(format!("prism_segment_{}.mp4", Uuid::new_v4()));
-    let duration = payload.end_time - payload.start_time;
-    let start = format!("{:.3}", payload.start_time);
-    let dur = format!("{:.3}", duration);
-
-    let output = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-ss",
-            &start,
-            "-i",
-            &payload.video_path,
-            "-t",
-            &dur,
-            "-vf",
-            &format!("scale={}:-1", payload.width),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "23",
-            "-an",
-            output_path.to_str().unwrap_or_default(),
-        ])
-        .output()
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("FFmpeg not found: {}", e),
-            )
-        })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let canonical = validate_media_path(&payload.video_path, &state).await?;
+    if !payload.start_time.is_finite()
+        || !payload.end_time.is_finite()
+        || payload.end_time <= payload.start_time
+    {
         return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("FFmpeg failed: {}", stderr),
+            StatusCode::BAD_REQUEST,
+            "end_time must be after start_time".to_string(),
         ));
     }
+
+    let source = canonical.to_string_lossy().to_string();
+    let start_time = payload.start_time.max(0.0);
+    let duration = payload.end_time - start_time;
+    let width = payload.width.clamp(64, 3840);
+    let output_path = std::env::temp_dir().join(format!("prism_segment_{}.mp4", Uuid::new_v4()));
+    let out_clone = output_path.clone();
+
+    tokio::task::spawn_blocking(move || -> Result<(), (StatusCode, String)> {
+        let start = format!("{:.3}", start_time);
+        let dur = format!("{:.3}", duration);
+        let output = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-y",
+                "-ss",
+                &start,
+                "-i",
+                &source,
+                "-t",
+                &dur,
+                "-vf",
+                &format!("scale={}:-1", width),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "23",
+                "-an",
+                out_clone.to_str().unwrap_or_default(),
+            ])
+            .output()
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("FFmpeg not found: {}", e),
+                )
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("FFmpeg failed: {}", stderr),
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
 
     Ok(Json(json!({
         "status": "success",
@@ -974,87 +1089,39 @@ pub async fn preview_segment(
     })))
 }
 
-#[derive(Deserialize)]
-pub struct ExportXmlRequest {
-    pub project_name: String,
-    pub tracks: Vec<Value>,
-}
-
-/// POST /api/v1/nle/export/xml — Generate MLT XML for Kdenlive.
-pub async fn export_xml(
-    Json(payload): Json<ExportXmlRequest>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let mut mlt = String::from(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<mlt LC_NUMERIC="C" version="7.0.0" title="Prism Export">
-  <profile description="HD 1080p" width="1920" height="1080" progressive="1" sample_aspect_num="1" sample_aspect_den="1" display_aspect_num="16" display_aspect_den="9" frame_rate_num="30" frame_rate_den="1"/>
-  <playlist id="maintrack">"#,
-    );
-
-    for track in &payload.tracks {
-        if let Some(path) = track.get("path").and_then(|v| v.as_str()) {
-            let producer_id = Uuid::new_v4();
-            mlt.push_str(&format!(
-                r#"
-    <producer id="{}">
-      <property name="resource">{}</property>
-    </producer>"#,
-                producer_id, path
-            ));
-        }
-    }
-
-    mlt.push_str(
-        r#"
-  </playlist>
-</mlt>"#,
-    );
-
-    let output_path = std::env::temp_dir().join(format!("prism_{}.mlt", Uuid::new_v4()));
-    std::fs::write(&output_path, &mlt)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    Ok(Json(json!({
-        "status": "success",
-        "xml_path": output_path.to_string_lossy(),
-        "project_name": payload.project_name,
-    })))
-}
-
 /// GET /api/v1/nle/export/:job_id — Get NLE export job status.
 pub async fn get_export_status(Path(job_id): Path<String>) -> Json<Value> {
-    // ponytail: export jobs are tracked via filesystem, not DB
-    let job_dir = std::env::temp_dir().join(format!("prism_export_{}", job_id));
-    if job_dir.exists() {
-        let output_file = job_dir.join("output.mp4");
-        if output_file.exists() {
-            let size = std::fs::metadata(&output_file)
-                .map(|m| m.len())
-                .unwrap_or(0);
-            Json(
-                json!({ "job_id": job_id, "status": "completed", "output_path": output_file.to_string_lossy(), "size": size }),
-            )
-        } else {
-            Json(json!({ "job_id": job_id, "status": "processing" }))
-        }
-    } else {
-        Json(json!({ "job_id": job_id, "status": "not_found" }))
+    match crate::services::video_export::job_snapshot(&job_id) {
+        Some(job) => Json(serde_json::to_value(job).unwrap_or_else(|_| json!({}))),
+        None => Json(json!({ "job_id": job_id, "status": "not_found" })),
     }
+}
+
+/// DELETE /api/v1/nle/export/:job_id — Cancel a running NLE export job.
+pub async fn cancel_export(
+    Path(job_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    crate::services::video_export::cancel_export_job(&job_id)
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({ "status": "cancelling", "job_id": job_id })))
 }
 
 /// GET /api/v1/nle/export/:job_id/download — Download NLE export result.
 pub async fn download_export(
+    headers: HeaderMap,
     Path(job_id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let output_file = std::env::temp_dir().join(format!("prism_export_{}/output.mp4", job_id));
-    if !output_file.exists() {
-        return Err((StatusCode::NOT_FOUND, "Export not found".to_string()));
+) -> Result<Response, (StatusCode, String)> {
+    let output_file = crate::services::video_export::output_file_path(&job_id)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Export not found".to_string()))?;
+
+    let mut response =
+        crate::services::media_stream::serve_seekable_file(&headers, output_file).await?;
+    if let Ok(disposition) = HeaderValue::from_str("attachment; filename=\"prism_export.mp4\"") {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, disposition);
     }
-    Ok(Json(json!({
-        "status": "success",
-        "download_path": output_file.to_string_lossy(),
-        "job_id": job_id,
-    })))
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -1118,8 +1185,151 @@ pub async fn package_project(
 mod tests {
     use super::*;
 
+    async fn test_app_state(upload_dir: std::path::PathBuf) -> Arc<AppState> {
+        use crate::config::Config;
+        use crate::services::llm_client::LlmClient;
+        use crate::services::llm_server::LlmServer;
+        use crate::services::ml_client::MlClient;
+        use crate::services::model_manager::ModelManager;
+        use crate::services::packs::PackManager;
+        use crate::services::telemetry::TelemetryService;
+        use crate::services::worker::{AnalyzerRegistry, JobScheduler, WorkerState};
+
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let config = Config {
+            port: 8269,
+            host: "127.0.0.1".to_string(),
+            database_url: "sqlite::memory:".to_string(),
+            upload_dir: upload_dir.clone(),
+            thumbnails_dir: upload_dir.join("thumbs"),
+            api_key: None,
+            gpu_mode: "cpu".to_string(),
+            models_dir: upload_dir.join("models"),
+            packs_dir: upload_dir.join("packs"),
+            map_cache_dir: upload_dir.join("map_cache"),
+            ..Default::default()
+        };
+        let llm_server = LlmServer::new(config.models_dir.clone(), config.gpu_mode.clone());
+        let ml_client = MlClient::new(LlmClient::new(llm_server));
+        let telemetry = TelemetryService::new(pool.clone());
+        let registry = Arc::new(AnalyzerRegistry::new());
+        let worker = WorkerState::new(&registry.names());
+        let scheduler = JobScheduler::new(config.upload_dir.clone(), config.thumbnails_dir.clone());
+        let model_manager = Arc::new(ModelManager::new(config.models_dir.clone()));
+        let pack_manager = Arc::new(PackManager::new(
+            config.packs_dir.clone(),
+            config.models_dir.clone(),
+        ));
+        let lan_beacon = Arc::new(crate::services::lan_beacon::LanBeaconService::new(
+            "test_peer".to_string(),
+            config.port,
+        ));
+
+        Arc::new(AppState {
+            state_id: crate::next_state_id(),
+            config,
+            db: pool,
+            background_counts_cache: parking_lot::Mutex::new(None),
+            vault_key: parking_lot::RwLock::new([0u8; 32]),
+            thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            ml_client,
+            telemetry,
+            worker,
+            scheduler,
+            registry,
+            model_manager,
+            pack_manager,
+            lan_beacon,
+        })
+    }
+
+    #[test]
+    fn test_derive_status_from_timeline_v1_and_v2() {
+        let v2_with_spine = r#"{"schemaVersion":2,"spine":[{"id":"c1"}],"overlays":[],"audio":[]}"#;
+        assert_eq!(
+            derive_status_from_timeline(Some(v2_with_spine), Some("draft")),
+            "in-progress"
+        );
+
+        let v2_empty = r#"{"schemaVersion":2,"spine":[],"overlays":[],"audio":[]}"#;
+        assert_eq!(
+            derive_status_from_timeline(Some(v2_empty), Some("draft")),
+            "draft"
+        );
+
+        let v1_with_clips = r#"{"tracks":[{"id":"t1","clips":[{"id":"c1"}]}]}"#;
+        assert_eq!(
+            derive_status_from_timeline(Some(v1_with_clips), None),
+            "in-progress"
+        );
+
+        assert_eq!(
+            derive_status_from_timeline(Some(v2_with_spine), Some("final")),
+            "final"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_list_projects_filters_by_cover_photo_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path().to_path_buf()).await;
+
+        let _ = create_project(
+            State(state.clone()),
+            Json(CreateProjectRequest {
+                name: Some("P1".into()),
+                cover_photo_id: Some(42),
+                width: None,
+                height: None,
+                fps: None,
+                status: None,
+                project_json: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let _ = create_project(
+            State(state.clone()),
+            Json(CreateProjectRequest {
+                name: Some("P2".into()),
+                cover_photo_id: Some(99),
+                width: None,
+                height: None,
+                fps: None,
+                status: None,
+                project_json: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let filtered = list_projects(
+            State(state.clone()),
+            Query(ListProjectsQuery {
+                cover_photo_id: Some(42),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filtered.0.len(), 1);
+        assert_eq!(filtered.0[0].name, "P1");
+
+        let all = list_projects(
+            State(state),
+            Query(ListProjectsQuery {
+                cover_photo_id: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(all.0.len(), 2);
+    }
+
     #[tokio::test]
     async fn test_thumbnail_strip_empty_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path().to_path_buf()).await;
         let req = ThumbnailStripRequest {
             source_path: None,
             num_thumbnails: Some(10),
@@ -1127,13 +1337,15 @@ mod tests {
             in_point: Some(0.0),
             out_point: Some(10.0),
         };
-        let res = thumbnail_strip(Json(req)).await;
+        let res = thumbnail_strip(State(state), Json(req)).await.unwrap();
         let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
         assert!(thumbs.is_empty());
     }
 
     #[tokio::test]
     async fn test_thumbnail_strip_invalid_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path().to_path_buf()).await;
         let req = ThumbnailStripRequest {
             source_path: Some("/tmp/sample.mp4".to_string()),
             num_thumbnails: Some(10),
@@ -1141,13 +1353,15 @@ mod tests {
             in_point: Some(10.0),
             out_point: Some(5.0),
         };
-        let res = thumbnail_strip(Json(req)).await;
+        let res = thumbnail_strip(State(state), Json(req)).await.unwrap();
         let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
         assert!(thumbs.is_empty());
     }
 
     #[tokio::test]
     async fn test_get_timeline_thumbnails_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path().to_path_buf()).await;
         let req = ThumbnailStripRequest {
             source_path: None,
             num_thumbnails: Some(5),
@@ -1155,32 +1369,76 @@ mod tests {
             in_point: Some(0.0),
             out_point: Some(5.0),
         };
-        let res = get_timeline_thumbnails(Json(req)).await;
+        let res = get_timeline_thumbnails(State(state), Json(req))
+            .await
+            .unwrap();
         let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
         assert!(thumbs.is_empty());
     }
 
     #[tokio::test]
-    async fn test_thumbnail_strip_success() {
-        if !std::path::Path::new("/tmp/sample.mp4").exists() {
+    async fn test_probe_rejects_outside_media_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path().to_path_buf()).await;
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside_file = outside_dir.path().join("outside.mp4");
+        std::fs::write(&outside_file, b"not allowed").unwrap();
+
+        let res = probe_video(
+            State(state),
+            Json(ProbeRequest {
+                source_path: outside_file.to_string_lossy().to_string(),
+            }),
+        )
+        .await;
+        assert!(matches!(res, Err((StatusCode::FORBIDDEN, _))));
+    }
+
+    #[tokio::test]
+    async fn test_thumbnail_strip_success_base64_and_cleanup() {
+        if !is_ffmpeg_installed() {
             return;
         }
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path().to_path_buf()).await;
+        let sample = dir.path().join("sample.mp4");
+        let gen = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=d=3:s=160x90:r=15",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&sample)
+            .output();
+        if !matches!(gen, Ok(o) if o.status.success()) {
+            return;
+        }
+
         let req = ThumbnailStripRequest {
-            source_path: Some("/tmp/sample.mp4".to_string()),
-            num_thumbnails: Some(5),
+            source_path: Some(sample.to_string_lossy().to_string()),
+            num_thumbnails: Some(3),
             speed: None,
-            in_point: Some(1.0),
-            out_point: Some(6.0),
+            in_point: Some(0.0),
+            out_point: Some(3.0),
         };
-        let res = thumbnail_strip(Json(req)).await;
+        let res = thumbnail_strip(State(state), Json(req)).await.unwrap();
         let thumbs = res.0.get("thumbnails").unwrap().as_array().unwrap();
-        assert_eq!(thumbs.len(), 5);
-        for (i, t) in thumbs.iter().enumerate() {
-            let ts = t.get("timestamp").unwrap().as_f64().unwrap();
-            let expected_ts = 1.0 + (i as f64) * 1.0;
-            assert!((ts - expected_ts).abs() < 1e-4);
-            let path = t.get("path").unwrap().as_str().unwrap();
-            assert!(std::path::Path::new(path).exists());
+        assert_eq!(thumbs.len(), 3);
+        for item in thumbs {
+            let b64 = item
+                .as_str()
+                .expect("thumbnail item must be a base64 string");
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .expect("valid base64 JPEG");
+            assert!(decoded.starts_with(&[0xFF, 0xD8])); // JPEG SOI marker
         }
     }
 }

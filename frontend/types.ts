@@ -34,6 +34,8 @@ export interface Photo {
   rotation?: number;
 
   animated_url?: string;
+  is_motion_photo?: boolean;
+  motion_video_url?: string;
   ai_summary?: string;
   ocr_text?: string;
   latitude?: number;
@@ -48,7 +50,6 @@ export interface Photo {
   exif_focal_length?: number;
   exif_iso?: number;
   hash?: string;
-  search_explanation?: { score: number; matched: string[] };
   rating?: number;
   burst_group_id?: string;
   missing_since?: string;
@@ -106,7 +107,7 @@ interface Place {
   coordinates: { lat: number; lng: number };
 }
 
-export type ViewMode = 'gallery' | 'explore' | 'sharing' | 'albums' | 'favorites' | 'settings' | 'utilities' | 'appearance' | 'locked' | 'map' | 'trash' | 'people' | 'projects' | 'agent' | 'mediaGraph' | 'toolbox' | 'dashboard';
+export type ViewMode = 'gallery' | 'explore' | 'sharing' | 'albums' | 'favorites' | 'settings' | 'utilities' | 'appearance' | 'locked' | 'map' | 'trash' | 'people' | 'projects' | 'toolbox' | 'dashboard';
 
 /**
  * VIEW_MODES - Runtime list of routable views, used to tell known routes
@@ -126,8 +127,6 @@ export const VIEW_MODES: ReadonlyArray<ViewMode> = [
   'trash',
   'people',
   'projects',
-  'agent',
-  'mediaGraph',
   'toolbox',
   'dashboard',
 ];
@@ -176,6 +175,8 @@ export interface RawPhoto {
   audio_codec?: string;
   rotation?: number;
   animated_url?: string;
+  is_motion_photo?: boolean;
+  motion_video_url?: string;
   ai_summary?: string;
   latitude?: number;
   longitude?: number;
@@ -191,7 +192,6 @@ export interface RawPhoto {
   exif_focal_length?: number;
   exif_iso?: number;
   hash?: string;
-  search_explanation?: { score: number; matched: string[] };
 }
 
 /**
@@ -232,7 +232,7 @@ export function normalizePhoto(raw: RawPhoto): Photo {
   const resolvedUrl = isLocked
     ? `/api/v1/photos/${photoKey}/thumbnail`
     : (raw.url && raw.url.trim().length > 0 ? raw.url : fallbackUrl);
-  const rawDate = raw.date || raw.date_taken || '';
+  const rawDate = raw.date_taken || raw.date || '';
   const sanitizedDate = sanitizeDateString(rawDate);
   const rawUploadDate = raw.upload_date ?? raw.uploadDate ?? rawDate;
   const sanitizedUploadDate = sanitizeDateString(rawUploadDate);
@@ -275,6 +275,8 @@ export function normalizePhoto(raw: RawPhoto): Photo {
     color_range: raw.color_range,
     rotation: raw.rotation,
     animated_url: raw.animated_url,
+    is_motion_photo: raw.is_motion_photo,
+    motion_video_url: raw.motion_video_url,
     ai_summary: raw.ai_summary,
     latitude: raw.latitude,
     longitude: raw.longitude,
@@ -284,7 +286,6 @@ export function normalizePhoto(raw: RawPhoto): Photo {
     state: raw.state,
     country: raw.country,
     hash: raw.hash,
-    search_explanation: raw.search_explanation,
   };
 }
 

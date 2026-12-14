@@ -1,104 +1,35 @@
 /**
- * NLE (Non-Linear Editor) types for Prism video editing.
+ * Linear Video Editor types for Prism (daily-user single-layer architecture).
+ *
+ * Three fixed lanes:
+ * - `spine`: magnetic, gapless sequence of video, photo, and freeze-frame clips
+ * - `overlays`: dedicated text and vector sticker lane rendered above the video spine
+ * - `audio`: dedicated music / voiceover / detached audio lane
  */
 
-export interface NLEProject {
-  id: number;
-  name: string;
-  width: number;
-  height: number;
-  fps: number;
-  cover_photo_id?: number;
-  project_json?: TimelineState;
-  created_at: string;
-  updated_at: string;
+export interface ProjectAsset {
+  id: number | string;
+  path: string;
+  filename?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  type: 'video' | 'image' | 'audio';
+  thumbnailUrl?: string;
 }
 
-export interface TimelineState {
-  tracks: Track[];
-  duration: number;
-  playheadPosition: number;
-  zoomLevel: number;
-  scrollOffset: number;
-  projectAssets?: import('@/store/nleStore').ProjectAsset[];
-}
-
-export interface Track {
-  id: string;
-  type: 'video' | 'audio' | 'text';
-  name: string;
-  muted: boolean;
-  solo: boolean;
-  visible: boolean;
-  locked: boolean;
-  color?: string;
-  clips: Clip[];
-  angle?: number; // 1..4 camera angle for Multi-cam editing
-}
-
-export interface ClipTransform {
-  x: number;       // position offset (pixels from center)
-  y: number;
-  scaleX: number;  // scale factor (1.0 = 100%)
-  scaleY: number;
-  rotation: number; // degrees
-  opacity: number;  // 0-1
-}
-
-export type KeyframeProperty = 'opacity' | 'scaleX' | 'scaleY' | 'rotation' | 'volume' | 'x' | 'y' | 'speed';
-
-export interface BezierCP {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
-
-export interface Keyframe {
-  t: number; // time in seconds relative to clip start
-  v: number;
-  interpolation: 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'bezier';
-  bezierCP?: BezierCP;
-}
-
-export interface Clip {
-  id: string;
-  sourceId: number | string;
-  sourcePath: string;
-  proxyPath?: string;
-  sourceDuration: number;
-  // Timeline position
-  startFrame: number;
-  durationFrames: number;
-  // Source trim
-  inPoint: number;
-  outPoint: number;
-  // Playback
-  speed: number;
-  volume: number;
-  muted: boolean;
-  fadeIn: number;
-  fadeOut: number;
-  // Visual
-  effects: ClipEffects;
-  transform: ClipTransform;
-  // Audio EQ & Ducking
-  eq?: ClipAudioEQ;
-  // Keyframes (property name → sorted keyframes array)
-  keyframes: Record<string, Keyframe[]>;
-  // Text track specific
-  text?: TextOverlay;
-  // Transition out (to next clip on same track)
-  transition?: Transition;
-  // Linked clips (clips that move together)
-  linkedId?: string;
-  // Multi-cam camera angle
-  cameraAngle?: number;
-  // Neural keying result (matte + despilled foreground), rendered by plugins
-  keyer?: ClipKeyer;
-}
+export type MediaFitMode = 'fit' | 'fill';
 
 export type KeyerScreenColor = 'auto' | 'green' | 'blue';
+
+export type KeyerBackgroundType = 'black' | 'color' | 'blur' | 'image';
+
+export interface KeyerBackground {
+  type: KeyerBackgroundType;
+  color?: string;
+  imagePath?: string;
+}
 
 /** Result of a neural keying pass, persisted with the project document. */
 export interface ClipKeyer {
@@ -114,13 +45,15 @@ export interface ClipKeyer {
   generatedAt: string;
   /** Content hash of source + range + settings, used for cache reuse. */
   sourceHash: string;
+  /** Backdrop composited behind the keyed foreground in single-layer mode. */
+  background?: KeyerBackground;
 }
 
 export interface ClipAudioEQ {
-  lowGain: number;   // -12 to +12 dB (Bass)
-  midGain: number;   // -12 to +12 dB (Voice / Mid)
-  highGain: number;  // -12 to +12 dB (Treble)
-  ducking: boolean;  // auto-duck background audio when speech tracks present
+  lowGain: number;   // -12 to +12 dB (Bass, 320Hz)
+  midGain: number;   // -12 to +12 dB (Voice / Mid, 1kHz)
+  highGain: number;  // -12 to +12 dB (Treble, 3.2kHz)
+  ducking: boolean;  // auto-duck background audio when spine clip speech plays
 }
 
 export const DEFAULT_AUDIO_EQ: ClipAudioEQ = {
@@ -130,16 +63,20 @@ export const DEFAULT_AUDIO_EQ: ClipAudioEQ = {
   ducking: false,
 };
 
+export type TransitionType =
+  | 'crossfade'
+  | 'dissolve'
+  | 'dip-to-black'
+  | 'dip-to-white'
+  | 'wipe-left'
+  | 'wipe-right'
+  | 'slide-left'
+  | 'slide-right'
+  | 'zoom-in';
+
 export interface Transition {
-  type:
-    | 'crossfade' | 'dissolve' | 'dip-to-black' | 'dip-to-white' | 'additive'
-    | 'iris-circle' | 'iris-box' | 'iris-diamond' | 'iris-star' | 'iris-heart'
-    | 'slide-left' | 'slide-right' | 'push-left' | 'push-right' | 'push-up' | 'push-down' | 'split' | 'whip-pan'
-    | 'wipe-left' | 'wipe-right' | 'wipe-up' | 'wipe-down' | 'barn-doors' | 'clock-wipe' | 'checkerboard'
-    | 'zoom' | 'zoom-in' | 'zoom-out' | 'spin'
-    | 'glitch' | 'pixelate' | 'light-leak' | 'burn' | 'page-turn'
-    | 'cube-spin' | 'flip';
-  duration: number;  // in seconds
+  type: TransitionType;
+  duration: number; // in seconds
 }
 
 export interface ClipEffects {
@@ -154,15 +91,13 @@ export interface ClipEffects {
   noiseReduction: number;
 }
 
-export interface TextOverlay {
-  text: string;
-  fontSize: number;
-  fontFamily: string;
-  fontColor: string;
-  x: number;
+export interface ClipTransform {
+  x: number;       // position offset (pixels from center)
   y: number;
-  start: number;
-  end: number;
+  scaleX: number;  // scale factor (1.0 = 100%)
+  scaleY: number;
+  rotation: number; // degrees
+  opacity: number;  // 0-1
 }
 
 export const DEFAULT_EFFECTS: ClipEffects = {
@@ -187,18 +122,152 @@ export const DEFAULT_TRANSFORM: ClipTransform = {
 };
 
 /**
- * isDefaultEffects - Performs is default effects.
+ * isDefaultEffects - Returns true when all visual adjustments are at zero.
  */
 export function isDefaultEffects(e: ClipEffects): boolean {
-  return Object.values(e).every(v => v === 0);
+  return Object.values(e).every((v) => v === 0);
 }
 
 /**
- * isDefaultTransform - Performs is default transform.
+ * isDefaultTransform - Returns true when transform is at identity.
  */
 export function isDefaultTransform(t: ClipTransform): boolean {
-  return t.x === 0 && t.y === 0 && t.scaleX === 1 && t.scaleY === 1
-    && t.rotation === 0 && t.opacity === 1;
+  return (
+    t.x === 0 &&
+    t.y === 0 &&
+    t.scaleX === 1 &&
+    t.scaleY === 1 &&
+    t.rotation === 0 &&
+    t.opacity === 1
+  );
+}
+
+export type StickerId =
+  | 'circle'
+  | 'square'
+  | 'triangle'
+  | 'star'
+  | 'heart'
+  | 'diamond'
+  | 'arrow'
+  | 'sparkle'
+  | 'badge';
+
+export interface SpineClip {
+  id: string;
+  mediaType: 'video' | 'image';
+  sourceId: number | string;
+  sourcePath: string;
+  proxyPath?: string;
+  sourceDuration: number;
+  /** Magnetic timeline start in project frames (maintained by repackSpine). */
+  startFrame: number;
+  /** Timeline span in project frames. */
+  durationFrames: number;
+  /** Source trim start (seconds). */
+  inPoint: number;
+  /** Source trim end (seconds). */
+  outPoint: number;
+  /** 0 = freeze frame, otherwise 0.25..4.0. */
+  speed: number;
+  fitMode: MediaFitMode;
+  volume: number;
+  muted: boolean;
+  fadeIn: number;
+  fadeOut: number;
+  effects: ClipEffects;
+  transform: ClipTransform;
+  eq?: ClipAudioEQ;
+  /** Transition between this clip and the next spine clip. */
+  transition?: Transition;
+  /** Neural keying pass + single-layer backdrop. */
+  keyer?: ClipKeyer;
+}
+
+export interface OverlayItem {
+  id: string;
+  kind: 'text' | 'sticker';
+  startFrame: number;
+  durationFrames: number;
+  text: string;
+  stickerId?: StickerId;
+  fontSize: number;
+  fontFamily: string;
+  fontColor: string;
+  backgroundColor?: string;
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+}
+
+export interface AudioClip {
+  id: string;
+  sourceId: number | string;
+  sourcePath: string;
+  proxyPath?: string;
+  filename?: string;
+  sourceDuration: number;
+  startFrame: number;
+  durationFrames: number;
+  inPoint: number;
+  outPoint: number;
+  volume: number;
+  muted: boolean;
+  fadeIn: number;
+  fadeOut: number;
+  eq?: ClipAudioEQ;
+}
+
+export interface Bookmark {
+  id: string;
+  time: number;
+  label: string;
+  color: string;
+}
+
+export const BOOKMARK_COLORS = [
+  '#3b82f6',
+  '#ef4444',
+  '#22c55e',
+  '#eab308',
+  '#a855f7',
+  '#ec4899',
+] as const;
+
+export type SelectedItem =
+  | { lane: 'spine'; id: string }
+  | { lane: 'overlays'; id: string }
+  | { lane: 'audio'; id: string };
+
+export interface LinearProjectState {
+  schemaVersion: 2;
+  spine: SpineClip[];
+  overlays: OverlayItem[];
+  audio: AudioClip[];
+  bookmarks: Bookmark[];
+  duration: number;
+  playheadPosition: number;
+  zoomLevel: number;
+  scrollOffset: number;
+  fps?: number;
+  resolution?: { w: number; h: number };
+  projectAssets?: ProjectAsset[];
+}
+
+export interface NLEProject {
+  id: number;
+  uuid?: string;
+  name: string;
+  width: number;
+  height: number;
+  fps: number;
+  status?: string | null;
+  cover_photo_id?: number | null;
+  project_json?: LinearProjectState | Record<string, unknown> | string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface VideoClipAnalysis {
@@ -219,11 +288,11 @@ export interface VideoClipAnalysis {
   job_id?: string | null;
 }
 
-export interface Bookmark {
-  id: string;
-  time: number;
-  label: string;
-  color: string;
+export interface ExportJobStatusResponse {
+  job_id: string;
+  status: 'queued' | 'processing' | 'ready' | 'error' | 'cancelled' | 'not_found';
+  stage?: string;
+  progress?: number;
+  error?: string;
+  size?: number;
 }
-
-export const BOOKMARK_COLORS = ['#3b82f6', '#ef4444', '#22c55e', '#eab308', '#a855f7', '#ec4899'] as const;

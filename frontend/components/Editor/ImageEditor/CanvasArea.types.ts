@@ -1,11 +1,8 @@
 import type React from 'react';
 import type { ToolId } from './Sidebar';
 import type { Adjustments } from './filterEngine';
-import type { InpaintMode, InpaintCanvasHandle } from '@plugins/ai-vision-studio';
-import type { Annotation, DrawToolId, PenSettings } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
-import type { HealingSettings } from './HealingPanel';
-import type { HealingCanvasRef } from './HealingCanvas';
-import type { LassoState } from './lassoEngine';
+import type { InpaintMode, InpaintCanvasHandle } from '@plugins/ai-vision';
+import type { Annotation, DrawToolId, PenSettings } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import type { CropNormalizedRect } from './CanvasArea';
 
 export interface CanvasAreaProps {
@@ -15,6 +12,10 @@ export interface CanvasAreaProps {
   cropRect?: CropNormalizedRect;
   onCropChange?: (crop: CropNormalizedRect) => void;
   aspectRatio?: number;
+  totalRotation?: number;
+  straightenAngle?: number;
+  flipH?: boolean;
+  flipV?: boolean;
   handleCropEvent?: () => void;
   handleReady?: () => void;
   activeTool: ToolId | null;
@@ -73,23 +74,8 @@ export interface CanvasAreaProps {
   setShowDoodleGuide?: (show: boolean) => void;
   // Pen (freehand) settings
   penSettings?: PenSettings;
-  // Healing brush / clone stamp
-  healingSettings?: HealingSettings;
-  healingCanvasRef?: React.Ref<HealingCanvasRef>;
-  onHealingStrokeComplete?: () => void;
-  // Lasso & Intelligent Scissors Selection
-  lassoState?: LassoState;
-  onLassoStateChange?: (state: LassoState) => void;
-  onLassoSelectionComplete?: (maskCanvas: HTMLCanvasElement) => void;
-  // Palette Eyedropper
-  palettePickingIndex?: number | null;
-  onPaletteColorPicked?: (hex: string, targetIdx: number) => void;
-  onCancelPalettePicking?: () => void;
   // Face Bounding Boxes
-  faces?: import('@plugins/retouch-metadata-studio/FaceBoundingBoxOverlay').FaceBBox[];
+  faces?: import('@plugins/retouch-metadata/FaceBoundingBoxOverlay').FaceBBox[];
   selectedFaceIndex?: number | null;
   onSelectFace?: (index: number) => void;
-  // Liquify & Reshape Mesh
-  liquifySettings?: import('./liquifyEngine').LiquifySettings;
-  liquifyCanvasRef?: React.Ref<import('./LiquifyCanvas').LiquifyCanvasRef>;
 }

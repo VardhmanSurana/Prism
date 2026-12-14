@@ -29,7 +29,7 @@ export const CuratedTemplateCard: React.FC<CuratedTemplateCardProps> = ({
       onClick={() => onApply(template)}
       className={`group relative flex flex-col items-start p-0 rounded-xl border overflow-hidden transition-all duration-150 text-left bg-[var(--bg-tertiary)] cursor-pointer ${
         isActive
-          ? 'template-card-selected border-white shadow-md'
+          ? 'template-card-selected border-white bg-[#808080]/15 shadow-[0_0_12px_rgba(255,255,255,0.12)]'
           : 'border-white/5 hover:border-white/20 hover:scale-[1.01]'
       }`}
     >
@@ -52,20 +52,20 @@ export const CuratedTemplateCard: React.FC<CuratedTemplateCardProps> = ({
       {/* Active check overlay */}
       {isActive && (
         <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-white flex items-center justify-center shadow-lg z-10">
-          <Check size={10} strokeWidth={3} className="text-black" />
+          <Check size={10} strokeWidth={3} className="text-[#111111]" />
         </div>
       )}
 
       {/* Label */}
-      <div className={`w-full px-2.5 py-1.5 ${isActive ? 'bg-white' : 'bg-[var(--bg-tertiary)]'}`}>
+      <div className={`w-full px-2.5 py-1.5 ${isActive ? 'bg-[#808080]/20' : 'bg-[var(--bg-tertiary)]'}`}>
         <p
           className={`text-[10px] font-bold truncate transition-colors ${
-            isActive ? 'text-black font-extrabold' : 'text-white/60 group-hover:text-white/90'
+            isActive ? 'text-white font-extrabold' : 'text-white/60 group-hover:text-white/90'
           }`}
         >
           {template.name}
         </p>
-        <p className="text-[8px] text-white/25 mt-0.5 truncate leading-tight">
+        <p className={`text-[8px] mt-0.5 truncate leading-tight ${isActive ? 'text-white/60' : 'text-white/25'}`}>
           {template.description}
         </p>
       </div>

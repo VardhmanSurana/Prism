@@ -1,9 +1,9 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search, ChevronDown, Check, X,
-  LayoutGrid, List, Network, Sparkles, CheckCheck,
-  ChevronLeft, ChevronRight, UserPlus, EyeOff, Radio
+  LayoutGrid, List, Network,
+  UserPlus, Radio, SkipForward, Layers
 } from 'lucide-react';
 import { Person } from './types';
 import { PersonCard } from './PersonCard';
@@ -79,6 +79,10 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [isTriageCollapsed, setIsTriageCollapsed] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
+  const [scanSummary, setScanSummary] = useState<string | null>(null);
+  const [mergeSourcePerson, setMergeSourcePerson] = useState<Person | null>(null);
+  const [isMerging, setIsMerging] = useState(false);
+  const [skippedIds, setSkippedIds] = useState<number[]>([]);
 
   // Local favorites persistence
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => {
@@ -110,66 +114,108 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
 
   // Live face triage queue from the backend
   const { pendingFaces, fetchPendingFaces, submitFeedback } = useAllPendingFaces();
-  const unassignedFaces = useMemo(
-    () => pendingFaces.filter((face) => face.person_id === null),
-    [pendingFaces]
+
+  // Order pending faces so skipped items rotate to the back of the queue,
+  // and only show up to 5 cards at a time.
+  const orderedPendingFaces = useMemo(() => {
+    const candidateFaces = pendingFaces.filter((face) => face.person_id !== null);
+    if (skippedIds.length === 0) return candidateFaces;
+    const skippedOrder = new Map<number, number>();
+    skippedIds.forEach((id, idx) => skippedOrder.set(id, idx));
+    const unskipped = candidateFaces.filter((f) => !skippedOrder.has(f.id));
+    const skipped = candidateFaces
+      .filter((f) => skippedOrder.has(f.id))
+      .sort((a, b) => (skippedOrder.get(a.id) ?? 0) - (skippedOrder.get(b.id) ?? 0));
+    return [...unskipped, ...skipped];
+  }, [pendingFaces, skippedIds]);
+
+  const visiblePendingFaces = useMemo(
+    () => orderedPendingFaces.slice(0, 5),
+    [orderedPendingFaces]
   );
 
-  // Track ref for horizontal scrolling
-  const triageTrackRef = useRef<HTMLDivElement>(null);
+  const personAvatarMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const p of people) {
+      if (p.cover_face_thumbnail) {
+        map.set(p.id, p.cover_face_thumbnail);
+      }
+    }
+    return map;
+  }, [people]);
 
   // Handle triage actions against the persisted pending_faces queue
   const handleConfirmTriage = async (pendingId: number) => {
     await submitFeedback(pendingId, 'same');
+    setSkippedIds((prev) => prev.filter((id) => id !== pendingId));
     onRefresh();
   };
 
   const handleDismissTriage = async (pendingId: number) => {
     await submitFeedback(pendingId, 'reject');
+    setSkippedIds((prev) => prev.filter((id) => id !== pendingId));
     onRefresh();
   };
 
-  const handleAcceptAllHighConfidence = async () => {
-    const highConfidence = pendingFaces.filter(
-      (face) => face.person_id !== null && (face.match_score ?? 0) >= 90
-    );
-    await Promise.all(highConfidence.map((face) => submitFeedback(face.id, 'same')));
-    onRefresh();
+  const handleSkipTriage = (pendingId: number) => {
+    setSkippedIds((prev) => [...prev.filter((id) => id !== pendingId), pendingId]);
   };
 
-  const handleCreateIdentityFromUnassigned = async () => {
-    const candidate = unassignedFaces[0];
-    if (!candidate) return;
-    await submitFeedback(candidate.id, 'different');
-    onRefresh();
-  };
-
-  const handleDismissUnassigned = async () => {
-    const candidate = unassignedFaces[0];
-    if (!candidate) return;
-    await submitFeedback(candidate.id, 'reject');
-    onRefresh();
-  };
-
-  const handleScrollTriage = (direction: 'left' | 'right') => {
-    if (triageTrackRef.current) {
-      const offset = direction === 'left' ? -280 : 280;
-      triageTrackRef.current.scrollBy({ left: offset, behavior: 'smooth' });
+  const handleConfirmMerge = async (targetPerson: Person) => {
+    if (!mergeSourcePerson || mergeSourcePerson.id === targetPerson.id || isMerging) return;
+    setIsMerging(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/v1/people/merge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_id: targetPerson.id,
+          source_ids: [mergeSourcePerson.id],
+        }),
+      });
+      if (response.ok) {
+        setMergeSourcePerson(null);
+        onRefresh();
+        fetchPendingFaces();
+      }
+    } catch (err) {
+      console.error('Failed to merge people', err);
+    } finally {
+      setIsMerging(false);
     }
   };
 
   const handleTriggerScan = async () => {
+    if (isScanning) return;
     setIsScanning(true);
+    setScanSummary(null);
     try {
-      await fetch(`${API_BASE}/api/v1/people/cluster`, {
+      const res = await fetch(`${API_BASE}/api/v1/people/cluster`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
+      if (res.ok) {
+        const data = await res.json();
+        const queued = Number(data.photos_queued ?? 0);
+        const created = Number(data.people_created ?? 0);
+        const matched = Number(data.faces_matched ?? 0);
+        const pending = Number(data.pending_created ?? 0);
+        if (queued > 0) {
+          setScanSummary(`Queued ${queued} photos`);
+        } else if (created + matched + pending > 0) {
+          setScanSummary(`${created} new · ${matched} matched`);
+        } else {
+          setScanSummary('Up to date');
+        }
+      } else {
+        setScanSummary('Scan failed');
+      }
     } catch (err) {
       console.error('Failed to trigger face clustering', err);
+      setScanSummary('Scan failed');
     } finally {
       onRefresh();
-      fetchPendingFaces();
+      await fetchPendingFaces();
       setIsScanning(false);
     }
   };
@@ -236,9 +282,9 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
   return (
     <div className="flex-1 w-full h-full flex flex-col bg-[#151312] overflow-y-auto px-4 md:px-8 py-6 select-none relative font-sans text-[#e7e1df]">
       {/* ── Atmospheric Ambient Canvas Backlights ── */}
-      <div className="absolute top-0 left-0 right-0 h-96 overflow-hidden pointer-events-none z-0">
+      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0">
         <div className="absolute -top-40 right-1/4 w-[500px] h-[500px] rounded-full bg-[#2c2928]/25 blur-[130px]" />
-        <div className="absolute top-[45%] -left-32 w-[600px] h-[600px] rounded-full bg-[#373433]/20 blur-[140px]" />
+        <div className="absolute top-[35%] -left-32 w-[600px] h-[600px] rounded-full bg-[#373433]/20 blur-[140px]" />
       </div>
 
       <div className="max-w-7xl mx-auto w-full relative z-10 flex flex-col gap-6 pb-12">
@@ -398,7 +444,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                 />
                 <span className="leading-none text-[12px] font-medium">Scan Library</span>
                 <span className="text-[9px] opacity-75 font-mono px-1 py-0.5 rounded bg-black/10 leading-none">
-                  {isScanning ? 'Scanning...' : 'Idle'}
+                  {isScanning ? 'Scanning...' : (scanSummary ?? 'Idle')}
                 </span>
               </button>
             </div>
@@ -444,6 +490,26 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
             </div>
           </div>
 
+          {/* Merge Mode Banner */}
+          {mergeSourcePerson && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#24201d] border border-[#c6c6c7]/25 text-xs text-[#e7e1df]">
+              <div className="flex items-center gap-2">
+                <Layers size={15} className="text-[#c6c6c7] shrink-0" />
+                <span>
+                  Merging <strong className="font-serif text-sm">{mergeSourcePerson.name}</strong> — click the person you want to merge into.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMergeSourcePerson(null)}
+                disabled={isMerging}
+                className="px-3 py-1 rounded-full bg-[#1d1b1a] hover:bg-[#2c2928] text-[#a8a29e] hover:text-[#e7e1df] border border-white/[0.08] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
           {/* Grid Render */}
           {isLoading && people.length === 0 ? (
             <div className="py-20 flex flex-col items-center justify-center">
@@ -472,7 +538,15 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                       variant={cardStyle}
                       showCounts={showCounts}
                       onToggleFavorite={toggleFavorite}
-                      onClick={() => onPersonClick(person)}
+                      onClick={() => {
+                        if (mergeSourcePerson) {
+                          if (mergeSourcePerson.id !== person.id) {
+                            void handleConfirmMerge(person);
+                          }
+                        } else {
+                          onPersonClick(person);
+                        }
+                      }}
                       onStartRename={(e) => {
                         e.stopPropagation();
                         onStartRename(person);
@@ -487,7 +561,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                       }}
                       onEditNameChange={onEditNameChange}
                       onMerge={(p) => {
-                        console.log('Merge requested for', p.name);
+                        setMergeSourcePerson(p);
                       }}
                       onSetCover={(p) => {
                         console.log('Set cover requested for', p.name);
@@ -504,7 +578,7 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
         </section>
 
         {/* ── 3. Pending Face Clusters: Requires Confirmation (Triage Section) ── */}
-        {pendingFaces.length > 0 && (
+        {visiblePendingFaces.length > 0 && (
           <section className="flex flex-col gap-3 p-5 rounded-2xl bg-[#100e0d] border border-white/[0.05] shadow-xl relative overflow-hidden mt-4">
             {/* Ambient light bloom inside card */}
             <div className="absolute -top-24 right-1/3 w-80 h-40 bg-[#2c2928]/30 rounded-full blur-[80px] pointer-events-none" />
@@ -517,46 +591,16 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
                     Pending Face Clusters
                   </h2>
                   <span className="px-2 py-0.5 rounded-full bg-[#c6c6c7]/10 text-[#c6c6c7] text-[11px] font-mono border border-white/[0.06]">
-                    {pendingFaces.length} Pending Triage
+                    {orderedPendingFaces.length} Pending Triage
                   </span>
                 </div>
                 <p className="text-xs text-[#a8a29e] mt-1 max-w-2xl leading-relaxed">
-                  Review clustered faces detected across recent imports and assign or merge them with confirmed people.
+                  Compare the detected face on the left with the person’s DP on the right.
                 </p>
               </div>
 
-              {/* Triage Header Actions */}
+              {/* Collapse / Expand Toggle */}
               <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-                <button
-                  type="button"
-                  onClick={handleAcceptAllHighConfidence}
-                  className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#211f1e] hover:bg-[#2c2928] text-[#e7e1df] text-xs font-medium transition-colors border border-white/[0.06] cursor-pointer"
-                >
-                  <CheckCheck size={14} className="text-[#c6c6c7]" />
-                  <span>Accept High Confidence</span>
-                </button>
-
-                {/* Micro-scroll pagination */}
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleScrollTriage('left')}
-                    className="w-7 h-7 rounded-full bg-[#1d1b1a] hover:bg-[#211f1e] flex items-center justify-center text-[#e7e1df] transition-colors border border-white/[0.04]"
-                    title="Previous"
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleScrollTriage('right')}
-                    className="w-7 h-7 rounded-full bg-[#1d1b1a] hover:bg-[#211f1e] flex items-center justify-center text-[#e7e1df] transition-colors border border-white/[0.04]"
-                    title="Next"
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-
-                {/* Collapse / Expand Toggle */}
                 <button
                   type="button"
                   onClick={() => setIsTriageCollapsed((prev) => !prev)}
@@ -573,123 +617,104 @@ export const PersonGrid: React.FC<PersonGridProps> = ({
               </div>
             </div>
 
-            {/* Collapsible Container */}
+            {/* Collapsible 5-Card Comparison Grid */}
             {!isTriageCollapsed && (
-              <div
-                ref={triageTrackRef}
-                className="z-10 pt-2 flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-none"
-              >
-                {pendingFaces.map((card) => (
-                  <motion.div
-                    key={card.id}
-                    layout
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.9 }}
-                    className="w-[210px] shrink-0 flex flex-col p-2.5 rounded-xl bg-[#1d1b1a] border border-white/[0.06] hover:border-white/[0.12] transition-all"
-                  >
-                    {/* Card 4:5 Thumbnail with confidence pill */}
-                    <div className="relative w-full aspect-[4/5] rounded-lg overflow-hidden bg-[#2c2928]">
-                      {card.thumbnail ? (
-                        <img
-                          src={resolveUrl(card.thumbnail)}
-                          alt={card.candidate_name}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-[#998f8a]">
-                          <UserPlus size={24} />
-                        </div>
-                      )}
-                      {card.match_score !== null && (
-                        <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-[#100e0d]/85 backdrop-blur-md text-[10px] font-mono text-[#c6c6c7] flex items-center gap-1 border border-white/[0.08]">
-                          <Sparkles size={11} className="text-[#c6c6c7]" />
-                          <span>{card.match_score}% Match</span>
-                        </div>
-                      )}
-                      {card.context_tag && (
-                        <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-[#100e0d]/85 backdrop-blur-md text-[10px] font-mono text-[#e7e1df] truncate max-w-[90%] border border-white/[0.06]">
-                          {card.context_tag} · {card.shot_count} {card.shot_count === 1 ? 'shot' : 'shots'}
-                        </div>
-                      )}
-                    </div>
+              <div className="z-10 pt-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+                <AnimatePresence mode="popLayout">
+                  {visiblePendingFaces.map((card) => {
+                    const personDp =
+                      card.person_avatar ||
+                      (card.person_id !== null ? personAvatarMap.get(card.person_id) : undefined);
 
-                    {/* Candidate Identity Prompt */}
-                    <div className="flex flex-col mt-2.5">
-                      <div className="flex items-center justify-between w-full px-2 py-1 rounded-md bg-[#2c2928] text-[#e7e1df] text-xs font-serif">
-                        <span className="truncate">
-                          {card.person_id !== null
-                            ? `Is this ${card.candidate_name}?`
-                            : 'Unassigned face cluster'}
-                        </span>
-                        <ChevronDown size={14} className="text-[#998f8a] shrink-0 ml-1" />
-                      </div>
+                    return (
+                      <motion.div
+                        key={card.id}
+                        layout
+                        initial={{ opacity: 0, scale: 0.95 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.9 }}
+                        className="flex flex-col p-2.5 rounded-xl bg-[#1d1b1a] border border-white/[0.06] hover:border-white/[0.12] transition-all"
+                      >
+                        {/* Side-by-Side Face vs Person DP */}
+                        <div className="relative grid grid-cols-2 gap-1.5 w-full">
+                          <div className="relative aspect-[3/4] rounded-lg overflow-hidden bg-[#2c2928] border border-white/[0.06]">
+                            {card.thumbnail ? (
+                              <img
+                                src={resolveUrl(card.thumbnail)}
+                                alt="Detected face"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#998f8a]">
+                                <UserPlus size={20} />
+                              </div>
+                            )}
+                            <span className="absolute bottom-1.5 left-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#100e0d]/85 backdrop-blur-sm text-[10px] font-medium text-[#e7e1df] text-center truncate">
+                              Detected
+                            </span>
+                          </div>
 
-                      {/* Confirm / Reject Actions */}
-                      <div className="flex items-center gap-1.5 mt-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            card.person_id !== null
-                              ? handleConfirmTriage(card.id)
-                              : handleDismissTriage(card.id)
-                          }
-                          className="flex-1 flex items-center justify-center gap-1 py-1 rounded-md bg-[#c6c6c7] text-[#2f3131] hover:bg-[#e2e2e2] text-xs font-medium transition-colors shadow-sm cursor-pointer"
-                          title={card.person_id !== null ? 'Confirm Identity' : 'Create new identity'}
-                        >
-                          <Check size={13} />
-                          <span>{card.person_id !== null ? 'Confirm' : 'New Identity'}</span>
-                        </button>
-                        {card.person_id !== null && (
+                          <div
+                            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[#100e0d] border border-white/[0.14] text-[#a8a29e] flex items-center justify-center text-[11px] font-semibold z-10 shadow-md pointer-events-none"
+                            aria-hidden="true"
+                          >
+                            ?
+                          </div>
+
+                          <div className="relative aspect-[3/4] rounded-lg overflow-hidden bg-[#2c2928] border border-white/[0.06]">
+                            {personDp ? (
+                              <img
+                                src={resolveUrl(personDp)}
+                                alt={card.candidate_name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#998f8a]">
+                                <UserPlus size={20} />
+                              </div>
+                            )}
+                            <span className="absolute bottom-1.5 left-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#100e0d]/85 backdrop-blur-sm text-[10px] font-medium text-[#e7e1df] text-center truncate">
+                              {card.candidate_name}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* 3 Equal Round Action Buttons: Confirm (Green), Skip (White), Reject (Red) */}
+                        <div className="flex items-center justify-center gap-3.5 mt-3 mb-0.5">
                           <button
                             type="button"
-                            onClick={() => handleDismissTriage(card.id)}
-                            className="w-7 h-7 flex items-center justify-center rounded-md bg-[#2c2928] hover:bg-[#93000a]/20 text-[#998f8a] hover:text-[#ffb4ab] transition-colors cursor-pointer"
-                            title="Not a Face"
+                            onClick={() => void handleConfirmTriage(card.id)}
+                            className="w-10 h-10 rounded-full bg-[#22c55e] hover:bg-[#4ade80] text-[#052e16] flex items-center justify-center transition-transform hover:scale-105 active:scale-95 shadow-md cursor-pointer"
+                            title={`Confirm — Same as ${card.candidate_name}`}
+                            aria-label={`Confirm match with ${card.candidate_name}`}
                           >
-                            <X size={14} />
+                            <Check size={18} strokeWidth={2.6} />
                           </button>
-                        )}
-                      </div>
-                    </div>
-                  </motion.div>
-                ))}
 
-                {/* Unassigned cluster summary (only when the queue has unidentified faces) */}
-                {unassignedFaces.length > 0 && (
-                  <div className="w-[210px] shrink-0 flex flex-col p-2.5 rounded-xl bg-[#151312] border border-dashed border-white/[0.1] hover:border-white/[0.2] transition-all justify-between">
-                    <div className="relative w-full aspect-[4/5] rounded-lg overflow-hidden bg-[#1d1b1a] flex flex-col items-center justify-center text-center p-3">
-                      <div className="w-12 h-12 rounded-full bg-[#2c2928] flex items-center justify-center mb-2 text-[#998f8a]">
-                        <UserPlus size={22} />
-                      </div>
-                      <span className="text-xs font-serif text-[#e7e1df] leading-tight">
-                        Unidentified Cluster
-                      </span>
-                      <span className="text-[10px] font-mono text-[#a8a29e] mt-1">
-                        {unassignedFaces.length} unassigned {unassignedFaces.length === 1 ? 'face' : 'faces'} awaiting identity
-                      </span>
-                    </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSkipTriage(card.id)}
+                            className="w-10 h-10 rounded-full bg-[#f5f5f4] hover:bg-white text-[#1c1917] flex items-center justify-center transition-transform hover:scale-105 active:scale-95 shadow-md cursor-pointer"
+                            title="Skip — Show another face"
+                            aria-label="Skip this face"
+                          >
+                            <SkipForward size={17} strokeWidth={2.2} />
+                          </button>
 
-                    <div className="flex flex-col mt-2.5 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleCreateIdentityFromUnassigned}
-                        className="flex items-center justify-center gap-1 w-full px-2 py-1 rounded-md bg-[#2c2928] text-[#e7e1df] text-xs font-medium hover:bg-[#373433] transition-colors border border-white/[0.06] cursor-pointer"
-                      >
-                        <UserPlus size={13} className="text-[#c6c6c7]" />
-                        <span>Create Identity</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDismissUnassigned}
-                        className="flex items-center justify-center gap-1 w-full py-1 rounded-md bg-transparent hover:bg-[#211f1e] text-[#998f8a] hover:text-[#e7e1df] text-xs transition-colors cursor-pointer"
-                      >
-                        <EyeOff size={13} />
-                        <span>Ignore</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDismissTriage(card.id)}
+                            className="w-10 h-10 rounded-full bg-[#ef4444] hover:bg-[#f87171] text-white flex items-center justify-center transition-transform hover:scale-105 active:scale-95 shadow-md cursor-pointer"
+                            title={`Not ${card.candidate_name}`}
+                            aria-label={`Reject match with ${card.candidate_name}`}
+                          >
+                            <X size={18} strokeWidth={2.5} />
+                          </button>
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </AnimatePresence>
               </div>
             )}
           </section>

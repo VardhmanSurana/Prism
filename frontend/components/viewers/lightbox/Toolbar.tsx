@@ -14,26 +14,21 @@ import {
   ScanFace,
   Type,
   Share2,
-  Bot,
 } from 'lucide-react';
 import { Photo } from '@/types';
 
 export interface ExtendedToolbarProps {
   photo: Photo;
-  metadata?: Photo | null;
   highResStatus: string;
-  zoomScale: number;
   showInfo: boolean;
   currentIndex: number;
-  totalCount: number;
   slideshowActive: boolean;
   canStartSlideshow: boolean;
   faceTaggingActive?: boolean;
   ocrActive?: boolean;
-  askAiActive?: boolean;
   onClose: () => void;
-  onSetZoomScale: (scale: number) => void;
-  onResetInteraction: () => void;
+  /** Rename by file stem (extension is preserved). Resolves null on success, an error message otherwise. */
+  onRename?: (stem: string) => Promise<string | null>;
   onToggleShowInfo: () => void;
   onToggleFavorite: () => void;
   onEdit?: () => void;
@@ -43,8 +38,6 @@ export interface ExtendedToolbarProps {
   onStartSlideshow?: () => void;
   onToggleFaceTagging?: () => void;
   onToggleOcr?: () => void;
-  onToggleAskAi?: () => void;
-  onOpenShortcutsModal?: () => void;
   onCopyImageToClipboard?: () => void;
   onShare?: () => void;
   hasFaces?: boolean;
@@ -58,19 +51,15 @@ export interface ExtendedToolbarProps {
  */
 export const Toolbar: React.FC<ExtendedToolbarProps> = ({
   photo,
-  metadata,
   highResStatus,
-  zoomScale,
   showInfo,
   currentIndex,
   slideshowActive,
   canStartSlideshow,
   faceTaggingActive,
   ocrActive,
-  askAiActive = false,
   onClose,
-  onSetZoomScale,
-  onResetInteraction,
+  onRename,
   onToggleShowInfo,
   onToggleFavorite,
   onEdit,
@@ -80,8 +69,6 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
   onStartSlideshow,
   onToggleFaceTagging,
   onToggleOcr,
-  onToggleAskAi,
-  onOpenShortcutsModal,
   onCopyImageToClipboard,
   onShare,
   hasFaces = false,
@@ -102,6 +89,65 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
     return () => document.removeEventListener('mousedown', handleClick);
   }, [showMore]);
 
+  // Inline rename (matches Video Editor header): only the stem is editable;
+  // the extension is locked (changing format/extension belongs to the toolbox).
+  const rawFilename = photo.filename?.trim() ?? '';
+  const dotIndex = rawFilename.lastIndexOf('.');
+  const fileStem = dotIndex > 0 ? rawFilename.slice(0, dotIndex) : rawFilename;
+  const fileExt = dotIndex > 0 ? rawFilename.slice(dotIndex + 1) : '';
+
+  const [renameDraft, setRenameDraft] = useState(fileStem);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [isSavingRename, setIsSavingRename] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setRenameDraft(fileStem);
+    setRenameError(null);
+  }, [photo.id, fileStem]);
+
+  const cancelRename = () => {
+    setRenameDraft(fileStem);
+    setRenameError(null);
+    renameInputRef.current?.blur();
+  };
+
+  const submitRename = async () => {
+    if (!onRename || isSavingRename) return;
+    let stem = renameDraft.trim();
+    if (fileExt && stem.toLowerCase().endsWith(`.${fileExt.toLowerCase()}`)) {
+      stem = stem.slice(0, -(fileExt.length + 1)).trim();
+    }
+    if (!stem) {
+      setRenameError("Name can't be empty");
+      return;
+    }
+    const hasInvalidChars =
+      stem.includes('/') ||
+      stem.includes('\\') ||
+      [...stem].some((ch) => { const code = ch.codePointAt(0) ?? 0; return code < 0x20 || code === 0x7f; });
+    if (stem.startsWith('.') || hasInvalidChars) {
+      setRenameError('Name contains invalid characters');
+      return;
+    }
+    if (stem === fileStem) {
+      setRenameError(null);
+      renameInputRef.current?.blur();
+      return;
+    }
+    setIsSavingRename(true);
+    setRenameError(null);
+    const error = await onRename(stem);
+    setIsSavingRename(false);
+    if (error) {
+      setRenameError(error);
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    } else {
+      renameInputRef.current?.blur();
+    }
+  };
+
   return (
     <div className="h-14 flex items-center justify-between px-6 shrink-0 z-20 bg-[#151312]/95 backdrop-blur-xl border-b border-white/10 font-sans">
       {/* Left: Close + Metadata */}
@@ -117,9 +163,43 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
         <div className="h-4 w-[1px] bg-white/10" />
 
         <div className="flex items-center gap-3 min-w-0">
-          <span className="text-xs text-zinc-200 font-mono truncate max-w-[260px]" title={photo.filename}>
-            {photo.filename || `Photo ${currentIndex + 1}`}
-          </span>
+          {onRename && rawFilename ? (
+            <div className="relative" onKeyDown={(e) => e.stopPropagation()}>
+              <form
+                className="flex items-center"
+                onSubmit={(e) => { e.preventDefault(); void submitRename(); }}
+              >
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  value={renameDraft}
+                  disabled={isSavingRename}
+                  size={Math.max(4, Math.min(28, (renameDraft || fileStem).length))}
+                  onChange={(e) => { setRenameDraft(e.target.value); setRenameError(null); }}
+                  onBlur={() => { void submitRename(); }}
+                  onKeyDown={(e) => { if (e.key === 'Escape') cancelRename(); }}
+                  aria-label="File name"
+                  title={`${rawFilename} — click to rename`}
+                  className="bg-transparent text-zinc-200 hover:text-white focus:text-white text-xs font-mono border-b border-transparent hover:border-white/20 focus:border-primary outline-none px-1 py-0.5 transition-colors disabled:opacity-50 max-w-[220px]"
+                />
+                {fileExt && (
+                  <span className="text-xs font-mono text-zinc-500 select-none" aria-hidden="true">.{fileExt}</span>
+                )}
+              </form>
+              {renameError && (
+                <span
+                  role="alert"
+                  className="absolute left-0 top-full mt-1.5 z-30 whitespace-nowrap rounded-md bg-rose-950/90 border border-rose-500/40 px-2 py-1 text-[11px] text-rose-200 shadow-lg"
+                >
+                  {renameError}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-zinc-200 font-mono truncate max-w-[260px] px-1 py-0.5">
+              {rawFilename || `Photo ${currentIndex + 1}`}
+            </span>
+          )}
         </div>
 
         <div className="h-4 w-[1px] bg-white/10 hidden sm:block" />
@@ -140,21 +220,6 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
 
       {/* Right: Actions */}
       <div className="flex items-center gap-1">
-        {/* Ask AI Toggle */}
-        {onToggleAskAi && (
-          <button
-            onClick={onToggleAskAi}
-            className={`p-2 rounded-xl transition-colors cursor-pointer ${
-              askAiActive
-                ? 'text-[#e5a93c] bg-[#e5a93c]/20 border border-[#e5a93c]/40'
-                : 'text-zinc-400 hover:text-white hover:bg-white/5'
-            }`}
-            title="Ask AI about this photo"
-          >
-            <Bot size={18} />
-          </button>
-        )}
-
         {/* Text Actions Toggle */}
         {onToggleOcr && (
           <button
@@ -228,7 +293,7 @@ export const Toolbar: React.FC<ExtendedToolbarProps> = ({
               ? 'text-[#e5a93c] bg-[#e5a93c]/20 border border-[#e5a93c]/30'
               : 'text-zinc-400 hover:text-white hover:bg-white/5'
           }`}
-          title="Info Panel (I)"
+          title="Info Panel"
         >
           <Info size={18} />
         </button>

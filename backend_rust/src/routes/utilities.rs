@@ -1,11 +1,12 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -361,6 +362,304 @@ pub async fn get_document_photos(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(photos))
+}
+
+#[derive(Deserialize)]
+pub struct FusedSearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// Cached availability of the FTS5 trigram index (mirrors `photos::listing`).
+static FUSED_FTS_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Cosine-distance ceiling for semantic matches (hnsw_rs DistCosine: 0 =
+/// identical, 1 = unrelated). SigLIP2's sigmoid-loss space compresses
+/// similarities hard: in practice relevant matches land around 0.10-0.15
+/// similarity while unrelated queries sit below 0.06, so the default floor
+/// of ~0.08 similarity separates them. Overridable with
+/// PRISM_SEMANTIC_MAX_DISTANCE.
+const SEMANTIC_MAX_DISTANCE: f32 = 0.92;
+
+fn semantic_max_distance() -> f32 {
+    static OVERRIDE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        std::env::var("PRISM_SEMANTIC_MAX_DISTANCE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(SEMANTIC_MAX_DISTANCE)
+    })
+}
+
+/// fused_search - Lexical (FTS5 trigram) and semantic (SigLIP vector) photo search.
+///
+/// Both legs run when the SigLIP engine is loaded and the vector index has
+/// entries; the legs are merged with reciprocal-rank fusion so photos matched
+/// by both rank first. Without a query the endpoint returns recent photos
+/// (`prism search` with no argument). Vaulted and trashed photos are excluded.
+pub async fn fused_search(
+    State(state): State<Arc<AppState>>,
+    Query(mut params): Query<FusedSearchQuery>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let offset = params.offset.unwrap_or(0).max(0);
+
+    let Some(term) = params
+        .q
+        .take()
+        .map(|q| q.trim().to_string())
+        .filter(|t| !t.is_empty())
+    else {
+        let photos = sqlx::query_as::<_, Photo>(&format!(
+            "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0 \
+             ORDER BY date_taken DESC, id DESC LIMIT ? OFFSET ?",
+            crate::models::PHOTO_LIST_COLUMNS
+        ))
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(Json(json!({ "results": photos, "total": photos.len() })));
+    };
+
+    if FUSED_FTS_AVAILABLE.get().is_none() {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photos_fts')",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+        let _ = FUSED_FTS_AVAILABLE.set(exists == 1);
+    }
+    let use_fts = FUSED_FTS_AVAILABLE.get().copied().unwrap_or(false);
+
+    let escaped = format!(
+        "%{}%",
+        term.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+
+    // ── Lexical leg ─────────────────────────────────────────────────────
+    // Trigram FTS table serves the substring match from the index instead of
+    // scanning every photo row; photos_fts only mirrors searchable columns,
+    // so trash/locked filtering happens on the joined photos row.
+    let text_ids: Vec<i64> = if use_fts {
+        sqlx::query_scalar(
+            "SELECT p.id FROM photos p JOIN photos_fts f ON f.rowid = p.id \
+             WHERE p.is_trash = 0 AND p.is_locked = 0 AND (\
+             f.filename LIKE ? ESCAPE '\\' OR f.caption LIKE ? ESCAPE '\\' \
+             OR f.ai_summary LIKE ? ESCAPE '\\' OR f.auto_tags LIKE ? ESCAPE '\\' \
+             OR f.ocr_text LIKE ? ESCAPE '\\') \
+             ORDER BY p.date_taken DESC, p.id DESC LIMIT ?",
+        )
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(limit * 3)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM photos WHERE is_trash = 0 AND is_locked = 0 AND (\
+             filename LIKE ? ESCAPE '\\' OR caption LIKE ? ESCAPE '\\' \
+             OR ai_summary LIKE ? ESCAPE '\\' OR auto_tags LIKE ? ESCAPE '\\' \
+             OR ocr_text LIKE ? ESCAPE '\\') \
+             ORDER BY date_taken DESC, id DESC LIMIT ?",
+        )
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(&escaped)
+        .bind(limit * 3)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    };
+
+    // ── Semantic leg ────────────────────────────────────────────────────
+    // Embeds the query with SigLIP's text tower and takes the nearest
+    // neighbours from the in-memory index. get_engine() loads the models on
+    // demand (heavy — hence spawn_blocking), so the leg works on a fresh
+    // boot and only no-ops when the model files are genuinely absent or the
+    // index is empty; the response then degrades to lexical-only.
+    let vector_ids: Vec<(i64, f32)> = {
+        let index = crate::services::vector_index::get_vector_index()
+            .filter(|vi| vi.is_loaded() && vi.len() > 0);
+        if let Some(index) = index {
+            match tokio::task::spawn_blocking(move || {
+                crate::services::embeddings::embed_text_query(&term).ok()
+            })
+            .await
+            {
+                Ok(Some(query_vec)) if !query_vec.is_empty() => {
+                    let hits = index.search(&query_vec, (limit * 3) as usize);
+                    let top: Vec<String> = hits
+                        .iter()
+                        .take(5)
+                        .map(|(id, d)| format!("{}={:.3}", id, d))
+                        .collect();
+                    tracing::debug!("[FusedSearch] top distances: {}", top.join(" "));
+                    hits.into_iter()
+                        .filter(|(_, distance)| *distance <= semantic_max_distance())
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        }
+    };
+
+    // ── Reciprocal-rank fusion ──────────────────────────────────────────
+    // Rank positions from each leg contribute 1/(60 + rank); appearing in
+    // both legs accumulates, so cross-matched photos surface first without
+    // needing the two score scales to be calibrated against each other.
+    let mut scores: HashMap<i64, f64> = HashMap::new();
+    for (rank, id) in text_ids.iter().enumerate() {
+        *scores.entry(*id).or_default() += 1.0 / (60.0 + rank as f64);
+    }
+    for (rank, (id, _)) in vector_ids.iter().enumerate() {
+        *scores.entry(*id).or_default() += 1.0 / (60.0 + rank as f64);
+    }
+    let mut ranked: Vec<(i64, f64)> = scores.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.truncate((limit + offset) as usize);
+    let page: Vec<(i64, f64)> = ranked
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect();
+
+    if page.is_empty() {
+        return Ok(Json(json!({ "results": [], "total": 0 })));
+    }
+
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0 AND id IN (",
+        crate::models::PHOTO_LIST_COLUMNS
+    ));
+    let mut sep = "";
+    for (id, _) in &page {
+        qb.push(sep).push_bind(id);
+        sep = ",";
+    }
+    qb.push(")");
+    let mut photos = qb
+        .build_query_as::<Photo>()
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let order: HashMap<i64, usize> = page
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
+    photos.sort_by_key(|p| order.get(&p.id).copied().unwrap_or(usize::MAX));
+    for p in &mut photos {
+        p.normalize_display_fields();
+    }
+
+    Ok(Json(json!({ "results": photos, "total": photos.len() })))
+}
+
+#[derive(Deserialize)]
+pub struct MultimodalSearchRequest {
+    pub query: Option<String>,
+    pub image_paths: Option<Vec<String>>,
+    pub limit: Option<i64>,
+}
+
+/// multimodal_search - Composed image + text search (e.g. reference image + text description)
+/// using Google EmbeddingGemma 2's unified multimodal embedding space.
+pub async fn multimodal_search(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<MultimodalSearchRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let query = payload.query.unwrap_or_default();
+    let image_paths = payload.image_paths.unwrap_or_default();
+    let limit = payload.limit.unwrap_or(50).clamp(1, 200);
+
+    if query.trim().is_empty() && image_paths.is_empty() {
+        return Ok(Json(json!({
+            "results": [],
+            "total": 0,
+            "engine": crate::services::embeddings::active_engine().as_str()
+        })));
+    }
+
+    let index = crate::services::vector_index::get_vector_index()
+        .filter(|vi| vi.is_loaded() && vi.len() > 0);
+    let Some(index) = index else {
+        return Ok(Json(json!({
+            "results": [],
+            "total": 0,
+            "engine": crate::services::embeddings::active_engine().as_str()
+        })));
+    };
+
+    let query_vec = tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = image_paths.iter().map(|s| s.as_str()).collect();
+        crate::services::embeddings::embed_composed(&query, &refs)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let hits: Vec<(i64, f32)> = index
+        .search(&query_vec, (limit * 2) as usize)
+        .into_iter()
+        .filter(|(_, d)| *d <= semantic_max_distance())
+        .take(limit as usize)
+        .collect();
+
+    if hits.is_empty() {
+        return Ok(Json(json!({
+            "results": [],
+            "total": 0,
+            "engine": crate::services::embeddings::active_engine().as_str()
+        })));
+    }
+
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0 AND id IN (",
+        crate::models::PHOTO_LIST_COLUMNS
+    ));
+    let mut sep = "";
+    for (id, _) in &hits {
+        qb.push(sep).push_bind(id);
+        sep = ",";
+    }
+    qb.push(")");
+
+    let mut photos = qb
+        .build_query_as::<crate::models::Photo>()
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let order: HashMap<i64, usize> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
+    photos.sort_by_key(|p| order.get(&p.id).copied().unwrap_or(usize::MAX));
+    for p in &mut photos {
+        p.normalize_display_fields();
+    }
+
+    Ok(Json(json!({
+        "results": photos,
+        "total": photos.len(),
+        "engine": crate::services::embeddings::active_engine().as_str()
+    })))
 }
 
 pub fn dir_size_recursive(path: &std::path::Path) -> u64 {
@@ -839,7 +1138,53 @@ pub async fn pause_background_jobs(State(state): State<Arc<AppState>>) -> Json<V
 /// resume_background_jobs - Performs resume background jobs.
 pub async fn resume_background_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
     crate::routes::jobs::resume_worker(&state);
+    crate::services::video_proxy::notify_proxy_prewarm();
     Json(json!({ "status": "resumed", "paused": false }))
+}
+
+/// get_video_transcode_settings - Returns the persisted video transcoding settings
+/// along with the auto-detected hardware encoder name and proxy cache stats.
+pub async fn get_video_transcode_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let settings = crate::services::video_proxy::load_transcode_settings_from_db(&state.db).await;
+    let detected = crate::services::video_proxy::detect_encoder().name();
+    let (cache_files, cache_bytes) =
+        tokio::task::spawn_blocking(crate::services::video_proxy::proxy_cache_stats)
+            .await
+            .unwrap_or((0, 0));
+    Json(json!({
+        "settings": settings,
+        "detected_encoder": detected,
+        "proxy_cache_files": cache_files,
+        "proxy_cache_bytes": cache_bytes,
+    }))
+}
+
+/// clear_video_proxy_cache - Deletes cached transcoded video proxies from disk.
+pub async fn clear_video_proxy_cache() -> Json<Value> {
+    let (deleted_files, freed_bytes) =
+        tokio::task::spawn_blocking(crate::services::video_proxy::clear_proxy_cache)
+            .await
+            .unwrap_or((0, 0));
+    Json(json!({
+        "success": true,
+        "deleted_files": deleted_files,
+        "freed_bytes": freed_bytes,
+    }))
+}
+
+/// update_video_transcode_settings - Persists video transcoding settings and
+/// notifies the background proxy pre-warmer to apply them immediately.
+pub async fn update_video_transcode_settings(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<crate::services::video_proxy::TranscodeSettings>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let saved = crate::services::video_proxy::save_transcode_settings_to_db(&state.db, payload)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({
+        "success": true,
+        "settings": saved,
+    })))
 }
 
 /// GET /api/v1/utilities/system-state — Current system resource snapshot.
@@ -1525,93 +1870,6 @@ pub async fn open_in_os_explorer(Json(payload): Json<OpenInExplorerRequest>) -> 
         Ok(_) => Json(json!({ "status": "success", "path": payload.path })),
         Err(e) => Json(json!({ "status": "error", "path": payload.path, "error": e.to_string() })),
     }
-}
-
-// ── New stubs for Python-parity endpoints ──────────────────────────────────
-
-/// GET /api/v1/utilities/search/fused — Multi-strategy fused search with match explanations and negative keyword filtering.
-///
-/// Thin wrapper: parses `q`/`limit`, parses terms, and delegates to
-/// `services::fusion` (media-graph M1 fusion extraction, spec §3.1). Behaviour
-/// is pinned by the `fused_search_characterization` / negative-term tests.
-pub async fn fused_search(
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-    State(state): State<Arc<AppState>>,
-) -> Json<Value> {
-    let raw_query = params.get("q").map(|s| s.as_str()).unwrap_or("").trim();
-    let limit: usize = params
-        .get("limit")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(20);
-
-    if raw_query.is_empty() {
-        let results = sqlx::query_as::<
-            _,
-            (
-                i64,
-                String,
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ),
-        >(
-            "SELECT id, uuid, filename, path, date_taken, city, state, country, caption, ai_summary
-             FROM photos WHERE is_trash = 0 AND is_locked = 0 ORDER BY date_taken DESC LIMIT ?",
-        )
-        .bind(limit as i64)
-        .fetch_all(&state.db)
-        .await
-        .map(|rows| {
-            rows.into_iter()
-                .map(
-                    |(
-                        id,
-                        uuid,
-                        filename,
-                        path,
-                        date_taken,
-                        city,
-                        state_val,
-                        country,
-                        caption,
-                        ai_summary,
-                    )| {
-                        json!({
-                            "id": id, "uuid": uuid, "filename": filename, "path": path,
-                            "date_taken": date_taken, "city": city, "state": state_val,
-                            "country": country, "caption": caption, "ai_summary": ai_summary,
-                            "match_reasons": []
-                        })
-                    },
-                )
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-        return Json(json!({ "results": results, "total": results.len() }));
-    }
-
-    let (positive_terms, negative_terms) = crate::services::fusion::parse_terms(raw_query);
-    let search_tools = crate::services::agent_search::SearchTools::new(
-        state.db.clone(),
-        crate::services::siglip::get_engine().ok(),
-        crate::services::vector_index::get_vector_index(),
-    );
-    let results = crate::services::fusion::fused(
-        &state.db,
-        &search_tools,
-        &positive_terms,
-        &negative_terms,
-        limit,
-    )
-    .await;
-
-    Json(json!({ "results": results, "total": results.len() }))
 }
 
 /// POST /api/v1/utilities/purge-trash — Permanently removes ALL trashed items'

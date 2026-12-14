@@ -5,13 +5,13 @@ import { TransformPanel, ASPECT_RATIOS } from '../TransformPanel';
 import { DEFAULT_ADJUSTMENTS } from '../filterEngine';
 
 describe('TransformPanel aspect ratios', () => {
-  it('includes Passport (3.5:4.5) in ASPECT_RATIOS with value 35 / 45', () => {
-    const passportRatio = ASPECT_RATIOS.find((r) => r.label === 'Passport (3.5:4.5)');
-    expect(passportRatio).toBeDefined();
-    expect(passportRatio?.value).toBeCloseTo(35 / 45, 5);
+  it('includes 7:9 in ASPECT_RATIOS with value 7 / 9', () => {
+    const ratio7x9 = ASPECT_RATIOS.find((r) => r.label === '7:9');
+    expect(ratio7x9).toBeDefined();
+    expect(ratio7x9?.value).toBeCloseTo(7 / 9, 5);
   });
 
-  it('renders Passport ratio button and triggers handleSetAspectRatio when clicked', () => {
+  it('renders 7:9 ratio button and triggers handleSetAspectRatio when clicked', () => {
     const handleSetAspectRatio = vi.fn();
     const handleApplyCrop = vi.fn();
     const handleResetCrop = vi.fn();
@@ -41,12 +41,12 @@ describe('TransformPanel aspect ratios', () => {
       />
     );
 
-    const passportButton = screen.getByRole('button', { name: /Passport/i });
-    expect(passportButton).toBeDefined();
-    expect(passportButton.textContent).toContain('Passport (3.5:4.5)');
+    const ratioButton = screen.getByRole('button', { name: '7:9' });
+    expect(ratioButton).toBeDefined();
+    expect(ratioButton.textContent).toContain('7:9');
 
-    fireEvent.click(passportButton);
+    fireEvent.click(ratioButton);
     expect(handleSetAspectRatio).toHaveBeenCalledTimes(1);
-    expect(handleSetAspectRatio).toHaveBeenCalledWith(35 / 45);
+    expect(handleSetAspectRatio).toHaveBeenCalledWith(7 / 9);
   });
 });

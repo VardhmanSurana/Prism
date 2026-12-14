@@ -11,11 +11,9 @@ import {
   Settings,
   SlidersHorizontal,
   Lock,
-  Bot,
-  Network,
 } from 'lucide-react';
 import { ViewMode } from '@/types';
-import { useSettingsStore } from '@/store';
+import { PrismLogo } from '@/components/ui/PrismLogo';
 import { NavItem } from './NavItem';
 import { SectionHeader } from './SectionHeader';
 
@@ -79,21 +77,14 @@ export const Sidebar: React.FC<{
   currentView: ViewMode;
   onChangeView: (view: ViewMode) => void;
 }> = ({ currentView, onChangeView }) => {
-  const isAgentEnabled = useSettingsStore((s) => s.isAgentEnabled);
-
-  const collectionItems = [
-    ...COLLECTION_ITEMS,
-    ...(isAgentEnabled ? [{ view: 'agent' as ViewMode, icon: Bot, label: 'Prism AI' }] : []),
-    // Media graph needs agent search backing — show both or neither (§4.1).
-    ...(isAgentEnabled ? [{ view: 'mediaGraph' as ViewMode, icon: Network, label: 'Graph' }] : []),
-  ];
+  const collectionItems = [...COLLECTION_ITEMS];
 
   return (
     <aside className="w-60 h-screen bg-[#171615] border-r border-[#242220] flex flex-col shrink-0 z-30 select-none">
       {/* Studio Brand Header */}
       <div className="h-16 flex items-center px-5 gap-3 shrink-0">
-        <div className="w-7 h-7 rounded-lg overflow-hidden bg-black/40 border border-white/10 flex items-center justify-center shrink-0 shadow-sm">
-          <img src="/prism-logo.png" alt="Prism Logo" className="w-full h-full object-cover" />
+        <div className="w-7 h-7 rounded-lg overflow-hidden bg-[#141312] border border-white/10 p-0.5 flex items-center justify-center shrink-0 shadow-sm">
+          <PrismLogo alt="Prism Logo" />
         </div>
         <span className="text-xl font-serif tracking-tight text-[#f5f0ed]">Prism</span>
         <span className="text-[9px] font-mono font-medium uppercase tracking-widest px-2 py-0.5 rounded-full bg-[#262422] text-[#998f8a] border border-white/5 ml-auto">

@@ -288,12 +288,22 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
     }
   };
 
+  const displayDateRaw = metadata?.date_taken || photo.date_taken || photo.date;
+  const displayDate = (() => {
+    if (!displayDateRaw) return '--';
+    const d = new Date(displayDateRaw);
+    if (Number.isNaN(d.getTime())) return '--';
+    const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const time = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    return `${date} · ${time}`;
+  })();
+
   return (
     <div className="w-80 h-full bg-surface/50 border-r border-white/5 animate-in slide-in-from-left duration-500 overflow-y-auto custom-scrollbar z-30">
       <div className="p-6 space-y-8">
         {/* Header Action: Toggle Metadata Edit Mode */}
         <div className="flex items-center justify-between pb-2 border-b border-white/10">
-          <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-gray-400">Photo Info</h3>
+          <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-gray-400">Info</h3>
           {!isEditing ? (
             <button
               onClick={() => setIsEditing(true)}
@@ -422,13 +432,13 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
         <section className="space-y-4">
           <h3 className="text-[10px] font-bold uppercase tracking-[0.3em] text-gray-500">Technical Details</h3>
           <div className="grid grid-cols-2 gap-y-6 gap-x-4">
+            <div className="space-y-1 col-span-2">
+              <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">Date &amp; Time</p>
+              <p className="text-xs text-white font-mono">{displayDate}</p>
+            </div>
             <div className="space-y-1">
               <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">Dimensions</p>
               <p className="text-xs text-white font-mono">{photo.width} × {photo.height}</p>
-            </div>
-            <div className="space-y-1">
-              <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">Format</p>
-              <p className="text-xs text-white font-mono uppercase">{photo.mime_type?.split('/')[1] || 'Unknown'}</p>
             </div>
             {photo.type === 'video' && (
               <>
@@ -459,75 +469,11 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
               </>
             )}
             <div className="space-y-1">
-              <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">Filename</p>
-              <p className="text-[10px] text-white font-mono truncate max-w-[120px]" title={photo.filename}>{photo.filename}</p>
-            </div>
-            <div className="space-y-1">
               <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest">Size</p>
               <p className="text-xs text-white font-mono">{formatFileSize(metadata?.file_size ?? photo.file_size)}</p>
             </div>
           </div>
         </section>
-
-        {!isEditing && (
-          <section className="space-y-3 pt-6 border-t border-white/5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-[10px] font-bold uppercase tracking-[0.3em] text-gray-500 flex items-center gap-2">
-                <Type size={12} />
-                Caption
-              </h3>
-              {!isCaptionEditing && (
-                <button
-                  onClick={() => { setCaptionDraft(caption); setIsCaptionEditing(true); }}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 hover:text-white transition-colors"
-                  aria-label={caption ? 'Edit caption' : 'Add caption'}
-                  title={caption ? 'Edit caption' : 'Add caption'}
-                >
-                  <Edit2 size={12} />
-                </button>
-              )}
-            </div>
-
-            {isCaptionEditing ? (
-              <div className="space-y-2">
-                <textarea
-                  value={captionDraft}
-                  onChange={(e) => setCaptionDraft(e.target.value)}
-                  placeholder="Write a caption for this photo..."
-                  rows={3}
-                  autoFocus
-                  aria-label="Caption"
-                  className="w-full px-2.5 py-2 rounded-lg bg-black/40 border border-white/20 text-xs text-white resize-none focus:outline-none focus:border-primary placeholder:text-gray-500"
-                />
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    onClick={() => setIsCaptionEditing(false)}
-                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-xs font-medium transition-colors"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={handleSaveCaption}
-                    disabled={isSaving}
-                    className="px-2.5 py-1 rounded-lg bg-primary text-black font-semibold text-xs hover:bg-primary/90 disabled:opacity-50 transition-colors flex items-center gap-1"
-                  >
-                    <Save size={12} />
-                    <span>{isSaving ? 'Saving...' : 'Save'}</span>
-                  </button>
-                </div>
-              </div>
-            ) : caption ? (
-              <p className="text-sm text-white/90 leading-relaxed whitespace-pre-wrap break-words">{caption}</p>
-            ) : (
-              <button
-                onClick={() => { setCaptionDraft(''); setIsCaptionEditing(true); }}
-                className="w-full text-left px-3 py-2.5 rounded-lg border border-dashed border-white/15 text-xs text-gray-400 hover:text-white hover:border-white/30 hover:bg-white/5 transition-colors"
-              >
-                Add a caption…
-              </button>
-            )}
-          </section>
-        )}
 
         {metadata?.summary && (
           <section className="space-y-2 pt-6 border-t border-white/5">
@@ -790,6 +736,66 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
             </div>
           )}
         </section>
+
+        {!isEditing && (
+          <section className="space-y-3 pt-6 border-t border-white/5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[10px] font-bold uppercase tracking-[0.3em] text-gray-500 flex items-center gap-2">
+                <Type size={12} />
+                Caption
+              </h3>
+              {!isCaptionEditing && (
+                <button
+                  onClick={() => { setCaptionDraft(caption); setIsCaptionEditing(true); }}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 hover:text-white transition-colors"
+                  aria-label={caption ? 'Edit caption' : 'Add caption'}
+                  title={caption ? 'Edit caption' : 'Add caption'}
+                >
+                  <Edit2 size={12} />
+                </button>
+              )}
+            </div>
+
+            {isCaptionEditing ? (
+              <div className="space-y-2">
+                <textarea
+                  value={captionDraft}
+                  onChange={(e) => setCaptionDraft(e.target.value)}
+                  placeholder="Write a caption for this photo..."
+                  rows={3}
+                  autoFocus
+                  aria-label="Caption"
+                  className="w-full px-2.5 py-2 rounded-lg bg-black/40 border border-white/20 text-xs text-white resize-none focus:outline-none focus:border-primary placeholder:text-gray-500"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    onClick={() => setIsCaptionEditing(false)}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-xs font-medium transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleSaveCaption}
+                    disabled={isSaving}
+                    className="px-2.5 py-1 rounded-lg bg-primary text-black font-semibold text-xs hover:bg-primary/90 disabled:opacity-50 transition-colors flex items-center gap-1"
+                  >
+                    <Save size={12} />
+                    <span>{isSaving ? 'Saving...' : 'Save'}</span>
+                  </button>
+                </div>
+              </div>
+            ) : caption ? (
+              <p className="text-sm text-white/90 leading-relaxed whitespace-pre-wrap break-words">{caption}</p>
+            ) : (
+              <button
+                onClick={() => { setCaptionDraft(''); setIsCaptionEditing(true); }}
+                className="w-full text-left px-3 py-2.5 rounded-lg border border-dashed border-white/15 text-xs text-gray-400 hover:text-white hover:border-white/30 hover:bg-white/5 transition-colors"
+              >
+                Add a caption…
+              </button>
+            )}
+          </section>
+        )}
       </div>
 
       {isLocationModalOpen && (

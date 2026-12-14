@@ -51,7 +51,9 @@ export function useKeyboardShortcuts({
       for (const shortcut of shortcutsRef.current) {
         if (shortcut.disabled) continue;
 
-        const keyMatch = e.key.toLowerCase() === shortcut.key.toLowerCase();
+        // e.key can be undefined on synthetic/IME key events
+        const keyMatch =
+          !!e.key && !!shortcut.key && e.key.toLowerCase() === shortcut.key.toLowerCase();
         const modifierExpected = shortcut.ctrl || shortcut.meta;
         const modifierActive = e.ctrlKey || e.metaKey;
         const ctrlMatch = modifierExpected ? modifierActive : (!e.ctrlKey && !e.metaKey);
@@ -111,7 +113,6 @@ export function usePrismShortcuts(actions: {
       { key: '4', description: 'Map', action: () => actions.onNavigate('map') },
       { key: '5', description: 'Favorites', action: () => actions.onNavigate('favorites') },
       { key: '6', description: 'Trash', action: () => actions.onNavigate('trash') },
-      { key: '7', description: 'AI Agent', action: () => actions.onNavigate('agent') },
       // Actions
       { key: 'u', description: 'Upload', action: actions.onUpload },
       { key: 'l', description: 'Lock Toggle', action: actions.onToggleLock },

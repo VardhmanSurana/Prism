@@ -7,7 +7,7 @@
 
 import { useEffect } from 'react';
 import { ToolId } from '../Sidebar';
-import type { InpaintMode, InpaintSettings } from '@plugins/ai-vision-studio';
+import type { InpaintMode, InpaintSettings } from '@plugins/ai-vision';
 
 interface UseKeyBindingsProps {
   activeTool: ToolId | null;

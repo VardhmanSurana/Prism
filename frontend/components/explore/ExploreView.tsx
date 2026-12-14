@@ -10,6 +10,7 @@ import { Photo, ViewMode } from '@/types';
 import { StoryViewer } from '@/components/viewers/StoryViewer';
 import { apiClient } from '@/services/apiClient';
 import { formatBytes } from '@/components/layout/sidebar/useSidebar';
+import { migrateProjectJson } from '@/store/nle/projectStore';
 
 interface RankedInsight {
   label: string;
@@ -284,19 +285,27 @@ export const ExploreView: React.FC<{ onNavigate?: (v: ViewMode) => void }> = ({ 
       try {
         const gen = await apiClient.post<{
           name: string;
-          tracks: { clips?: unknown[] }[];
+          spine?: unknown[];
+          overlays?: unknown[];
+          audio?: unknown[];
+          tracks?: { type?: string; clips?: unknown[] }[];
+          clips?: unknown[];
           fps: number;
           width: number;
           height: number;
         }>('/api/v1/explore/highlights/generate', { event_id: reel.event_id });
-        if (!gen?.tracks?.[0]?.clips?.length) return;
-        const projectJson = JSON.stringify({
-          tracks: gen.tracks,
-          duration: 0,
-          playheadPosition: 0,
-          zoomLevel: 100,
-          scrollOffset: 0,
-        });
+        const hasSpine = Array.isArray(gen?.spine) && gen.spine.length > 0;
+        const hasLegacyTracks =
+          Array.isArray(gen?.tracks) &&
+          gen.tracks.some((t) => Array.isArray(t.clips) && t.clips.length > 0);
+        const hasClips = Array.isArray(gen?.clips) && gen.clips.length > 0;
+        if (!hasSpine && !hasLegacyTracks && !hasClips) return;
+        const linearState = migrateProjectJson(
+          hasSpine ? { ...gen, schemaVersion: 2 } : gen,
+          gen.fps || 30,
+          { w: gen.width || 1920, h: gen.height || 1080 }
+        );
+        const projectJson = JSON.stringify(linearState);
         const created = await apiClient.post<{ id: number }>('/api/v1/nle/projects', {
           name: gen.name,
           width: gen.width,

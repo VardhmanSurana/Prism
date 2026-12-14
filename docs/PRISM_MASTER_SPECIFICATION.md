@@ -20,7 +20,7 @@
 9. [Pro Creative Suites: Image Editor & NLE Video Editor](#9-pro-creative-suites-image-editor--nle-video-editor)
 10. [Autonomous Conversational Agent (`AgentView`)](#10-autonomous-conversational-agent-agentview)
 11. [Local Network Synchronization, Sharing & Import Tools](#11-local-network-synchronization-sharing--import-tools)
-12. [Extensibility System: Plugins & Model Packs](#12-extensibility-system-plugins--model-packs)
+12. [Model Packs](#12-model-packs)
 13. [Command-Line Interface (`cli/`)](#13-command-line-interface-cli)
 14. [Security, Privacy, and Sandboxing](#14-security-privacy-and-sandboxing)
 15. [Development, Build, Testing, and Troubleshooting Guide](#15-development-build-testing-and-troubleshooting-guide)
@@ -105,7 +105,6 @@ pub struct AppState {
     pub registry: Arc<AnalyzerRegistry>,
     pub model_manager: Arc<ModelManager>,
     pub pack_manager: Arc<PackManager>,
-    pub plugin_manager: Arc<PluginManager>,
 }
 ```
 
@@ -117,7 +116,7 @@ pub struct AppState {
 5. **AI Subsystem Assembly**: Instantiates `LlmServer`, `MlClient`, `TelemetryService`, `AnalyzerRegistry`, and `JobScheduler` [VERIFY: backend_rust/src/main.rs:64-71].
 6. **Telemetry State Restoration**: Queries the `settings` table to restore `telemetry_enabled`, `telemetry_sample_rate`, and `telemetry_response_logging` across restarts [VERIFY: backend_rust/src/main.rs:76-94].
 7. **Background Worker Spawning**: Launches `spawn_worker_loop` in a separate Tokio task [VERIFY: backend_rust/src/main.rs:97-103].
-8. **Model Pack & Plugin Loading**: Refreshes installed model packs and registers dynamic model endpoints with `ModelManager` [VERIFY: backend_rust/src/main.rs:105-131].
+8. **Model Pack Loading**: Refreshes installed model packs and registers dynamic model endpoints with `ModelManager` [VERIFY: backend_rust/src/main.rs:105-131].
 9. **Axum Router Assembly & Port Binding**: Stacks middleware layers, binds `TcpListener` to `0.0.0.0:8269`, and serves requests [VERIFY: backend_rust/src/main.rs:146-150].
 
 ### Middleware Pipeline
@@ -405,11 +404,10 @@ The frontend state is partitioned into specialized stores under `frontend/store/
 6. **`videoPlayerStore.ts`**: Video playback engine state, volume, playback speed, and buffering indicators.
 7. **`aiLoadingStore.ts`**: Progress tracking for long-running AI operations (upscaling, inpainting, depth generation).
 8. **`editDraftStore.ts`**: Auto-save draft storage for in-progress image edits to prevent data loss.
-9. **`pluginStore.ts`**: Installed plugin registry, active extensions, and plugin catalog state.
-10. **`galleryLayoutStore.ts`**: Grid layout preferences (justified vs masonry, thumbnail scale, display details).
-11. **`mobileStore.ts`**: Responsive mobile drawer states, bottom navigation, and touch gesture handlers.
-12. **`cullStore.ts`**: High-speed triage state, burst sequence clusters, candidate selection, synchronized pan/zoom offsets, auto-advance, and purge undo stack.
-13. **`authStore.ts`**: Sign-in state machine — `phase` (`boot` / `checking` / `needs_setup` /
+9. **`galleryLayoutStore.ts`**: Grid layout preferences (justified vs masonry, thumbnail scale, display details).
+10. **`mobileStore.ts`**: Responsive mobile drawer states, bottom navigation, and touch gesture handlers.
+11. **`cullStore.ts`**: High-speed triage state, burst sequence clusters, candidate selection, synchronized pan/zoom offsets, auto-advance, and purge undo stack.
+12. **`authStore.ts`**: Sign-in state machine — `phase` (`boot` / `checking` / `needs_setup` /
     `login` / `ready`), the current account, `bootstrap()` against `/auth/status`, and
     `login` / `setup` / `logout` / `changePassword` / `revokeSession` / `revokeEverywhere` /
     `refreshMediaToken` / `handleUnauthorized`. Credentials themselves live in
@@ -487,16 +485,10 @@ Mounted under `/api/v1/agent/...` and `frontend/components/AgentView/` [VERIFY: 
 
 ---
 
-## 12. Extensibility System: Plugins & Model Packs
+## 12. Model Packs
 
-### 12.1 Plugin System (`backend_rust/src/services/plugins.rs`)
-- **Manifest Architecture**: Plugins declare unique IDs, categories, permissions, capabilities, and frontend entrypoint scripts in `plugin.json` [VERIFY: backend_rust/src/services/plugins.rs:8-26].
-- **Installed Catalog**:
-  - `ai-vision-studio`: Advanced segmentation and object tracking extensions.
-  - `creative-color-studio`: Analog film simulations and specialized 3D LUT presets.
-  - `retouch-metadata-studio`: Batch IPTC and copyright tagging workflows.
+Source: `backend_rust/src/services/packs.rs`
 
-### 12.2 Model Packs (`backend_rust/src/services/packs.rs`)
 - **Dynamic Model Registration**: Remote model packs are downloaded on-demand and registered dynamically into `ModelManager` without requiring server recompilation [VERIFY: backend_rust/src/main.rs:105-110].
 - **License Tracking**: Persists user license acknowledgments in the `settings` table [VERIFY: backend_rust/src/main.rs:112-123].
 
@@ -521,12 +513,9 @@ prism import /path/to/photos --recursive
 prism export --album-id 4 --output-dir /backup/album4
 prism purge-trash
 
-# System & extension management
+# System management
 prism config [key] [value]
 prism diagnostics
-prism plugins list
-prism install /path/to/plugin.json
-prism uninstall <plugin_id>
 ```
 
 ---

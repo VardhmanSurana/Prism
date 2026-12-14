@@ -9,53 +9,31 @@ import { Adjustments, DEFAULT_BACKGROUND_ADJUSTMENTS } from '../filterEngine';
 import { AdjustPanel } from '../AdjustPanel';
 import { DetailPanel } from '../DetailPanel';
 import { TransformPanel } from '../TransformPanel';
-import { HslPanel } from '../HslPanel';
 import { TemplatesPanel } from '../TemplatesPanel';
-import { PalettePanel } from '../PalettePanel';
-import { HealingPanel } from '../HealingPanel';
-import { LayersPanel } from '../LayersPanel';
-import { RawEnginePanel } from '../RawEnginePanel';
-import { LiquifyPanel } from '../LiquifyPanel';
-import { LassoPanel } from '../LassoPanel';
-import type { FaceBBox } from '@plugins/retouch-metadata-studio/FaceBoundingBoxOverlay';
-import type { DrawToolId, PenSettings, Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
-import type { HealingCanvasRef } from '../HealingCanvas';
-import type { LiquifyCanvasRef } from '../LiquifyCanvas';
-import type { InpaintCanvasHandle, InpaintMode, InpaintOperation, InpaintSettings, DepthMode, DepthSettings, EnhanceSettings, EnhanceAction, CaptionTask } from '@plugins/ai-vision-studio';
-import { HealingSettings } from '../healingEngine';
-import { RawSettings } from '../rawEngine';
-import { DEFAULT_LIQUIFY_SETTINGS } from '../liquifyEngine';
-import { LassoState } from '../lassoEngine';
+import type { FaceBBox } from '@plugins/retouch-metadata/FaceBoundingBoxOverlay';
+import type { DrawToolId, PenSettings } from '@plugins/retouch-metadata/AnnotationsPanel/types';
+import type { InpaintMode, InpaintOperation, InpaintSettings, DepthMode, DepthSettings, EnhanceSettings, EnhanceAction, CaptionTask } from '@plugins/ai-vision';
 
 const BackgroundPanelLazy = React.lazy(() =>
-  import('@plugins/ai-vision-studio/BackgroundPanel').then((m) => ({ default: m.BackgroundPanel })),
+  import('@plugins/ai-vision/BackgroundPanel').then((m) => ({ default: m.BackgroundPanel })),
 );
 const MagicEraserPanelLazy = React.lazy(() =>
-  import('@plugins/ai-vision-studio/MagicEraserPanel').then((m) => ({ default: m.MagicEraserPanel })),
+  import('@plugins/ai-vision/MagicEraserPanel').then((m) => ({ default: m.MagicEraserPanel })),
 );
 const DepthPanelLazy = React.lazy(() =>
-  import('@plugins/ai-vision-studio/DepthPanel').then((m) => ({ default: m.DepthPanel })),
+  import('@plugins/ai-vision/DepthPanel').then((m) => ({ default: m.DepthPanel })),
 );
 const EnhancePanelLazy = React.lazy(() =>
-  import('@plugins/ai-vision-studio/EnhancePanel').then((m) => ({ default: m.EnhancePanel })),
+  import('@plugins/ai-vision/EnhancePanel').then((m) => ({ default: m.EnhancePanel })),
 );
 const PortraitPanelLazy = React.lazy(() =>
-  import('@plugins/retouch-metadata-studio/PortraitPanel').then((m) => ({ default: m.PortraitPanel })),
-);
-const ColorMatchPanelLazy = React.lazy(() =>
-  import('@plugins/retouch-metadata-studio/ColorMatchPanel').then((m) => ({ default: m.ColorMatchPanel })),
+  import('@plugins/retouch-metadata/PortraitPanel').then((m) => ({ default: m.PortraitPanel })),
 );
 const AnnotationsPanelLazy = React.lazy(() =>
-  import('@plugins/retouch-metadata-studio/AnnotationsPanel').then((m) => ({ default: m.AnnotationsPanel })),
-);
-const LutPanelLazy = React.lazy(() =>
-  import('@plugins/creative-color-studio/LutPanel').then((m) => ({ default: m.LutPanel })),
-);
-const TexturePanelLazy = React.lazy(() =>
-  import('@plugins/creative-color-studio/TexturePanel').then((m) => ({ default: m.TexturePanel })),
+  import('@plugins/retouch-metadata/AnnotationsPanel').then((m) => ({ default: m.AnnotationsPanel })),
 );
 const FramesPanelLazy = React.lazy(() =>
-  import('@plugins/creative-color-studio/FramesPanel').then((m) => ({ default: m.FramesPanel })),
+  import('@plugins/creative-color/FramesPanel').then((m) => ({ default: m.FramesPanel })),
 );
 
 export interface PanelCtx {
@@ -77,41 +55,6 @@ export interface PanelCtx {
   penSettings: PenSettings;
   setPenSettings: React.Dispatch<React.SetStateAction<PenSettings>>;
   userChangedStyleRef: React.MutableRefObject<boolean>;
-  healing: {
-    settings: HealingSettings;
-    setSettings: React.Dispatch<React.SetStateAction<HealingSettings>>;
-    canvasRef: React.MutableRefObject<HealingCanvasRef | null>;
-    onClearStrokes: () => void;
-    hasStrokes: boolean;
-  };
-  liquify: {
-    settings: typeof DEFAULT_LIQUIFY_SETTINGS;
-    setSettings: React.Dispatch<React.SetStateAction<typeof DEFAULT_LIQUIFY_SETTINGS>>;
-    canvasRef: React.MutableRefObject<LiquifyCanvasRef | null>;
-    onResetMesh: () => void;
-  };
-  lasso: {
-    state: LassoState;
-    setState: React.Dispatch<React.SetStateAction<LassoState>>;
-    onConvertToInpaintMask: (maskUrl: string) => void;
-    canvasWidth?: number;
-    canvasHeight?: number;
-    naturalWidth?: number;
-    naturalHeight?: number;
-    onAddHistoryEntry?: (toolId: string, description: string) => void;
-  };
-  layers: {
-    activeLayerId: string | null;
-    setActiveLayerId: React.Dispatch<React.SetStateAction<string | null>>;
-  };
-  palette: {
-    swatches: string[];
-    locked: boolean[];
-    setSwatches: React.Dispatch<React.SetStateAction<string[]>>;
-    setLocked: React.Dispatch<React.SetStateAction<boolean[]>>;
-    pickingIndex: number | null;
-    onStartPicking: (idx: number) => void;
-  };
   inpaint: {
     inpaintMode: InpaintMode;
     inpaintOperation: InpaintOperation;
@@ -162,21 +105,13 @@ export interface PanelCtx {
     handleResetCrop: () => void;
     handleRotate: (deg: number) => void;
     handleSetAspectRatio: (r: number) => void;
-    handleSetFocalCrop?: (r: number, focal: { x: number; y: number }) => void;
     handleReady: () => void;
     handleFlipH: () => void;
     handleFlipV: () => void;
     handleStraighten: (angle: number) => void;
   };
-  raw: {
-    settings: RawSettings;
-    onChange: (raw: RawSettings) => void;
-  };
-  isColorMatching: boolean;
   isAutoEnhancing: boolean;
   handleAdjChange: (a: Adjustments) => void;
-  handleRawSettingsChange: (raw: RawSettings) => void;
-  handleApplyColorMatch: (refSrc: string, strength: number) => Promise<void>;
   handleAutoEnhance: () => Promise<void>;
   setInpaintMask: (m: string | null) => void;
   setActiveTool: React.Dispatch<React.SetStateAction<ToolId | null>>;
@@ -209,7 +144,6 @@ export const PANELS: Array<[ToolId, (ctx: PanelCtx) => React.ReactNode]> = [
       handleResetCrop={c.transform.handleResetCrop}
       currentRatio={c.transform.currentRatio}
       handleSetAspectRatio={c.transform.handleSetAspectRatio}
-      onSetFocalCrop={c.transform.handleSetFocalCrop}
       handleRotate={c.transform.handleRotate}
       straightenAngle={c.transform.straightenAngle}
       handleStraighten={c.transform.handleStraighten}
@@ -241,71 +175,11 @@ export const PANELS: Array<[ToolId, (ctx: PanelCtx) => React.ReactNode]> = [
       onSelectFace={c.setSelectedFaceIndex}
     />
   )],
-  ['hsl', (c) => (
-    <HslPanel adjustments={c.adjustments} onChange={c.handleAdjChange} />
-  )],
   ['detail', (c) => (
     <DetailPanel adjustments={c.adjustments} onChange={c.handleAdjChange} />
   )],
   ['templates', (c) => (
     <TemplatesPanel adjustments={c.adjustments} onChange={c.handleAdjChange} imageSrc={c.currentImageSrc} />
-  )],
-  ['texture', (c) => (
-    <TexturePanelLazy adjustments={c.adjustments} onChange={c.handleAdjChange} />
-  )],
-  ['lut', (c) => (
-    <LutPanelLazy adjustments={c.adjustments} onChange={c.handleAdjChange} imageSrc={c.currentImageSrc} />
-  )],
-  ['healing', (c) => (
-    <HealingPanel
-      settings={c.healing.settings}
-      onSettingsChange={c.healing.setSettings}
-      onClearStrokes={c.healing.onClearStrokes}
-      hasStrokes={c.healing.hasStrokes}
-    />
-  )],
-  ['layers', (c) => (
-    <LayersPanel
-      layers={c.adjustments.layers ?? []}
-      onChange={(updatedLayers) => c.handleAdjChange({ ...c.adjustments, layers: updatedLayers })}
-      activeLayerId={c.layers.activeLayerId}
-      setActiveLayerId={c.layers.setActiveLayerId}
-    />
-  )],
-  ['raw', (c) => (
-    <RawEnginePanel
-      settings={c.adjustments.raw || c.raw.settings}
-      onChange={c.handleRawSettingsChange}
-      photoId={c.photoId}
-      imageSrc={c.currentImageSrc}
-    />
-  )],
-  ['liquify', (c) => (
-    <LiquifyPanel
-      settings={c.liquify.settings}
-      onChange={c.liquify.setSettings}
-      onResetMesh={c.liquify.onResetMesh}
-    />
-  )],
-  ['colormatch', (c) => (
-    <ColorMatchPanelLazy onApplyColorMatch={c.handleApplyColorMatch} isProcessing={c.isColorMatching} />
-  )],
-  ['lasso', (c) => (
-    <LassoPanel
-      state={c.lasso.state}
-      onChange={c.lasso.setState}
-      adjustments={c.adjustments}
-      onAdjustmentsChange={c.handleAdjChange}
-      onConvertToInpaintMask={(maskUrl) => {
-        c.setInpaintMask(maskUrl);
-        c.setActiveTool('inpaint');
-      }}
-      canvasWidth={c.lasso.canvasWidth}
-      canvasHeight={c.lasso.canvasHeight}
-      naturalWidth={c.lasso.naturalWidth}
-      naturalHeight={c.lasso.naturalHeight}
-      onAddHistoryEntry={c.lasso.onAddHistoryEntry}
-    />
   )],
   ['frame', (c) => (
     <FramesPanelLazy
@@ -317,17 +191,6 @@ export const PANELS: Array<[ToolId, (ctx: PanelCtx) => React.ReactNode]> = [
       flipH={c.flipH}
       flipV={c.flipV}
       imageSrc={c.currentImageSrc}
-    />
-  )],
-  ['palette', (c) => (
-    <PalettePanel
-      imageSrc={c.currentImageSrc}
-      swatches={c.palette.swatches}
-      locked={c.palette.locked}
-      onSwatchesChange={c.palette.setSwatches}
-      onLockedChange={c.palette.setLocked}
-      onStartEyedropper={c.palette.onStartPicking}
-      activeEyedropperIndex={c.palette.pickingIndex}
     />
   )],
   ['annotations', (c) => (

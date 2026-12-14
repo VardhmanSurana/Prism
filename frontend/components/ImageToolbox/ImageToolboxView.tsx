@@ -34,7 +34,7 @@ import { Photo } from '@/types';
 import { PhotoBook } from '../PhotoView/PhotoBook';
 import { CollageMaker } from '../PhotoView/CollageMaker';
 import { EditingMode } from '../Editor/ImageEditor/EditingMode';
-import { StudioToolboxCatalog } from './StudioToolboxCatalog';
+import { StudioToolboxCatalog, type ToolLaunchOptions } from './StudioToolboxCatalog';
 import {
   SAMPLE_TOOLBOX_IMAGES,
   SAMPLE_TOOLBOX_PHOTOS,
@@ -1306,12 +1306,81 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
     URL.revokeObjectURL(url);
   };
 
-  // Cleanup object URLs on unmount
+  const toolboxPhotos = SAMPLE_TOOLBOX_PHOTOS;
+  const pendingFilesCount =
+    converterFiles.length +
+    watermarkFiles.length +
+    metadataFiles.length +
+    base64Files.length +
+    svgFiles.length +
+    paletteFiles.length +
+    (videoFile ? 1 : 0);
+  const isProcessing =
+    isConverting ||
+    isExportingWatermark ||
+    isParsing ||
+    isTracing ||
+    isExtracting ||
+    isTrimming ||
+    isCompressing ||
+    isGifConverting;
+
+  // Track all active blob: URLs so unmount always revokes the latest set (avoiding stale closure leaks)
+  const activeBlobUrlsRef = useRef<string[]>([]);
+  activeBlobUrlsRef.current = [
+    ...converterFiles,
+    ...watermarkFiles,
+    ...metadataFiles,
+    ...base64Files,
+    ...svgFiles,
+    ...paletteFiles,
+    ...(videoFile ? [videoFile] : []),
+  ]
+    .map(f => f.url)
+    .concat([trimResult?.url, compressResult?.url, gifResult?.url].filter((u): u is string => !!u))
+    .filter(url => url.startsWith('blob:'));
+
   useEffect(() => {
-    const allFiles = [...converterFiles, ...watermarkFiles, ...metadataFiles];
-    return () => { allFiles.forEach(f => URL.revokeObjectURL(f.url)); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      activeBlobUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
+    };
   }, []);
+
+  const revokeFileUrls = useCallback((files: UploadedFile[]) => {
+    files.forEach(f => {
+      if (f.url.startsWith('blob:')) URL.revokeObjectURL(f.url);
+    });
+  }, []);
+
+  const handleLaunchTool = useCallback(
+    (tool: ToolTab, category: 'image' | 'video', options?: ToolLaunchOptions) => {
+      if (options?.converterFormat && encodableFormats.includes(options.converterFormat)) {
+        setTargetFormat(options.converterFormat);
+      }
+      if (options?.converterQuality !== undefined) {
+        setQuality(options.converterQuality);
+      }
+      if (options?.watermarkPosition) {
+        setWatermarkPosition(options.watermarkPosition);
+      }
+      if (options?.watermarkOpacity !== undefined) {
+        setWatermarkOpacity(options.watermarkOpacity);
+      }
+      if (options?.svgPreset) {
+        setSvgPreset(options.svgPreset);
+      }
+      if (options?.gifFps !== undefined) {
+        setGifFps(options.gifFps);
+      }
+      if (options?.compressQuality) {
+        setCompressQuality(options.compressQuality);
+      }
+      setActiveTab(tool);
+      setToolCategory(category);
+      setViewMode('tool');
+    },
+    [encodableFormats],
+  );
 
   // ─── Render ───────────────────────────────────────────────────────────────
 
@@ -1335,21 +1404,20 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
     return (
       <div className="bg-[#151312] min-h-screen">
         <StudioToolboxCatalog
-          photos={SAMPLE_TOOLBOX_PHOTOS}
+          photos={toolboxPhotos}
           activeCategory={toolCategory}
           onCategoryChange={setToolCategory}
-          onLaunchTool={(tool, category) => {
-            setActiveTab(tool);
-            setToolCategory(category);
-            setViewMode('tool');
-          }}
+          onLaunchTool={handleLaunchTool}
           onOpenPdf={() => setIsPdfOpen(true)}
           onOpenCollage={() => setIsCollageOpen(true)}
+          pendingFilesCount={pendingFilesCount}
+          isProcessing={isProcessing}
+          supportedImageFormats={encodableFormats}
         />
 
         {/* Modals */}
-        <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} initialPhotos={SAMPLE_TOOLBOX_PHOTOS} />
-        <CollageMaker photos={SAMPLE_TOOLBOX_PHOTOS} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
+        <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} initialPhotos={toolboxPhotos} />
+        <CollageMaker photos={toolboxPhotos} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
         {isWebEditorOpen && webPreview && (
           <EditingMode
             src={webPreview}
@@ -1534,8 +1602,14 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
                 <ToolImageUpload
                   files={converterFiles}
                   onUpload={newFiles => setConverterFiles(prev => [...prev, ...newFiles])}
-                  onRemove={id => setConverterFiles(prev => prev.filter(f => f.id !== id))}
-                  onClear={() => setConverterFiles([])}
+                  onRemove={id => {
+                    revokeFileUrls(converterFiles.filter(f => f.id === id));
+                    setConverterFiles(prev => prev.filter(f => f.id !== id));
+                  }}
+                  onClear={() => {
+                    revokeFileUrls(converterFiles);
+                    setConverterFiles([]);
+                  }}
                 />
 
                 {converterFiles.length > 0 && (
@@ -1711,8 +1785,14 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
                 <ToolImageUpload
                   files={watermarkFiles}
                   onUpload={newFiles => setWatermarkFiles(prev => [...prev, ...newFiles])}
-                  onRemove={id => setWatermarkFiles(prev => prev.filter(f => f.id !== id))}
-                  onClear={() => setWatermarkFiles([])}
+                  onRemove={id => {
+                    revokeFileUrls(watermarkFiles.filter(f => f.id === id));
+                    setWatermarkFiles(prev => prev.filter(f => f.id !== id));
+                  }}
+                  onClear={() => {
+                    revokeFileUrls(watermarkFiles);
+                    setWatermarkFiles([]);
+                  }}
                 />
 
                 {watermarkFiles.length > 0 && (
@@ -1826,10 +1906,15 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
                   files={metadataFiles}
                   onUpload={handleMetadataUpload}
                   onRemove={id => {
+                    revokeFileUrls(metadataFiles.filter(f => f.id === id));
                     setMetadataFiles(prev => prev.filter(f => f.id !== id));
                     setMetadataResults(prev => { const n = new Map(prev); n.delete(id); return n; });
                   }}
-                  onClear={() => { setMetadataFiles([]); setMetadataResults(new Map()); }}
+                  onClear={() => {
+                    revokeFileUrls(metadataFiles);
+                    setMetadataFiles([]);
+                    setMetadataResults(new Map());
+                  }}
                 />
 
                 {isParsing && (
@@ -1937,8 +2022,8 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
                     <ToolImageUpload
                       files={base64Files}
                       onUpload={newFiles => { setBase64Files([newFiles[0]]); setBase64Output(''); }}
-                      onRemove={() => { setBase64Files([]); setBase64Output(''); }}
-                      onClear={() => { setBase64Files([]); setBase64Output(''); }}
+                      onRemove={() => { revokeFileUrls(base64Files); setBase64Files([]); setBase64Output(''); }}
+                      onClear={() => { revokeFileUrls(base64Files); setBase64Files([]); setBase64Output(''); }}
                     />
                     {base64Files.length > 0 && !base64Output && (
                       <button
@@ -2024,8 +2109,8 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
                 <ToolImageUpload
                   files={svgFiles}
                   onUpload={newFiles => { setSvgFiles([newFiles[0]]); setSvgOutput(''); }}
-                  onRemove={() => { setSvgFiles([]); setSvgOutput(''); }}
-                  onClear={() => { setSvgFiles([]); setSvgOutput(''); }}
+                  onRemove={() => { revokeFileUrls(svgFiles); setSvgFiles([]); setSvgOutput(''); }}
+                  onClear={() => { revokeFileUrls(svgFiles); setSvgFiles([]); setSvgOutput(''); }}
                 />
 
                 {svgFiles.length > 0 && (
@@ -2102,8 +2187,8 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
                 <ToolImageUpload
                   files={paletteFiles}
                   onUpload={newFiles => { setPaletteFiles([newFiles[0]]); setPaletteColors([]); }}
-                  onRemove={() => { setPaletteFiles([]); setPaletteColors([]); }}
-                  onClear={() => { setPaletteFiles([]); setPaletteColors([]); }}
+                  onRemove={() => { revokeFileUrls(paletteFiles); setPaletteFiles([]); setPaletteColors([]); }}
+                  onClear={() => { revokeFileUrls(paletteFiles); setPaletteFiles([]); setPaletteColors([]); }}
                 />
 
                 {paletteFiles.length > 0 && !paletteColors.length && (
@@ -2892,8 +2977,8 @@ ${paletteColors.map((c, i) => `  '${names[i]}': ${c},`).join('\n')}
       </div>
 
       {/* Modals */}
-      <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} initialPhotos={SAMPLE_TOOLBOX_PHOTOS} />
-      <CollageMaker photos={SAMPLE_TOOLBOX_PHOTOS} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
+      <PhotoBook isOpen={isPdfOpen} onClose={() => setIsPdfOpen(false)} initialPhotos={toolboxPhotos} />
+      <CollageMaker photos={toolboxPhotos} isOpen={isCollageOpen} onClose={() => setIsCollageOpen(false)} />
       {isWebEditorOpen && webPreview && (
         <EditingMode
           src={webPreview}

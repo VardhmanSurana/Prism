@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { API_BASE } from '../../constants';
 import { settingsRegistry, type ResolvedSetting } from '@/services/settingsRegistry';
-import { useSafeModeStore } from '@/store/safeModeStore';
+import { Dropdown } from '../ui/Dropdown';
 
 interface AdvancedConfig {
   upload_dir?: string | null;
@@ -73,9 +73,6 @@ export const AdvancedSettings: React.FC = () => {
   // Update check state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatusText, setUpdateStatusText] = useState<string | null>(null);
-
-  // Safe Mode Store
-  const { isSafeMode, toggleSafeMode, safeModeReason } = useSafeModeStore();
 
   // Registry Settings
   const [registrySettings, setRegistrySettings] = useState<ResolvedSetting[]>([]);
@@ -296,44 +293,6 @@ export const AdvancedSettings: React.FC = () => {
         </div>
       </div>
 
-      {/* Safe Mode Troubleshooting Card */}
-      <section className="rounded-xl border border-[rgba(255,255,255,0.06)] bg-[#211f1e] p-4 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className={`p-2 rounded-lg ${isSafeMode ? 'bg-amber-500/20 text-amber-400' : 'bg-white/5 text-[#a8a29e]'}`}>
-            <ShieldAlert size={18} />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h4 className="text-xs font-semibold text-[#f5f0ed]">
-                Troubleshooting Safe Mode
-              </h4>
-              <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                isSafeMode
-                  ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                  : 'bg-zinc-800 text-zinc-400 border-zinc-700'
-              }`}>
-                {isSafeMode ? 'SAFE MODE ACTIVE' : 'Standard Mode'}
-              </span>
-            </div>
-            <p className="text-[11px] text-[#78716c] mt-0.5">
-              Temporarily isolates third-party plugins and custom layouts for recovery without losing any media.
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={toggleSafeMode}
-          className={`px-3 py-1.5 rounded-lg text-xs font-mono font-medium transition ${
-            isSafeMode
-              ? 'bg-amber-500 text-black hover:bg-amber-400'
-              : 'border border-[rgba(255,255,255,0.06)] bg-[#171615] text-[#a8a29e] hover:text-white'
-          }`}
-        >
-          {isSafeMode ? 'Exit Safe Mode' : 'Enter Safe Mode'}
-        </button>
-      </section>
-
       {/* Category Pills */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs font-mono">
         {categories.map((cat) => (
@@ -421,17 +380,16 @@ export const AdvancedSettings: React.FC = () => {
                   )}
 
                   {setting.definition.type === 'select' && (
-                    <select
-                      value={setting.value}
-                      onChange={(e) => settingsRegistry.setUserValue(setting.definition.id, e.target.value)}
-                      className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-2.5 py-1.5 text-xs text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
-                    >
-                      {setting.definition.options?.map((opt) => (
-                        <option key={String(opt.value)} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <Dropdown
+                      value={setting.value as string | number}
+                      onChange={(val) => settingsRegistry.setUserValue(setting.definition.id, val)}
+                      options={(setting.definition.options ?? []).map((opt) => ({
+                        value: opt.value as string | number,
+                        label: opt.label,
+                      }))}
+                      className="w-full"
+                      triggerClassName="w-full rounded-lg px-2.5 py-1.5 text-xs"
+                    />
                   )}
 
                   {setting.definition.type === 'number' && (
@@ -592,39 +550,43 @@ export const AdvancedSettings: React.FC = () => {
           </h3>
         </div>
 
-        <label className="block space-y-1">
-          <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+        <div className="block space-y-1">
+          <span className="block font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
             GPU Acceleration Mode <span className="normal-case">(applied on restart)</span>
           </span>
-          <select
+          <Dropdown
             value={config.gpu_mode ?? 'auto'}
-            onChange={(e) => update({ gpu_mode: e.target.value })}
-            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
-          >
-            <option value="auto">Auto-detect best hardware accelerator</option>
-            <option value="cuda">NVIDIA CUDA (Dedicated GPU)</option>
-            <option value="cpu">CPU Only (Low power / no dedicated GPU)</option>
-            <option value="vulkan">Vulkan (Cross-platform compute)</option>
-            <option value="rocm">AMD ROCm (Radeon GPU)</option>
-            <option value="sycl">Intel SYCL (Intel Arc / Iris Xe)</option>
-          </select>
-        </label>
-        <label className="block space-y-1">
-          <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+            onChange={(val) => update({ gpu_mode: val })}
+            options={[
+              { value: 'auto', label: 'Auto-detect best hardware accelerator' },
+              { value: 'cuda', label: 'NVIDIA CUDA (Dedicated GPU)' },
+              { value: 'cpu', label: 'CPU Only (Low power / no dedicated GPU)' },
+              { value: 'vulkan', label: 'Vulkan (Cross-platform compute)' },
+              { value: 'rocm', label: 'AMD ROCm (Radeon GPU)' },
+              { value: 'sycl', label: 'Intel SYCL (Intel Arc / Iris Xe)' },
+            ]}
+            className="w-full"
+            triggerClassName="w-full rounded-lg px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="block space-y-1">
+          <span className="block font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
             Thumbnail Storage Format <span className="normal-case">(applies immediately to new thumbnails)</span>
           </span>
-          <select
+          <Dropdown
             value={config.thumb_format ?? 'jpeg'}
-            onChange={(e) => update({ thumb_format: e.target.value as 'jpeg' | 'webp' })}
-            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
-          >
-            <option value="jpeg">JPEG (Default — fastest encoding, best local speed)</option>
-            <option value="webp">WebP (Lossy — ~25–35% smaller files, slower encoding)</option>
-          </select>
+            onChange={(val) => update({ thumb_format: val as 'jpeg' | 'webp' })}
+            options={[
+              { value: 'jpeg', label: 'JPEG (Default — fastest encoding, best local speed)' },
+              { value: 'webp', label: 'WebP (Lossy — ~25–35% smaller files, slower encoding)' },
+            ]}
+            className="w-full"
+            triggerClassName="w-full rounded-lg px-3 py-2 text-sm"
+          />
           <p className="text-[11px] text-[#78716c]">
             Existing cached thumbnails stay untouched until cleared in Storage Cleanup.
           </p>
-        </label>
+        </div>
       </section>
 
       {/* Storage directories */}

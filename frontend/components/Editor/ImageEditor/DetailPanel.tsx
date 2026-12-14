@@ -7,7 +7,6 @@ import React, { useCallback, useMemo } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { Adjustments } from './filterEngine';
 import { EditorSlider } from './ui/EditorSlider';
-import { Switch } from '../../ui/Switch';
 
 // UI Group Definitions
 
@@ -51,25 +50,13 @@ interface DetailPanelProps {
  * DetailPanel - Renders detail panel.
  */
 export const DetailPanel: React.FC<DetailPanelProps> = ({ adjustments, onChange }) => {
-  const tiltShift = adjustments.tiltShift ?? {
-    enabled: false,
-    mode: 'linear',
-    blurStrength: 30,
-    focusPosition: 50,
-    focusWidth: 30,
-  };
-
-  /**
-   * isDefault - Performs is default.
-   */
   const isDefault = useMemo(() => {
     return (
       adjustments.clarity === DEFAULT_DETAIL.clarity &&
       adjustments.sharpness === DEFAULT_DETAIL.sharpness &&
-      adjustments.noiseReduction === DEFAULT_DETAIL.noiseReduction &&
-      !tiltShift.enabled
+      adjustments.noiseReduction === DEFAULT_DETAIL.noiseReduction
     );
-  }, [adjustments, tiltShift]);
+  }, [adjustments]);
 
   /**
    * handleResetDetail - Handles reset detail.
@@ -78,13 +65,6 @@ export const DetailPanel: React.FC<DetailPanelProps> = ({ adjustments, onChange 
     onChange({
       ...adjustments,
       ...DEFAULT_DETAIL,
-      tiltShift: {
-        enabled: false,
-        mode: 'linear',
-        blurStrength: 30,
-        focusPosition: 50,
-        focusWidth: 30,
-      },
     });
   };
 
@@ -94,42 +74,6 @@ export const DetailPanel: React.FC<DetailPanelProps> = ({ adjustments, onChange 
     },
     [adjustments, onChange],
   );
-
-  // ── Tilt-Shift handlers ──
-  /**
-   * handleTiltShiftToggle - Handles tilt shift toggle.
-   */
-  const handleTiltShiftToggle = () => {
-    onChange({
-      ...adjustments,
-      tiltShift: { ...tiltShift, enabled: !tiltShift.enabled },
-    });
-  };
-
-  /**
-   * handleModeChange - Handles mode change.
-   */
-  const handleModeChange = (mode: 'linear' | 'radial') => {
-    onChange({
-      ...adjustments,
-      tiltShift: { ...tiltShift, mode },
-    });
-  };
-
-  /**
-   * handleTiltShiftSliderChange - Handles tilt shift slider change.
-   */
-  const handleTiltShiftSliderChange = (key: 'blurStrength' | 'focusPosition' | 'focusWidth', val: number) => {
-    onChange({
-      ...adjustments,
-      tiltShift: { ...tiltShift, [key]: val },
-    });
-  };
-
-  /**
-   * items - Performs items.
-   */
-  const items = useMemo(() => DETAIL_GROUPS.flatMap(group => group.items), []);
 
   return (
     <div className="flex-1 w-full min-h-full overflow-y-auto overflow-x-hidden custom-scrollbar bg-[#1d1b1a]">
@@ -166,93 +110,6 @@ export const DetailPanel: React.FC<DetailPanelProps> = ({ adjustments, onChange 
             bipolar={item.min < 0}
           />
         ))}
-      </div>
-
-      {/* ── Tilt-Shift Section ── */}
-      <div className="px-4 pt-2 pb-6 border-t border-white/5">
-        <div className="flex items-center justify-between mb-4">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-white/60">
-            Tilt-Shift
-          </span>
-        </div>
-
-        {/* Enable Toggle */}
-        <div className="pb-5 border-b border-white/5 flex items-center justify-between">
-          <span className="text-xs font-semibold text-white/80">Enable Tilt-Shift Blur</span>
-          <Switch
-            label=""
-            compact
-            ariaLabel="Enable Tilt-Shift Blur"
-            checked={tiltShift.enabled}
-            onToggle={handleTiltShiftToggle}
-          />
-        </div>
-
-        {/* Adjustments */}
-        {tiltShift.enabled && (
-          <div className="pt-4 space-y-4">
-            {/* Mode Toggle */}
-            <div className="space-y-2">
-              <span className="text-[11px] font-medium text-white/40">Blur Type</span>
-              <div className="flex bg-white/[0.02] border border-white/5 rounded-xl p-0.5 w-full">
-                {(['linear', 'radial'] as const).map(mode => {
-                  const isActive = tiltShift.mode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      onClick={() => handleModeChange(mode)}
-                      className={`editor-btn editor-chip-btn ${
-                        isActive ? 'active' : ''
-                      } flex-1 py-1.5 text-[10px] font-bold uppercase tracking-wider cursor-pointer`}
-                    >
-                      {mode}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Blur Strength Slider */}
-            <EditorSlider
-              label="Blur Strength"
-              value={tiltShift.blurStrength}
-              onChange={val => handleTiltShiftSliderChange('blurStrength', val)}
-              min={0}
-              max={100}
-              defaultValue={50}
-              unit="%"
-            />
-
-            {/* Focus Position Slider */}
-            <EditorSlider
-              label="Focus Position"
-              value={tiltShift.focusPosition}
-              onChange={val => handleTiltShiftSliderChange('focusPosition', val)}
-              min={0}
-              max={100}
-              defaultValue={50}
-              unit="%"
-            />
-
-            {/* Focus Width Slider */}
-            <EditorSlider
-              label="Focus Range"
-              value={tiltShift.focusWidth}
-              onChange={val => handleTiltShiftSliderChange('focusWidth', val)}
-              min={10}
-              max={80}
-              defaultValue={30}
-              unit="%"
-            />
-
-            {/* Tilt Shift Description */}
-            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5">
-              <p className="text-[9px] text-white/20 leading-relaxed">
-                Tilt-shift creates a miniature effect by applying a shallow depth-of-field blur. Linear mode is great for landscapes/cityscapes, while radial mode focuses on subjects/objects in a circle.
-              </p>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

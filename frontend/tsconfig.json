@@ -24,7 +24,7 @@
         "./*"
       ],
       "@plugins/*": [
-        "../plugins/*"
+        "./components/plugins/*"
       ]
     },
     "allowImportingTsExtensions": true,

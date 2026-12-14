@@ -1,8 +1,7 @@
 import React from 'react';
 import { RotateCcw, RotateCw, FlipHorizontal, FlipVertical, Check } from 'lucide-react';
 import { Adjustments } from './filterEngine';
-import { EditorSlider } from './ui/EditorSlider';
-import { FocalPointPicker } from './FocalPointPicker';
+import { StraightenRuler } from './StraightenRuler';
 
 export const ASPECT_RATIOS = [
   { label: 'Free',  value: NaN       },
@@ -23,7 +22,6 @@ interface TransformPanelProps {
   handleResetCrop: () => void;
   currentRatio: number;
   handleSetAspectRatio: (ratio: number) => void;
-  onSetFocalCrop?: (ratio: number, focal: { x: number; y: number }) => void;
   handleRotate: (degree: number) => void;
   straightenAngle: number;
   handleStraighten: (angle: number) => void;
@@ -38,7 +36,7 @@ interface TransformPanelProps {
 /**
  * TransformPanel - Renders transform panel.
  */
-export const TransformPanel: React.FC<TransformPanelProps> = ({
+export const TransformPanel: React.FC<TransformPanelProps> = React.memo(({
   imageSrc,
   hasCropSelection,
   isImageCropped,
@@ -46,7 +44,6 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
   handleResetCrop,
   currentRatio,
   handleSetAspectRatio,
-  onSetFocalCrop,
   handleRotate,
   straightenAngle,
   handleStraighten,
@@ -85,19 +82,6 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
             })}
           </div>
         </div>
-
-        {/* Focal Point Picker & Live Crop Previews */}
-        <FocalPointPicker
-          imageSrc={imageSrc}
-          currentRatio={currentRatio}
-          onSelectCrop={(ratio, focal) => {
-            if (onSetFocalCrop) {
-              onSetFocalCrop(ratio, focal);
-            } else {
-              handleSetAspectRatio(ratio);
-            }
-          }}
-        />
 
         {/* Rotate & Flip */}
         <div className="space-y-6">
@@ -140,51 +124,7 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
           </div>
 
           {/* Straighten */}
-          <div>
-            <EditorSlider
-              label="Straighten Angle"
-              value={straightenAngle}
-              onChange={handleStraighten}
-              min={-45}
-              max={45}
-              step={0.1}
-              defaultValue={0}
-              unit="°"
-              bipolar
-            />
-            
-            {straightenAngle !== 0 && (
-              <button
-                onClick={() => handleStraighten(0)}
-                className="mt-2 w-full text-[9px] font-bold uppercase tracking-widest text-white/30 hover:text-white/60 transition-colors cursor-pointer"
-              >
-                Reset Level
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Geometry Corrections */}
-        <div className="space-y-4">
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-white/20">Geometry</p>
-          <div className="space-y-3.5">
-            {[
-              { key: 'perspective' as const, label: 'Horizontal Perspective' },
-              { key: 'verticalPerspective' as const, label: 'Vertical Perspective' },
-              { key: 'distortion' as const, label: 'Lens Distortion' },
-            ].map(({ key, label }) => (
-              <EditorSlider
-                key={key}
-                label={label}
-                value={adjustments[key]}
-                onChange={val => onAdjustmentsChange({ ...adjustments, [key]: val })}
-                min={-100}
-                max={100}
-                defaultValue={0}
-                bipolar
-              />
-            ))}
-          </div>
+          <StraightenRuler value={straightenAngle} onChange={handleStraighten} imageSrc={imageSrc} />
         </div>
       </div>
 
@@ -214,4 +154,4 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
       )}
     </div>
   );
-};
+});

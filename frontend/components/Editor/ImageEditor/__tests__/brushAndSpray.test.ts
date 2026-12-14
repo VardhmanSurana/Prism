@@ -4,8 +4,8 @@ import {
   constructCalligraphyRibbon,
   getAnnotationBBox,
   partialEraseAnnotation,
-} from '@plugins/retouch-metadata-studio/AnnotationCanvas/utils';
-import { ALL_BRUSHES } from '@plugins/retouch-metadata-studio/AnnotationsPanel/BrushesPalette';
+} from '@plugins/retouch-metadata/AnnotationCanvas/utils';
+import { ALL_BRUSHES } from '@plugins/retouch-metadata/AnnotationsPanel/BrushesPalette';
 import {
   getChalkFilterValues,
   CHALK_PRESETS,
@@ -18,8 +18,8 @@ import {
   getCalligraphyNibValues,
   CALLIGRAPHY_PRESETS,
   getDashArrayString,
-} from '@plugins/retouch-metadata-studio/AnnotationsPanel/brushUtils';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+} from '@plugins/retouch-metadata/AnnotationsPanel/brushUtils';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 
 describe('MS Paint Brushes & Spray Paint Engine', () => {
   describe('Brushes Catalog', () => {

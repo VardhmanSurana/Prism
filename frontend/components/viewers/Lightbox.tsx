@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Sparkles, ZoomIn, ZoomOut } from 'lucide-react';
+import { ZoomIn, ZoomOut } from 'lucide-react';
 import { Photo } from '@/types';
 import { API_BASE, resolveUrl, withMediaToken } from '@/constants';
 import { eventService } from '@/services/EventService';
@@ -24,7 +24,6 @@ import { SlideshowControls } from './lightbox/SlideshowControls';
 import { FaceTaggingOverlay } from './lightbox/FaceTaggingOverlay';
 import { usePeopleSettingsStore } from '../../store/peopleSettingsStore';
 import { TextActionsOverlay } from './lightbox/TextActionsOverlay';
-import { AskAIPanel } from './lightbox/AskAIPanel';
 import { EditingMode } from '@/components/Editor/ImageEditor/EditingMode';
 import { MobileEditor } from '@/components/Editor/mobile/MobileEditor';
 import { VideoEditorMode } from '@/components/Editor/VideoEditor/VideoEditorMode';
@@ -104,7 +103,6 @@ export const Lightbox: React.FC<LightboxProps> = ({
   }, [defaultShowFaces]);
   const [isOcrActive, setIsOcrActive] = useState(false);
   const [hasFaces, setHasFaces] = useState(false);
-  const [isAskAIOpen, setIsAskAIOpen] = useState(false);
   const lightboxRef = useRef<HTMLDivElement>(null);
   useFocusTrap(true, lightboxRef, onClose);
 
@@ -371,6 +369,55 @@ export const Lightbox: React.FC<LightboxProps> = ({
     onToggleFavorite?.(photo.id);
   }, [photo.id, onToggleFavorite, logAction]);
 
+  /**
+   * handleRenamePhoto - Renames the current photo by stem (the server keeps
+   * the extension and updates the file on disk plus the DB row). Resolves
+   * null on success after propagating the new name to the selected photo and
+   * the gallery; resolves an error message otherwise.
+   */
+  const handleRenamePhoto = useCallback(async (stem: string): Promise<string | null> => {
+    logAction('Lightbox', 'rename', { photoId: photo.id });
+    const key = photo.uuid || photo.id;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/photos/${key}/rename`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename_stem: stem }),
+      });
+      const text = await res.text().catch(() => '');
+      let data: any = null;
+      try { data = text ? JSON.parse(text) : null; } catch { /* plain-text error body */ }
+      if (!res.ok) {
+        const message =
+          (typeof data?.error === 'string' && data.error) ||
+          (typeof data?.message === 'string' && data.message) ||
+          (data == null && text.trim()) ||
+          `Failed to rename file (${res.status})`;
+        logError('Lightbox', 'rename_failed', new Error(String(message)), { photoId: photo.id });
+        return String(message);
+      }
+      const updated = data?.photo ?? {};
+      const renamedPhoto: Photo = {
+        ...photo,
+        ...updated,
+        id: updated.id ?? photo.id,
+        uuid: updated.uuid ?? photo.uuid,
+        filename: updated.filename ?? photo.filename,
+        path: updated.path ?? photo.path,
+        url: photo.url,
+        isFavorite: photo.isFavorite,
+      };
+      onPhotoSelect?.(renamedPhoto);
+      eventService.emit('photo_updated', { type: 'photo_updated', photo: renamedPhoto });
+      if (showInfo) void fetchMetadata();
+      showToast('File renamed', { variant: 'success' });
+      return null;
+    } catch (e) {
+      logError('Lightbox', 'rename_failed', e, { photoId: photo.id });
+      return 'Failed to rename file';
+    }
+  }, [photo, fetchMetadata, showInfo, onPhotoSelect, logAction, logError]);
+
   // Zero-Latency Preloading Strategy: warm exactly what the viewer renders
   // first for the neighbours — the disk-cached 2048px mid-tier image (or the
   // poster frame for videos). Prefetching full originals competed with the
@@ -473,10 +520,6 @@ export const Lightbox: React.FC<LightboxProps> = ({
           setIsFaceTaggingActive(false);
           return;
         }
-        if (isAskAIOpen) {
-          setIsAskAIOpen(false);
-          return;
-        }
         onClose();
       }
       if ((e.key === 's' || e.key === 'S') && canStartSlideshow) {
@@ -503,7 +546,7 @@ export const Lightbox: React.FC<LightboxProps> = ({
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);  }, [onClose, handleNext, handlePrev, zoomScale, isEditing, isNLEOpen, isVideo,
     slideshowActive, toggleSlideshowPlay, handleStopSlideshow, handleStartSlideshow,
-    canStartSlideshow, isFaceTaggingActive, isOcrActive, isAskAIOpen,
+    canStartSlideshow, isFaceTaggingActive, isOcrActive,
   ]);
 
   // Stop slideshow when entering editor
@@ -559,27 +602,22 @@ export const Lightbox: React.FC<LightboxProps> = ({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: 0.2 }}
+      transition={{ duration: 0.08 }}
       className="fixed inset-0 z-50 flex flex-col bg-[#151312] overflow-hidden"
     >
       {/* Top toolbar — hidden during slideshow for distraction-free viewing */}
       {!chromeHidden && (
         <Toolbar
           photo={photo}
-          metadata={metadata}
           highResStatus={highRes.highResStatus}
-          zoomScale={zoomScale}
           showInfo={showInfo}
           currentIndex={currentIndex}
-          totalCount={totalCount}
           slideshowActive={slideshowActive}
           canStartSlideshow={canStartSlideshow}
           faceTaggingActive={isFaceTaggingActive}
           ocrActive={isOcrActive}
-          askAiActive={isAskAIOpen}
           onClose={onClose}
-          onSetZoomScale={setZoomScale}
-          onResetInteraction={resetInteraction}
+          onRename={handleRenamePhoto}
           onToggleShowInfo={() => setShowInfo(!showInfo)}
           onToggleFavorite={handleToggleFavorite}
           onEdit={() => {
@@ -597,7 +635,6 @@ export const Lightbox: React.FC<LightboxProps> = ({
           onStartSlideshow={handleStartSlideshow}
           onToggleFaceTagging={hasFaces ? () => { logAction('Lightbox', 'toggle_face_tagging', { photoId: photo.id }); setIsFaceTaggingActive(prev => !prev); } : undefined}
           onToggleOcr={!isVideo ? () => { logAction('Lightbox', 'toggle_ocr', { photoId: photo.id }); setIsOcrActive(prev => !prev); } : undefined}
-          onToggleAskAi={!isVideo ? () => { logAction('Lightbox', 'open_ask_ai', { photoId: photo.id }); setIsAskAIOpen(prev => !prev); } : undefined}
           onCopyImageToClipboard={handleCopyToClipboard}
           onShare={onShare ? () => onShare(photo) : undefined}
           hasFaces={hasFaces}
@@ -796,13 +833,6 @@ export const Lightbox: React.FC<LightboxProps> = ({
           )}
         </div>
 
-        {/* Ask AI Side Panel */}
-        {isAskAIOpen && !chromeHidden && (
-          <AskAIPanel
-            photo={photo}
-            onClose={() => setIsAskAIOpen(false)}
-          />
-        )}
       </div>
 
       {/* Filmstrip — hidden during slideshow */}

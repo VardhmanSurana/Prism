@@ -1,36 +1,89 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import { X, Download, LayoutGrid } from 'lucide-react';
+import { X, Download, LayoutGrid, Upload, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { Photo } from '@/types';
 import { resolveUrl } from '@/constants';
 import { springs } from '@/lib/motion-tokens';
+import { SAMPLE_TOOLBOX_PHOTOS } from '../ImageToolbox/sampleImages';
 
 interface CollageLayout {
   id: string;
   name: string;
   slots: { x: number; y: number; w: number; h: number }[];
   minPhotos: number;
+  aspectRatio?: number;
 }
 
 const LAYOUTS: CollageLayout[] = [
   {
+    id: 'instagram',
+    name: 'Square Frame',
+    slots: [{ x: 0.05, y: 0.05, w: 0.9, h: 0.9 }],
+    minPhotos: 1,
+    aspectRatio: 1,
+  },
+  {
     id: '2-up',
-    name: '2-Up',
+    name: '2-Up Vertical',
     slots: [
       { x: 0, y: 0, w: 0.5, h: 1 },
       { x: 0.5, y: 0, w: 0.5, h: 1 },
     ],
     minPhotos: 2,
+    aspectRatio: 1,
+  },
+  {
+    id: '2-up-horizontal',
+    name: '2-Up Horizontal',
+    slots: [
+      { x: 0, y: 0, w: 1, h: 0.5 },
+      { x: 0, y: 0.5, w: 1, h: 0.5 },
+    ],
+    minPhotos: 2,
+    aspectRatio: 1,
+  },
+  {
+    id: 'diptych-wide',
+    name: 'Wide Diptych',
+    slots: [
+      { x: 0, y: 0, w: 0.5, h: 1 },
+      { x: 0.5, y: 0, w: 0.5, h: 1 },
+    ],
+    minPhotos: 2,
+    aspectRatio: 3 / 2,
   },
   {
     id: '3-up',
-    name: '3-Up',
+    name: '3-Up Hero',
     slots: [
       { x: 0, y: 0, w: 0.6, h: 1 },
       { x: 0.6, y: 0, w: 0.4, h: 0.5 },
       { x: 0.6, y: 0.5, w: 0.4, h: 0.5 },
     ],
     minPhotos: 3,
+    aspectRatio: 1,
+  },
+  {
+    id: '3-up-triptych',
+    name: 'Triptych',
+    slots: [
+      { x: 0, y: 0, w: 0.333, h: 1 },
+      { x: 0.333, y: 0, w: 0.334, h: 1 },
+      { x: 0.667, y: 0, w: 0.333, h: 1 },
+    ],
+    minPhotos: 3,
+    aspectRatio: 3 / 2,
+  },
+  {
+    id: '3-up-rows',
+    name: '3-Up Rows',
+    slots: [
+      { x: 0, y: 0, w: 1, h: 0.333 },
+      { x: 0, y: 0.333, w: 1, h: 0.334 },
+      { x: 0, y: 0.667, w: 1, h: 0.333 },
+    ],
+    minPhotos: 3,
+    aspectRatio: 4 / 5,
   },
   {
     id: '4-grid',
@@ -42,18 +95,57 @@ const LAYOUTS: CollageLayout[] = [
       { x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
     ],
     minPhotos: 4,
+    aspectRatio: 1,
+  },
+  {
+    id: '4-hero-top',
+    name: 'Hero + 3',
+    slots: [
+      { x: 0, y: 0, w: 1, h: 0.62 },
+      { x: 0, y: 0.62, w: 0.333, h: 0.38 },
+      { x: 0.333, y: 0.62, w: 0.334, h: 0.38 },
+      { x: 0.667, y: 0.62, w: 0.333, h: 0.38 },
+    ],
+    minPhotos: 4,
+    aspectRatio: 1,
+  },
+  {
+    id: '4-bento',
+    name: 'Bento Quartet',
+    slots: [
+      { x: 0, y: 0, w: 0.6, h: 0.55 },
+      { x: 0.6, y: 0, w: 0.4, h: 0.45 },
+      { x: 0, y: 0.55, w: 0.4, h: 0.45 },
+      { x: 0.4, y: 0.55, w: 0.6, h: 0.45 },
+    ],
+    minPhotos: 4,
+    aspectRatio: 1,
   },
   {
     id: '5-up',
-    name: '5-Up',
+    name: '5-Up Mosaic',
     slots: [
       { x: 0, y: 0, w: 0.6, h: 0.6 },
       { x: 0.6, y: 0, w: 0.4, h: 0.3 },
       { x: 0.6, y: 0.3, w: 0.4, h: 0.3 },
-      { x: 0, y: 0.6, w: 0.3, h: 0.4 },
-      { x: 0.3, y: 0.6, w: 0.3, h: 0.4 },
+      { x: 0, y: 0.6, w: 0.5, h: 0.4 },
+      { x: 0.5, y: 0.6, w: 0.5, h: 0.4 },
     ],
     minPhotos: 5,
+    aspectRatio: 1,
+  },
+  {
+    id: '5-center-focus',
+    name: 'Center Focus',
+    slots: [
+      { x: 0, y: 0, w: 0.28, h: 0.5 },
+      { x: 0, y: 0.5, w: 0.28, h: 0.5 },
+      { x: 0.28, y: 0, w: 0.44, h: 1 },
+      { x: 0.72, y: 0, w: 0.28, h: 0.5 },
+      { x: 0.72, y: 0.5, w: 0.28, h: 0.5 },
+    ],
+    minPhotos: 5,
+    aspectRatio: 4 / 3,
   },
   {
     id: '6-grid',
@@ -67,14 +159,38 @@ const LAYOUTS: CollageLayout[] = [
       { x: 0.667, y: 0.5, w: 0.333, h: 0.5 },
     ],
     minPhotos: 6,
+    aspectRatio: 3 / 2,
   },
   {
-    id: 'instagram',
-    name: 'Instagram',
+    id: '6-editorial',
+    name: 'Editorial 6',
     slots: [
-      { x: 0.05, y: 0.05, w: 0.9, h: 0.9 },
+      { x: 0, y: 0, w: 0.5, h: 0.5 },
+      { x: 0.5, y: 0, w: 0.25, h: 0.25 },
+      { x: 0.75, y: 0, w: 0.25, h: 0.25 },
+      { x: 0.5, y: 0.25, w: 0.5, h: 0.25 },
+      { x: 0, y: 0.5, w: 0.4, h: 0.5 },
+      { x: 0.4, y: 0.5, w: 0.6, h: 0.5 },
     ],
-    minPhotos: 1,
+    minPhotos: 6,
+    aspectRatio: 1,
+  },
+  {
+    id: '9-grid',
+    name: '9-Grid Contact',
+    slots: [
+      { x: 0, y: 0, w: 0.333, h: 0.333 },
+      { x: 0.333, y: 0, w: 0.334, h: 0.333 },
+      { x: 0.667, y: 0, w: 0.333, h: 0.333 },
+      { x: 0, y: 0.333, w: 0.333, h: 0.334 },
+      { x: 0.333, y: 0.333, w: 0.334, h: 0.334 },
+      { x: 0.667, y: 0.333, w: 0.333, h: 0.334 },
+      { x: 0, y: 0.667, w: 0.333, h: 0.333 },
+      { x: 0.333, y: 0.667, w: 0.334, h: 0.333 },
+      { x: 0.667, y: 0.667, w: 0.333, h: 0.333 },
+    ],
+    minPhotos: 7,
+    aspectRatio: 1,
   },
 ];
 
@@ -84,11 +200,82 @@ interface CollageMakerProps {
   onClose: () => void;
 }
 
+interface SlotTransform {
+  rotation: number;
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+const DEFAULT_SLOT_TRANSFORM: SlotTransform = { rotation: 0, zoom: 1, panX: 0, panY: 0 };
+const LONG_PRESS_MS = 350;
+
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+
+/**
+ * drawImageInSlot - Draws an image cover-fitted into a slot with zoom, pan, rotation, and rounded corners.
+ */
+const drawImageInSlot = (
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  transform: SlotTransform,
+  roundCorners: boolean,
+) => {
+  ctx.save();
+  if (roundCorners) {
+    const r = Math.min(w, h) * 0.05;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.clip();
+  } else {
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+  }
+
+  const rotationDeg = transform.rotation;
+  const zoom = clamp(transform.zoom, 1, 3);
+  const swapped = rotationDeg % 180 !== 0;
+  const drawW = swapped ? h : w;
+  const drawH = swapped ? w : h;
+  const imgRatio = img.naturalWidth / Math.max(img.naturalHeight, 1);
+  const slotRatio = drawW / Math.max(drawH, 1);
+
+  let baseSw = img.naturalWidth;
+  let baseSh = img.naturalHeight;
+
+  if (imgRatio > slotRatio) {
+    baseSw = img.naturalHeight * slotRatio;
+  } else {
+    baseSh = img.naturalWidth / slotRatio;
+  }
+
+  const sw = baseSw / zoom;
+  const sh = baseSh / zoom;
+  const maxPanX = Math.max(0, (img.naturalWidth - sw) / 2);
+  const maxPanY = Math.max(0, (img.naturalHeight - sh) / 2);
+  const centerX = img.naturalWidth / 2 - clamp(transform.panX, -1, 1) * maxPanX;
+  const centerY = img.naturalHeight / 2 - clamp(transform.panY, -1, 1) * maxPanY;
+  const sx = clamp(centerX - sw / 2, 0, Math.max(0, img.naturalWidth - sw));
+  const sy = clamp(centerY - sh / 2, 0, Math.max(0, img.naturalHeight - sh));
+
+  ctx.translate(x + w / 2, y + h / 2);
+  if (rotationDeg !== 0) {
+    ctx.rotate((rotationDeg * Math.PI) / 180);
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+};
+
 /**
  * CollageMaker - Renders collage maker.
  */
 export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onClose }) => {
-  const [selectedLayout, setSelectedLayout] = useState<CollageLayout>(LAYOUTS[2]);
+  const [selectedLayout, setSelectedLayout] = useState<CollageLayout>(LAYOUTS[7]); // 4-Grid default
   const [gap, setGap] = useState(4);
   const [bgColor, setBgColor] = useState('#000000');
   const [roundCorners, setRoundCorners] = useState(false);
@@ -96,22 +283,161 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
   const [jpegQuality, setJpegQuality] = useState(92);
   const [estimatedSize, setEstimatedSize] = useState<string | null>(null);
   const [comparisonUrl, setComparisonUrl] = useState<string | null>(null);
+  const [importedPhotos, setImportedPhotos] = useState<Photo[]>([]);
   const [photoSlots, setPhotoSlots] = useState<(Photo | null)[]>([]);
+  const [slotTransforms, setSlotTransforms] = useState<SlotTransform[]>([]);
+  const [activeSlotIndex, setActiveSlotIndex] = useState<number>(0);
+  const [swapSourceSlot, setSwapSourceSlot] = useState<number | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const importedBlobUrlsRef = useRef<string[]>([]);
+  const longPressTimerRef = useRef<number | null>(null);
+  const suppressSlotClickRef = useRef<number | null>(null);
+  const panStateRef = useRef<{
+    slotIdx: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+    moved: boolean;
+    slotW: number;
+    slotH: number;
+  } | null>(null);
+
+  const availablePhotos = useMemo(() => {
+    const base = photos.length > 0 ? photos : SAMPLE_TOOLBOX_PHOTOS;
+    return [...importedPhotos, ...base];
+  }, [importedPhotos, photos]);
+
+  importedBlobUrlsRef.current = importedPhotos
+    .map(p => p.url)
+    .filter((u): u is string => !!u && u.startsWith('blob:'));
+
+  useEffect(() => {
+    return () => {
+      importedBlobUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
-      /**
-       * slots - Performs slots.
-       */
       const slots: (Photo | null)[] = selectedLayout.slots.map((_, i) =>
-        i < photos.length ? photos[i] : null
+        i < availablePhotos.length ? availablePhotos[i] : null
       );
       setPhotoSlots(slots);
+      setSlotTransforms(selectedLayout.slots.map(() => ({ ...DEFAULT_SLOT_TRANSFORM })));
+      setActiveSlotIndex(0);
+      setSwapSourceSlot(null);
     }
-  }, [isOpen, photos, selectedLayout]);
+  }, [isOpen, photos, selectedLayout]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const importImageFiles = useCallback(
+    (fileList: FileList | null, targetSlotIndex?: number) => {
+      if (!fileList || fileList.length === 0) return;
+      const added: Photo[] = Array.from(fileList)
+        .filter(f => f.type.startsWith('image/'))
+        .map((file, idx) => {
+          const url = URL.createObjectURL(file);
+          return {
+            id: `collage-import-${Date.now()}-${idx}`,
+            uuid: `collage-import-${Date.now()}-${idx}`,
+            url,
+            path: url,
+            width: 0,
+            height: 0,
+            aspect_ratio: 1,
+            date: new Date().toISOString(),
+            filename: file.name,
+            isFavorite: false,
+          };
+        });
+
+      if (added.length === 0) return;
+      setImportedPhotos(prev => [...added, ...prev]);
+      setPhotoSlots(prev => {
+        const next = [...prev];
+        const startIdx = targetSlotIndex ?? 0;
+        added.forEach((photo, idx) => {
+          const slotIdx = (startIdx + idx) % selectedLayout.slots.length;
+          next[slotIdx] = photo;
+        });
+        return next;
+      });
+      setSlotTransforms(prev => {
+        const next = [...prev];
+        const startIdx = targetSlotIndex ?? 0;
+        added.forEach((_, idx) => {
+          const slotIdx = (startIdx + idx) % selectedLayout.slots.length;
+          next[slotIdx] = { ...DEFAULT_SLOT_TRANSFORM };
+        });
+        return next;
+      });
+    },
+    [selectedLayout.slots.length],
+  );
+
+  const handleSwapSlots = useCallback((fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx) return;
+    setPhotoSlots(prev => {
+      const next = [...prev];
+      const temp = next[fromIdx] ?? null;
+      next[fromIdx] = next[toIdx] ?? null;
+      next[toIdx] = temp;
+      return next;
+    });
+    setSlotTransforms(prev => {
+      const next = [...prev];
+      const temp = next[fromIdx] ?? { ...DEFAULT_SLOT_TRANSFORM };
+      next[fromIdx] = next[toIdx] ?? { ...DEFAULT_SLOT_TRANSFORM };
+      next[toIdx] = temp;
+      return next;
+    });
+  }, []);
+
+  const updateSlotTransform = useCallback(
+    (slotIdx: number, updater: (prev: SlotTransform) => SlotTransform) => {
+      setSlotTransforms(prev => {
+        const next = [...prev];
+        const current = next[slotIdx] ?? { ...DEFAULT_SLOT_TRANSFORM };
+        next[slotIdx] = updater(current);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleRotateSlot = useCallback(
+    (slotIdx: number) => {
+      updateSlotTransform(slotIdx, prev => ({
+        ...prev,
+        rotation: (prev.rotation + 90) % 360,
+      }));
+    },
+    [updateSlotTransform],
+  );
+
+  const handleZoomSlot = useCallback(
+    (slotIdx: number, nextZoom: number) => {
+      updateSlotTransform(slotIdx, prev => ({
+        ...prev,
+        zoom: clamp(Number(nextZoom.toFixed(2)), 1, 3),
+      }));
+    },
+    [updateSlotTransform],
+  );
+
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
 
   /**
    * drawCanvas - Performs draw canvas.
@@ -120,8 +446,9 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const aspect = selectedLayout.aspectRatio ?? 1;
     const width = 2000 * scale;
-    const height = (2000 * selectedLayout.slots[0]?.h / selectedLayout.slots[0]?.w || 2000) * scale;
+    const height = Math.round((2000 / aspect) * scale);
     canvas.width = width;
     canvas.height = height;
 
@@ -146,35 +473,23 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => {
-          ctx.save();
-          if (roundCorners) {
-            const r = Math.min(w, h) * 0.05;
-            ctx.beginPath();
-            ctx.roundRect(x, y, w, h, r);
-            ctx.clip();
-          }
-
-          const imgRatio = img.naturalWidth / img.naturalHeight;
-          const slotRatio = w / h;
-          let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
-
-          if (imgRatio > slotRatio) {
-            sw = img.naturalHeight * slotRatio;
-            sx = (img.naturalWidth - sw) / 2;
-          } else {
-            sh = img.naturalWidth / slotRatio;
-            sy = (img.naturalHeight - sh) / 2;
-          }
-
-          ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
-          ctx.restore();
+          drawImageInSlot(
+            ctx,
+            img,
+            x,
+            y,
+            w,
+            h,
+            slotTransforms[i] ?? DEFAULT_SLOT_TRANSFORM,
+            roundCorners,
+          );
           resolve();
         };
         img.onerror = () => resolve();
         img.src = resolveUrl(photo.url);
       });
     }
-  }, [selectedLayout, photoSlots, gap, bgColor, roundCorners]);
+  }, [selectedLayout, photoSlots, slotTransforms, gap, bgColor, roundCorners]);
 
   /**
    * handleExport - Handles export.
@@ -269,25 +584,7 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        ctx.save();
-        if (roundCorners) {
-          const r = Math.min(w, h) * 0.05;
-          ctx.beginPath();
-          ctx.roundRect(x, y, w, h, r);
-          ctx.clip();
-        }
-        const imgRatio = img.naturalWidth / img.naturalHeight;
-        const slotRatio = w / h;
-        let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
-        if (imgRatio > slotRatio) {
-          sw = img.naturalHeight * slotRatio;
-          sx = (img.naturalWidth - sw) / 2;
-        } else {
-          sh = img.naturalWidth / slotRatio;
-          sy = (img.naturalHeight - sh) / 2;
-        }
-        ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
-        ctx.restore();
+        drawImageInSlot(ctx, img, x, y, w, h, slotTransforms[i] ?? DEFAULT_SLOT_TRANSFORM, roundCorners);
         loaded++;
         if (loaded >= total) commit();
       };
@@ -315,7 +612,7 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
     for (let i = 0; i < selectedLayout.slots.length; i++) {
       drawSlot(i);
     }
-  }, [selectedLayout, photoSlots, gap, bgColor, roundCorners]);
+  }, [selectedLayout, photoSlots, slotTransforms, gap, bgColor, roundCorners]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -351,20 +648,41 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
           <div className="flex items-center gap-3">
             <LayoutGrid size={20} className="text-primary" />
             <h2 className="text-lg font-bold text-white">Collage Maker</h2>
-            <span className="text-sm text-[#666666]">{photos.length} photos</span>
+            <span className="text-sm text-[#666666]">{availablePhotos.length} photos</span>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-surfaceHover rounded-full text-gray-400 hover:text-white transition-colors">
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white transition-colors"
+            >
+              <Upload size={14} />
+              <span>Import Images</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={(e) => {
+                importImageFiles(e.target.files);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
+            <button onClick={onClose} className="p-2 hover:bg-surfaceHover rounded-full text-gray-400 hover:text-white transition-colors">
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-1 min-h-0">
           <div className="w-72 border-r border-border p-4 flex flex-col gap-4 overflow-y-auto custom-scrollbar">
             <div>
-              <label className="text-xs font-semibold text-[#666666] mb-3 block">Layout</label>
+              <label className="text-xs font-semibold text-[#666666] mb-3 block">Layout Templates ({LAYOUTS.length})</label>
               <div className="grid grid-cols-2 gap-2">
                 {LAYOUTS.map((layout) => {
-                  const available = layout.minPhotos <= photos.length;
+                  const available = layout.minPhotos <= availablePhotos.length;
                   return (
                     <button
                       key={layout.id}
@@ -461,7 +779,7 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
               <div className="flex items-center justify-between mb-2">
                 <label className="text-xs font-semibold text-[#666666]">Format</label>
                 <span className="text-[10px] text-[#999999] font-mono">
-                  {2000}×{Math.round(2000 * (selectedLayout.slots[0]?.h ?? 1) / (selectedLayout.slots[0]?.w ?? 1))}px
+                  {2000}×{Math.round(2000 / (selectedLayout.aspectRatio ?? 1))}px
                 </span>
               </div>
               <div className="flex gap-2">
@@ -529,7 +847,7 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
             <div className="mt-auto pt-4">
               <button
                 onClick={handleExport}
-                disabled={isExporting || photos.length === 0}
+                disabled={isExporting || photoSlots.every(s => !s)}
                 className="w-full py-3 flex items-center justify-center gap-2 text-sm font-bold text-white bg-[#2563eb] hover:bg-[#1d4ed8] rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Download size={16} />
@@ -538,11 +856,242 @@ export const CollageMaker: React.FC<CollageMakerProps> = ({ photos, isOpen, onCl
             </div>
           </div>
 
-          <div className="flex-1 flex items-center justify-center p-8 bg-black/20">
+          <div
+            className="flex-1 flex flex-col items-center justify-center p-8 bg-black/20 relative"
+            onDragOver={(e) => {
+              if (e.dataTransfer?.types?.includes('Files')) {
+                e.preventDefault();
+                setIsDraggingFiles(true);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+              setIsDraggingFiles(false);
+            }}
+            onDrop={(e) => {
+              if (e.dataTransfer?.files?.length) {
+                e.preventDefault();
+                setIsDraggingFiles(false);
+                importImageFiles(e.dataTransfer.files);
+              }
+            }}
+            onMouseMove={(e) => {
+              const pan = panStateRef.current;
+              if (!pan) return;
+              const dx = e.clientX - pan.startX;
+              const dy = e.clientY - pan.startY;
+              if (!pan.moved && Math.hypot(dx, dy) > 4) {
+                pan.moved = true;
+                clearLongPressTimer();
+              }
+              if (pan.moved) {
+                const normDx = (dx / Math.max(pan.slotW, 1)) * 2;
+                const normDy = (dy / Math.max(pan.slotH, 1)) * 2;
+                updateSlotTransform(pan.slotIdx, prev => ({
+                  ...prev,
+                  panX: clamp(pan.startPanX + normDx, -1, 1),
+                  panY: clamp(pan.startPanY + normDy, -1, 1),
+                }));
+              }
+            }}
+            onMouseUp={() => {
+              clearLongPressTimer();
+              if (panStateRef.current?.moved) {
+                suppressSlotClickRef.current = panStateRef.current.slotIdx;
+              }
+              panStateRef.current = null;
+            }}
+            onMouseLeave={() => {
+              clearLongPressTimer();
+              panStateRef.current = null;
+            }}
+          >
             <div
-              ref={previewRef}
-              className="relative w-full max-w-2xl aspect-square bg-black rounded-lg overflow-hidden"
-            />
+              className={`relative w-full max-w-2xl max-h-full bg-black rounded-lg overflow-hidden transition-all ${
+                isDraggingFiles ? 'ring-2 ring-primary ring-offset-2 ring-offset-black' : ''
+              }`}
+              style={{ aspectRatio: String(selectedLayout.aspectRatio ?? 1) }}
+            >
+              <div ref={previewRef} className="w-full h-full" />
+
+              {/* Interactive Slot Overlays: Drag to pan, Scroll/Controls to zoom, Long-click to swap */}
+              {selectedLayout.slots.map((slot, idx) => {
+                const hasPhoto = !!photoSlots[idx];
+                const isSwapSource = swapSourceSlot === idx;
+                const isSwapTarget = swapSourceSlot !== null && swapSourceSlot !== idx;
+                const isSelected = activeSlotIndex === idx;
+                return (
+                  <div
+                    key={idx}
+                    data-testid={`collage-slot-${idx}`}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0 || !hasPhoto || swapSourceSlot !== null) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const current = slotTransforms[idx] ?? DEFAULT_SLOT_TRANSFORM;
+                      panStateRef.current = {
+                        slotIdx: idx,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        startPanX: current.panX,
+                        startPanY: current.panY,
+                        moved: false,
+                        slotW: rect.width || 200,
+                        slotH: rect.height || 200,
+                      };
+                      clearLongPressTimer();
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        panStateRef.current = null;
+                        suppressSlotClickRef.current = idx;
+                        setSwapSourceSlot(idx);
+                        setActiveSlotIndex(idx);
+                      }, LONG_PRESS_MS);
+                    }}
+                    onClick={() => {
+                      if (suppressSlotClickRef.current === idx) {
+                        suppressSlotClickRef.current = null;
+                        return;
+                      }
+                      suppressSlotClickRef.current = null;
+                      if (swapSourceSlot !== null) {
+                        if (swapSourceSlot === idx) {
+                          setSwapSourceSlot(null);
+                        } else {
+                          handleSwapSlots(swapSourceSlot, idx);
+                          setSwapSourceSlot(null);
+                          setActiveSlotIndex(idx);
+                        }
+                        return;
+                      }
+                      setActiveSlotIndex(idx);
+                    }}
+                    onWheel={(e) => {
+                      if (!hasPhoto) return;
+                      e.preventDefault();
+                      const current = slotTransforms[idx] ?? DEFAULT_SLOT_TRANSFORM;
+                      const delta = e.deltaY < 0 ? 0.15 : -0.15;
+                      handleZoomSlot(idx, current.zoom + delta);
+                    }}
+                    onDragOver={(e) => {
+                      if (e.dataTransfer?.files?.length) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (e.dataTransfer?.files?.length) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsDraggingFiles(false);
+                        importImageFiles(e.dataTransfer.files, idx);
+                      }
+                    }}
+                    className={`group absolute select-none transition-all ${
+                      isSwapTarget
+                        ? 'cursor-pointer bg-primary/15 ring-2 ring-inset ring-primary/60 hover:bg-primary/25'
+                        : isSwapSource
+                          ? 'cursor-pointer bg-primary/20 ring-2 ring-inset ring-primary'
+                          : isSelected && hasPhoto
+                            ? 'cursor-grab active:cursor-grabbing ring-1 ring-inset ring-white/50'
+                            : hasPhoto
+                              ? 'cursor-grab active:cursor-grabbing hover:ring-1 hover:ring-inset hover:ring-white/30'
+                              : 'cursor-default'
+                    }`}
+                    style={{
+                      left: `${slot.x * 100}%`,
+                      top: `${slot.y * 100}%`,
+                      width: `${slot.w * 100}%`,
+                      height: `${slot.h * 100}%`,
+                    }}
+                  >
+                    {isSwapSource && (
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-primary text-white text-[10px] font-semibold shadow">
+                        Swap Source
+                      </span>
+                    )}
+                    {isSwapTarget && (
+                      <span className="opacity-0 group-hover:opacity-100 absolute top-2 left-2 px-2 py-0.5 rounded bg-black/80 text-white text-[10px] font-medium transition-opacity">
+                        Click to swap
+                      </span>
+                    )}
+                    {hasPhoto && swapSourceSlot === null && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRotateSlot(idx);
+                        }}
+                        title={`Rotate slot ${idx + 1} 90°`}
+                        className="opacity-0 group-hover:opacity-100 absolute top-2 right-2 p-1.5 rounded-full bg-black/70 hover:bg-black text-white transition-opacity shadow-md"
+                      >
+                        <RotateCw size={13} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {isDraggingFiles && (
+                <div className="pointer-events-none absolute inset-0 bg-black/70 flex items-center justify-center z-20">
+                  <div className="px-4 py-2 rounded-lg bg-[#1d1b1a] border border-primary text-sm text-white font-medium">
+                    Drop images here to add to collage
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Active Slot Zoom & Fit Controls */}
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-xs text-[#a8a29e]">
+              {swapSourceSlot !== null ? (
+                <span className="text-primary font-medium">
+                  Swap mode active for Slot {swapSourceSlot + 1} — click another slot to swap, or click Slot {swapSourceSlot + 1} to cancel.
+                </span>
+              ) : (
+                <>
+                  <span className="font-mono text-[11px] text-white/80">Slot {activeSlotIndex + 1}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleZoomSlot(activeSlotIndex, (slotTransforms[activeSlotIndex]?.zoom ?? 1) - 0.2)}
+                    title="Zoom out"
+                    className="p-1 rounded bg-white/5 hover:bg-white/15 text-white transition-colors"
+                  >
+                    <ZoomOut size={13} />
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Slot zoom"
+                    min={1}
+                    max={3}
+                    step={0.05}
+                    value={slotTransforms[activeSlotIndex]?.zoom ?? 1}
+                    onChange={(e) => handleZoomSlot(activeSlotIndex, Number(e.target.value))}
+                    className="w-28 accent-primary"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleZoomSlot(activeSlotIndex, (slotTransforms[activeSlotIndex]?.zoom ?? 1) + 0.2)}
+                    title="Zoom in"
+                    className="p-1 rounded bg-white/5 hover:bg-white/15 text-white transition-colors"
+                  >
+                    <ZoomIn size={13} />
+                  </button>
+                  <span className="font-mono text-[11px] w-10 text-center">
+                    {(slotTransforms[activeSlotIndex]?.zoom ?? 1).toFixed(1)}×
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSlotTransform(activeSlotIndex, () => ({ ...DEFAULT_SLOT_TRANSFORM }))
+                    }
+                    className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[11px] text-white/80 transition-colors"
+                  >
+                    Reset Fit
+                  </button>
+                  <span className="text-[11px] text-[#78716c]">
+                    Drag image to pan · Scroll to zoom · Long-click to swap
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         </div>
 

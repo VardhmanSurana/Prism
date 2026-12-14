@@ -40,9 +40,9 @@ export function usePhotoSorting({
     const startDate = activeFilters?.startDate ? new Date(activeFilters.startDate) : null;
     const endDate = activeFilters?.endDate ? new Date(activeFilters.endDate) : null;
     const locationFilter = activeFilters?.location?.toLowerCase() ?? null;
-    const queryFilter = activeFilters?.query && !activeFilters?.location && !activeFilters?.startDate
-      ? activeFilters.query.toLowerCase()
-      : null;
+    // The text query is filtered server-side (fused FTS + semantic search) —
+    // semantic matches don't contain the query text, so a client-side
+    // haystack check here would wrongly discard them.
 
     const result: Photo[] = [];
     for (let i = 0; i < photos.length; i++) {
@@ -68,14 +68,14 @@ export function usePhotoSorting({
       if (locationFilter && !p.location?.toLowerCase().includes(locationFilter)) continue;
       if (startDate && new Date(p.date) < startDate) continue;
       if (endDate && new Date(p.date) > endDate) continue;
-      if (queryFilter) {
-        const loc = p.location?.toLowerCase() ?? '';
-        const cap = p.caption?.toLowerCase() ?? '';
-        const url = p.url.toLowerCase();
-        if (!loc.includes(queryFilter) && !cap.includes(queryFilter) && !url.includes(queryFilter)) continue;
-      }
 
       result.push(p);
+    }
+
+    // While a search is active the array arrives in server relevance order
+    // (reciprocal-rank fusion) — re-sorting by date would discard the ranking.
+    if (activeFilters?.query?.trim()) {
+      return result;
     }
 
     if (sortMode === 'newest') {

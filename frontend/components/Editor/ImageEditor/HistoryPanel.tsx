@@ -98,7 +98,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
                 transition={{ duration: 0.2, ease: 'easeOut', delay: Math.min(originalIndex * 0.02, 0.3) }}
                 className={`timeline-item group relative flex items-center gap-3 p-2 rounded-lg transition-all duration-150 cursor-pointer ${
                   isActive
-                    ? 'bg-white/[0.08] border border-white/20 shadow-sm'
+                    ? 'bg-[#808080]/15 border border-[#A9A9A9]/45 shadow-sm'
                     : 'hover:bg-white/[0.04] border border-transparent'
                 }`}
                 onClick={() => onJump(originalIndex)}

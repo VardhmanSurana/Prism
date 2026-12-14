@@ -10,7 +10,7 @@ import {
   type InpaintSettings,
   type InpaintCanvasHandle,
   eraseImageLocally,
-} from '@plugins/ai-vision-studio';
+} from '@plugins/ai-vision';
 import { API_BASE, resolveUrl } from '@/constants';
 import { createInpaintPayload } from '../../utils/inpaintPayload';
 import { HistoryActionType } from '../../history';

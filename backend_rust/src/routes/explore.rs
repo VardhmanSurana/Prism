@@ -559,38 +559,72 @@ pub async fn generate_highlight_project(
         "Library Highlight Reel".to_string()
     };
 
-    let mut time_offset: f64 = 0.0;
-    let mut clips = Vec::new();
+    let fps: u64 = 30;
+    let clip_duration: f64 = 4.0;
+    let duration_frames: u64 = (clip_duration * fps as f64) as u64;
+    let mut start_frame: u64 = 0;
+    let mut spine = Vec::with_capacity(photos.len());
+
     for (i, photo) in photos.iter().enumerate() {
-        let duration: f64 = 4.0;
-        clips.push(json!({
+        let mut clip = json!({
             "id": format!("clip-hl-{}-{}", photo.id, i),
-            "photoId": photo.id,
-            "name": photo.filename,
-            "path": photo.path,
-            "type": "image",
-            "startTime": (time_offset * 100.0_f64).round() / 100.0_f64,
-            "duration": duration,
-            "sourceStart": 0.0,
-            "sourceDuration": duration,
-            "volume": 1.0,
-            "opacity": 1.0,
-        }));
-        time_offset += duration - 0.5;
+            "mediaType": "image",
+            "sourceId": photo.id,
+            "sourcePath": photo.path,
+            "sourceDuration": clip_duration,
+            "startFrame": start_frame,
+            "durationFrames": duration_frames,
+            "inPoint": 0.0,
+            "outPoint": clip_duration,
+            "speed": 1,
+            "fitMode": "fit",
+            "volume": 1,
+            "muted": false,
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "effects": {
+                "brightness": 0,
+                "contrast": 0,
+                "saturation": 0,
+                "temperature": 0,
+                "highlights": 0,
+                "shadows": 0,
+                "sharpness": 0,
+                "vignette": 0,
+                "noiseReduction": 0,
+            },
+            "transform": {
+                "x": 0,
+                "y": 0,
+                "scaleX": 1,
+                "scaleY": 1,
+                "rotation": 0,
+                "opacity": 1,
+            },
+        });
+        if i + 1 < photos.len() {
+            clip["transition"] = json!({
+                "type": "crossfade",
+                "duration": 0.5,
+            });
+        }
+        spine.push(clip);
+        start_frame += duration_frames;
     }
+
+    let total_duration = (start_frame as f64) / (fps as f64);
 
     Ok(Json(json!({
         "status": "ok",
         "name": project_name,
-        "tracks": [{
-            "id": "track-video-main",
-            "name": "Video Track 1",
-            "type": "video",
-            "clips": clips,
-        }],
-        "fps": 30,
-        "width": 1920,
-        "height": 1080,
+        "schemaVersion": 2,
+        "spine": spine,
+        "overlays": [],
+        "audio": [],
+        "bookmarks": [],
+        "duration": total_duration,
+        "fps": fps,
+        "resolution": { "w": 1920, "h": 1080 },
     })))
 }
 
@@ -626,4 +660,98 @@ pub async fn explore_capture_activity(
         "buckets": buckets.iter().map(|(d, c)| json!({ "date": d, "count": c })).collect::<Vec<_>>(),
         "total": buckets.iter().map(|(_, c)| c).sum::<i64>(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn test_state() -> Arc<AppState> {
+        use crate::config::Config;
+        use crate::services::llm_client::LlmClient;
+        use crate::services::llm_server::LlmServer;
+        use crate::services::ml_client::MlClient;
+        use crate::services::model_manager::ModelManager;
+        use crate::services::packs::PackManager;
+        use crate::services::telemetry::TelemetryService;
+        use crate::services::worker::{AnalyzerRegistry, JobScheduler, WorkerState};
+
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let config = Config::default();
+        let llm_server = LlmServer::new(config.models_dir.clone(), config.gpu_mode.clone());
+        let ml_client = MlClient::new(LlmClient::new(llm_server));
+        let telemetry = TelemetryService::new(pool.clone());
+        let registry = Arc::new(AnalyzerRegistry::new());
+        let worker = WorkerState::new(&registry.names());
+        let scheduler = JobScheduler::new(config.upload_dir.clone(), config.thumbnails_dir.clone());
+        let model_manager = Arc::new(ModelManager::new(config.models_dir.clone()));
+        let pack_manager = Arc::new(PackManager::new(
+            config.packs_dir.clone(),
+            config.models_dir.clone(),
+        ));
+        let lan_beacon = Arc::new(crate::services::lan_beacon::LanBeaconService::new(
+            "test_peer".to_string(),
+            config.port,
+        ));
+
+        Arc::new(AppState {
+            state_id: crate::next_state_id(),
+            config,
+            db: pool,
+            background_counts_cache: parking_lot::Mutex::new(None),
+            vault_key: parking_lot::RwLock::new([0u8; 32]),
+            thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            ml_client,
+            telemetry,
+            worker,
+            scheduler,
+            registry,
+            model_manager,
+            pack_manager,
+            lan_beacon,
+        })
+    }
+
+    #[tokio::test]
+    async fn highlight_project_emits_v2_linear_schema() {
+        let state = test_state().await;
+        for idx in 1..=2 {
+            sqlx::query(
+                "INSERT INTO photos (filename, path, width, height, aspect_ratio, is_trash, is_locked) VALUES (?, ?, 800, 600, 1.3333, 0, 0)",
+            )
+            .bind(format!("p{idx}.jpg"))
+            .bind(format!("/uploads/p{idx}.jpg"))
+            .execute(&state.db)
+            .await
+            .unwrap();
+        }
+
+        let res = generate_highlight_project(State(state), Json(json!({})))
+            .await
+            .unwrap();
+        let body = res.0;
+        assert_eq!(body["schemaVersion"], 2);
+        assert_eq!(body["fps"], 30);
+        assert_eq!(body["resolution"], json!({ "w": 1920, "h": 1080 }));
+        assert_eq!(body["overlays"], json!([]));
+        assert_eq!(body["audio"], json!([]));
+        assert_eq!(body["bookmarks"], json!([]));
+        assert_eq!(body["duration"], json!(8.0));
+
+        let spine = body["spine"].as_array().unwrap();
+        assert_eq!(spine.len(), 2);
+        assert_eq!(spine[0]["mediaType"], "image");
+        assert_eq!(spine[0]["fitMode"], "fit");
+        assert_eq!(spine[0]["startFrame"], 0);
+        assert_eq!(spine[0]["durationFrames"], 120);
+        assert_eq!(
+            spine[0]["transition"],
+            json!({ "type": "crossfade", "duration": 0.5 })
+        );
+        assert_eq!(spine[1]["startFrame"], 120);
+        assert!(spine[1].get("transition").is_none());
+
+        let tl = crate::services::video_export::normalize_project_json(&body, None, None).unwrap();
+        assert_eq!(tl.spine.len(), 2);
+    }
 }

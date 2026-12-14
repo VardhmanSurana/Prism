@@ -38,27 +38,34 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
   naturalHeight = 1000,
 }) => {
   const [activeDrag, setActiveDrag] = useState<DragMode>(null);
+  const [draftCrop, setDraftCrop] = useState<CropNormalizedRect | null>(null);
+  const draftCropRef = useRef<CropNormalizedRect | null>(null);
+  const rafIdRef = useRef<number | null>(null);
   const dragStartRef = useRef<{
     pointerX: number;
     pointerY: number;
     initialBox: { left: number; top: number; width: number; height: number };
   } | null>(null);
 
+  const displayCrop = activeDrag && draftCrop ? draftCrop : cropRect;
+
   const isValid = visible && !!rect && rect.width > 0 && rect.height > 0;
   const safeWidth = isValid ? rect.width : 1;
   const safeHeight = isValid ? rect.height : 1;
 
   // Convert normalized crop coordinates to pixel coordinates within the image rect
-  const boxLeft = isValid ? Math.max(0, Math.min(safeWidth, cropRect.x * safeWidth)) : 0;
-  const boxTop = isValid ? Math.max(0, Math.min(safeHeight, cropRect.y * safeHeight)) : 0;
-  const boxWidth = isValid ? Math.max(MIN_PIXELS, Math.min(safeWidth - boxLeft, cropRect.width * safeWidth)) : 0;
-  const boxHeight = isValid ? Math.max(MIN_PIXELS, Math.min(safeHeight - boxTop, cropRect.height * safeHeight)) : 0;
+  const boxLeft = isValid ? Math.max(0, Math.min(safeWidth, displayCrop.x * safeWidth)) : 0;
+  const boxTop = isValid ? Math.max(0, Math.min(safeHeight, displayCrop.y * safeHeight)) : 0;
+  const boxWidth = isValid ? Math.max(MIN_PIXELS, Math.min(safeWidth - boxLeft, displayCrop.width * safeWidth)) : 0;
+  const boxHeight = isValid ? Math.max(MIN_PIXELS, Math.min(safeHeight - boxTop, displayCrop.height * safeHeight)) : 0;
 
   const handlePointerDown = (mode: DragMode, e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
 
     setActiveDrag(mode);
+    draftCropRef.current = cropRect;
+    setDraftCrop(cropRect);
     dragStartRef.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
@@ -134,15 +141,34 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
         if (newHeight < MIN_PIXELS) newHeight = MIN_PIXELS;
       }
 
-      onCropChange({
+      const nextCrop: CropNormalizedRect = {
         x: newLeft / rect.width,
         y: newTop / rect.height,
         width: newWidth / rect.width,
         height: newHeight / rect.height,
-      });
+      };
+      draftCropRef.current = nextCrop;
+
+      if (rafIdRef.current === null) {
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          if (draftCropRef.current) {
+            setDraftCrop(draftCropRef.current);
+          }
+        });
+      }
     };
 
     const handlePointerUp = () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      if (draftCropRef.current) {
+        onCropChange(draftCropRef.current);
+      }
+      draftCropRef.current = null;
+      setDraftCrop(null);
       setActiveDrag(null);
       dragStartRef.current = null;
     };
@@ -150,6 +176,10 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
     return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
     };
@@ -172,22 +202,22 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
       {/* 4 Darkened Scrim Areas surrounding the crop box */}
       {/* Top */}
       <div
-        className="absolute bg-black/60 backdrop-blur-[0.5px]"
+        className="absolute bg-black/60"
         style={{ left: 0, top: 0, right: 0, height: boxTop }}
       />
       {/* Bottom */}
       <div
-        className="absolute bg-black/60 backdrop-blur-[0.5px]"
+        className="absolute bg-black/60"
         style={{ left: 0, top: boxTop + boxHeight, right: 0, bottom: 0 }}
       />
       {/* Left */}
       <div
-        className="absolute bg-black/60 backdrop-blur-[0.5px]"
+        className="absolute bg-black/60"
         style={{ left: 0, top: boxTop, width: boxLeft, height: boxHeight }}
       />
       {/* Right */}
       <div
-        className="absolute bg-black/60 backdrop-blur-[0.5px]"
+        className="absolute bg-black/60"
         style={{ left: boxLeft + boxWidth, top: boxTop, right: 0, height: boxHeight }}
       />
 

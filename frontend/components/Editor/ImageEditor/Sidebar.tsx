@@ -13,22 +13,12 @@ import {
   SlidersHorizontal,
   Sparkles,
   User,
-  Layers,
-  Palette,
   BookMarked,
-  Film,
   Grid,
-  Pipette,
   PenTool,
-  Clapperboard,
-  Eraser,
-  Camera,
-  Smile,
-  MousePointer,
   Scissors,
   Wand2,
 } from 'lucide-react';
-import { usePluginStore } from '@/store/pluginStore';
 
 export type ToolId =
   | 'transform'
@@ -39,36 +29,9 @@ export type ToolId =
   | 'inpaint'
   | 'depth'
   | 'enhance'
-  | 'healing'
-  | 'hsl'
   | 'templates'
-  | 'texture'
-  | 'lut'
   | 'frame'
-  | 'palette'
-  | 'annotations'
-  | 'layers'
-  | 'raw'
-  | 'liquify'
-  | 'colormatch'
-  | 'lasso';
-
-/**
- * Map of plugin-gated tool tabs to the plugin IDs that enable them.
- * A tool tab is displayed if its plugin ID (or unified studio pack ID) is installed and active.
- */
-export const TOOL_PLUGIN_REQUIREMENTS: Partial<Record<ToolId, string[]>> = {
-  background: ['background-removal', 'ai-vision-studio'],
-  inpaint: ['ai-vision-studio'],
-  depth: ['ai-vision-studio'],
-  enhance: ['ai-vision-studio'],
-  lut: ['creative-color-studio'],
-  texture: ['creative-color-studio'],
-  frame: ['creative-color-studio'],
-  portrait: ['retouch-metadata-studio'],
-  colormatch: ['retouch-metadata-studio'],
-  annotations: ['retouch-metadata-studio'],
-};
+  | 'annotations';
 
 interface SidebarProps {
   activeTool: ToolId | null;
@@ -77,27 +40,17 @@ interface SidebarProps {
 }
 
 const DEFAULT_TABS_ORDER: ToolId[] = [
-  'background',
-  'inpaint',
-  'depth',
-  'enhance',
-  'healing',
-  'lasso',
-  'layers',
-  'raw',
-  'liquify',
-  'colormatch',
   'templates',
   'adjust',
-  'hsl',
-  'detail',
-  'portrait',
-  'texture',
-  'lut',
-  'frame',
-  'palette',
-  'annotations',
   'transform',
+  'inpaint',
+  'background',
+  'depth',
+  'enhance',
+  'portrait',
+  'detail',
+  'frame',
+  'annotations',
 ];
 
 /**
@@ -105,18 +58,7 @@ const DEFAULT_TABS_ORDER: ToolId[] = [
  */
 export const Sidebar: React.FC<SidebarProps> = ({ activeTool, setActiveTool, children }) => {
   const sidebarContainerRef = useRef<HTMLDivElement>(null);
-  const activePluginIds = usePluginStore((s) => s.activePluginIds);
-  const fetchPlugins = usePluginStore((s) => s.fetchPlugins);
-
-  React.useEffect(() => {
-    fetchPlugins();
-  }, [fetchPlugins]);
-
-  const visibleTabs = DEFAULT_TABS_ORDER.filter(id => {
-    const reqs = TOOL_PLUGIN_REQUIREMENTS[id];
-    if (!reqs) return true; // Core tool, always visible
-    return reqs.some(pluginId => activePluginIds.has(pluginId));
-  });
+  const visibleTabs = DEFAULT_TABS_ORDER;
 
   const [hoveredTool, setHoveredTool] = useState<{
     id: ToolId;
@@ -126,36 +68,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTool, setActiveTool, chi
   } | null>(null);
 
   const tabDefinitions: Record<ToolId, { icon: React.ReactNode; label: string; description: string }> = {
-    background: { icon: <Scissors size={20} strokeWidth={1.5} />, label: 'Cutout & BG', description: 'AI background removal, custom solid/blur/image backdrops & edge refinement' },
-    inpaint: { icon: <Wand2 size={20} strokeWidth={1.5} />, label: 'Magic Eraser', description: 'AI distraction eraser, smart brush object removal & generative fill' },
-    depth: { icon: <Aperture size={20} strokeWidth={1.5} />, label: 'Depth Effects', description: 'Monocular depth maps, bokeh background blur & focus falloff' },
-    enhance: { icon: <Maximize size={20} strokeWidth={1.5} />, label: 'AI Enhance', description: 'Real-ESRGAN super-resolution 2x/4x & GFPGAN face restoration' },
-    healing: { icon: <Eraser size={20} strokeWidth={1.5} />, label: 'Clone & Heal', description: 'Clone Stamp and Healing Brush — Alt+click to set source, then paint' },
-    lasso: { icon: <MousePointer size={20} strokeWidth={1.5} />, label: 'Lasso Studio', description: 'Freehand, Polygonal, and Magnetic Edge-Snapping Lasso Selection' },
-    layers: { icon: <Layers size={20} strokeWidth={1.5} />, label: 'Layer Stack', description: 'Non-destructive Layer Stack, Fill Layers, and 27 Blend Modes' },
-    raw: { icon: <Camera size={20} strokeWidth={1.5} />, label: 'Camera RAW', description: 'Sensor Demosaicing (AMaZE/AHD), Kelvin 2000K-50000K WB & Highlight Recovery' },
-    liquify: { icon: <Smile size={20} strokeWidth={1.5} />, label: 'Liquify & Reshape', description: 'Interactive Mesh Displacement, Forward Warp, Pucker, Bloat & Face Reshape' },
-    colormatch: { icon: <Pipette size={20} strokeWidth={1.5} />, label: 'Shot Matcher', description: '3D Color Histogram Matching to sample reference photos and cinema stills' },
-    templates: { icon: <BookMarked size={20} strokeWidth={1.5} />, label: 'Templates', description: 'Apply curated cinematic, vintage, and creative look templates' },
-    adjust: { icon: <SlidersHorizontal size={20} strokeWidth={1.5} />, label: 'Light', description: 'Adjust exposure, brightness, contrast, highlights, and shadows' },
-    hsl: { icon: <Palette size={20} strokeWidth={1.5} />, label: 'Color', description: 'Finely tune hue, saturation, and luminance of specific color bands' },
-    detail: { icon: <Sparkles size={20} strokeWidth={1.5} />, label: 'Detail', description: 'Enhance details with sharpness, clarity, and noise reduction' },
-    portrait: { icon: <User size={20} strokeWidth={1.5} />, label: 'Portrait', description: 'Enhance skin texture, brightness, and apply face-centric retouches' },
-    texture: { icon: <Film size={20} strokeWidth={1.5} />, label: 'Grain & Leak', description: 'Add vintage analog film grain, vignettes, and light leaks' },
-    lut: { icon: <Clapperboard size={20} strokeWidth={1.5} />, label: 'LUT Grade', description: 'Apply cinematic 3D color grading LUTs or import your own .cube file' },
-    frame: { icon: <Grid size={20} strokeWidth={1.5} />, label: 'Frames & Atmosphere', description: 'Apply polaroid borders, matte borders, and filmstrip frame overlays' },
-    palette: { icon: <Pipette size={20} strokeWidth={1.5} />, label: 'Palette', description: 'Extract, analyze, and visualize the color palette of your photo' },
-    annotations: { icon: <PenTool size={20} strokeWidth={1.5} />, label: 'Markup & Vector', description: 'Draw shapes, arrows, custom vector outlines, and text layers' },
-    transform: { icon: <Maximize2 size={20} strokeWidth={1.5} />, label: 'Crop', description: 'Crop, straighten, rotate, or flip the canvas boundaries' },
+    background: { icon: <Scissors size={20} strokeWidth={1.5} />, label: 'Cutout & BG', description: 'AI background removal and custom solid, blur, or image backdrops' },
+    inpaint: { icon: <Wand2 size={20} strokeWidth={1.5} />, label: 'Magic Eraser', description: 'Brush over distractions to remove objects with AI' },
+    depth: { icon: <Aperture size={20} strokeWidth={1.5} />, label: 'Portrait Blur', description: 'Soft bokeh background blur and focus control' },
+    enhance: { icon: <Maximize size={20} strokeWidth={1.5} />, label: 'AI Enhance', description: 'Upscale resolution, restore faces, and reduce noise' },
+    templates: { icon: <BookMarked size={20} strokeWidth={1.5} />, label: 'Templates', description: 'Apply one-tap curated photo looks and presets' },
+    adjust: { icon: <SlidersHorizontal size={20} strokeWidth={1.5} />, label: 'Adjust', description: 'Auto-enhance, light, and color sliders' },
+    detail: { icon: <Sparkles size={20} strokeWidth={1.5} />, label: 'Detail', description: 'Enhance sharpness, clarity, and noise reduction' },
+    portrait: { icon: <User size={20} strokeWidth={1.5} />, label: 'Portrait', description: 'Natural skin smoothing and face-centric touch-ups' },
+    frame: { icon: <Grid size={20} strokeWidth={1.5} />, label: 'Frames', description: 'Add clean borders and classic photo frames' },
+    annotations: { icon: <PenTool size={20} strokeWidth={1.5} />, label: 'Markup', description: 'Draw, highlight, or add text and shapes' },
+    transform: { icon: <Maximize2 size={20} strokeWidth={1.5} />, label: 'Crop', description: 'Crop, straighten, rotate, or flip the photo' },
   };
 
   const shortcutHints: Partial<Record<ToolId, string>> = {
     transform: 'Ctrl+Z/Y undo/redo',
     annotations: 'Ctrl+Z/Y undo/redo, [ ] brush size',
     inpaint: '[ ] brush size',
-    healing: 'Alt+Click = source, [ ] brush size',
-    texture: '\\ hold to compare',
-    lut: 'Import/export .cube files',
   };
 
   const handleMouseEnterButton = (id: ToolId, el: HTMLButtonElement) => {
@@ -213,7 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTool, setActiveTool, chi
               whileTap={{ scale: 0.93 }}
               className={`group w-[38px] h-[38px] shrink-0 flex flex-col items-center justify-center rounded-xl relative select-none cursor-pointer focus:outline-none transition-colors duration-150 ${
                 isActive
-                  ? 'text-[#151312] font-semibold'
+                  ? 'text-white font-semibold'
                   : 'text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent'
               }`}
             >
@@ -221,7 +150,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTool, setActiveTool, chi
               {isActive && (
                 <motion.div
                   layoutId="smoothActiveToolTab"
-                  className="absolute inset-0 rounded-xl bg-[#e5a93c] shadow-[0_0_14px_rgba(229,169,60,0.45)] z-0"
+                  className="absolute inset-0 rounded-xl bg-[#808080]/20 border border-[#D3D3D3] shadow-[0_0_12px_rgba(255,255,255,0.12)] z-0"
                   transition={{
                     type: 'spring',
                     stiffness: 420,
@@ -273,7 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTool, setActiveTool, chi
               {tabDefinitions[hoveredTool.id]?.description}
             </span>
             {shortcutHints[hoveredTool.id] && (
-              <span className="text-[8px] text-[#e5a93c] font-mono mt-1 font-semibold">
+              <span className="text-[8px] text-[#D3D3D3] font-mono mt-1 font-semibold">
                 {shortcutHints[hoveredTool.id]}
               </span>
             )}

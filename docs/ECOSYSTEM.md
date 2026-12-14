@@ -155,7 +155,6 @@ The Prism ecosystem relies on four explicit communication protocols:
 | **Backend services, middleware, and architectural design** | **[ARCHITECTURE.md](ARCHITECTURE.md)** |
 | **HTTP endpoints, request/response bodies, and status codes** | **[API.md](API.md)** |
 | **Headless terminal usage, automation, and batch commands** | **[CLI.md](CLI.md)** |
-| **Creating, testing, and publishing custom plugins** | **[PLUGINS.md](PLUGINS.md)** |
 | **In-process ONNX models, face clustering, and local LLMs** | **[AI_FEATURES.md](AI_FEATURES.md)** |
 | **The 19 image editing tools, RAW development, and curves** | **[IMAGE_EDITOR.md](IMAGE_EDITOR.md)** |
 | **Non-linear multi-track video timeline and WebCodecs export** | **[VIDEO_EDITOR.md](VIDEO_EDITOR.md)** |

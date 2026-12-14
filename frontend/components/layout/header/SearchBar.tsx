@@ -1,22 +1,35 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Search, Loader2, ArrowDownWideNarrow, ChevronDown, Check } from 'lucide-react';
+import { Search, Loader2, ArrowDownWideNarrow, ChevronDown, Check, X } from 'lucide-react';
 import { SearchFilters, SortMode } from '@/types';
 
 interface SearchBarProps {
   onSearch: (filters: SearchFilters | null) => void;
   sortMode: SortMode;
   onSortChange: (mode: SortMode) => void;
+  activeQuery?: string;
 }
 
 /**
  * SearchBar - Renders Prism search input with ⌘K badge and sort controls.
  */
-export const SearchBar: React.FC<SearchBarProps> = ({ onSearch, sortMode, onSortChange }) => {
-  const [query, setQuery] = useState('');
+export const SearchBar: React.FC<SearchBarProps> = ({ onSearch, sortMode, onSortChange, activeQuery = '' }) => {
+  const [query, setQuery] = useState(activeQuery);
   const [isSearching] = useState(false);
   const [isSortOpen, setIsSortOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const sortMenuRef = useRef<HTMLDivElement>(null);
+
+  // Keep the input in step with the active filter, wherever it was set
+  // (Enter here, the command palette, or a clear action elsewhere).
+  useEffect(() => {
+    setQuery(activeQuery);
+  }, [activeQuery]);
+
+  const clearSearch = () => {
+    setQuery('');
+    onSearch(null);
+    inputRef.current?.focus();
+  };
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -46,6 +59,12 @@ export const SearchBar: React.FC<SearchBarProps> = ({ onSearch, sortMode, onSort
         return;
       }
       onSearch({ query });
+      return;
+    }
+    if (e.key === 'Escape' && (query || activeQuery)) {
+      e.preventDefault();
+      setQuery('');
+      if (activeQuery) onSearch(null);
     }
   };
 
@@ -80,9 +99,23 @@ export const SearchBar: React.FC<SearchBarProps> = ({ onSearch, sortMode, onSort
         />
 
         <div className="absolute right-2.5 inset-y-0 flex items-center gap-1.5" ref={sortMenuRef}>
-          <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-[#23201e] border border-[#322e2b] font-mono text-[10px] text-[#a8a29e] pointer-events-none select-none">
-            ⌘K
-          </span>
+          {query && (
+            <button
+              type="button"
+              onClick={clearSearch}
+              className="p-1.5 rounded-full text-[#78716c] hover:text-[#f5f5f4] hover:bg-[#23201e] transition-colors cursor-pointer active:scale-90"
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              <X size={14} />
+            </button>
+          )}
+
+          {!query && (
+            <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-[#23201e] border border-[#322e2b] font-mono text-[10px] text-[#a8a29e] pointer-events-none select-none">
+              ⌘K
+            </span>
+          )}
 
           <button
             type="button"

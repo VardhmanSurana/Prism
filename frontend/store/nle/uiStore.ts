@@ -1,54 +1,52 @@
-import { StateCreator } from 'zustand';
-import { NLEStore } from './types';
-import { Clip, Bookmark } from '@/types/nle';
+import type { StateCreator } from 'zustand';
+import type { ClipboardItem, NLEStore } from './types';
+import { BOOKMARK_COLORS, type Bookmark, type SelectedItem } from '@/types/nle';
+import { nextBookmarkId } from './helpers';
 
 export interface UISlice {
   zoomLevel: number;
   scrollOffset: number;
-  selectedClipId: string | null;
-  selectedTrackId: string | null;
-  previewFrameUrl: string | null;
+  selectedItem: SelectedItem | null;
   isExportDialogOpen: boolean;
   snapEnabled: boolean;
   bookmarks: Bookmark[];
-  clipboardClip: Clip | null;
+  clipboardItem: ClipboardItem | null;
 
   setExportDialogOpen: (open: boolean) => void;
   setZoomLevel: (level: number) => void;
+  setScrollOffset: (offset: number) => void;
   toggleSnap: () => void;
-  setClipboardClip: (clip: Clip | null) => void;
+  setClipboardItem: (item: ClipboardItem | null) => void;
   addBookmark: (label?: string, color?: string) => void;
   removeBookmark: (bookmarkId: string) => void;
   updateBookmark: (bookmarkId: string, updates: Partial<Bookmark>) => void;
-  selectClip: (clipId: string | null) => void;
 }
 
 /**
- * createUISlice - Creates uislice.
+ * createUISlice - Creates the UI, viewport, bookmark, and clipboard state slice.
  */
 export const createUISlice: StateCreator<NLEStore, [], [], UISlice> = (set, get) => ({
   zoomLevel: 100,
   scrollOffset: 0,
-  selectedClipId: null,
-  selectedTrackId: null,
-  previewFrameUrl: null,
+  selectedItem: null,
   isExportDialogOpen: false,
   snapEnabled: true,
   bookmarks: [],
-  clipboardClip: null,
+  clipboardItem: null,
 
   setExportDialogOpen: (open) => set({ isExportDialogOpen: open }),
   setZoomLevel: (level) => set({ zoomLevel: Math.max(10, Math.min(500, level)) }),
+  setScrollOffset: (offset) => set({ scrollOffset: Math.max(0, offset) }),
   toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
-  setClipboardClip: (clip) => set({ clipboardClip: clip }),
+  setClipboardItem: (item) => set({ clipboardItem: item }),
 
   addBookmark: (label, color) => {
     const { playheadPosition, bookmarks } = get();
     const bookmark: Bookmark = {
-      id: `bm_${Date.now()}_${bookmarks.length}`,
+      id: nextBookmarkId(),
       time: playheadPosition,
       label: label ?? `Marker ${bookmarks.length + 1}`,
-      color: color ?? '#3b82f6',
+      color: color ?? BOOKMARK_COLORS[0],
     };
     set({ bookmarks: [...bookmarks, bookmark], isDirty: true });
   },
@@ -68,6 +66,4 @@ export const createUISlice: StateCreator<NLEStore, [], [], UISlice> = (set, get)
       isDirty: true,
     }));
   },
-
-  selectClip: (clipId) => set({ selectedClipId: clipId }),
 });

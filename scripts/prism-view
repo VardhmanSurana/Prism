@@ -28,7 +28,6 @@ if ! curl -s -o /dev/null -w '' "http://127.0.0.1:$BACKEND_PORT/api/v1/photos/st
   (
     cd "$ROOT/backend_rust"
     export PORT=$BACKEND_PORT
-    export PLUGINS_DIR="$ROOT/plugins"
     nohup cargo run > /dev/null 2>&1 &
   )
   # Brief wait for socket to bind

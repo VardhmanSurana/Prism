@@ -12,10 +12,195 @@
 //! previous synchronous `/nle/clips/proxy` handler that blocked a tokio worker
 //! for the entire encode.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+
+const TRANSCODE_SETTINGS_KEY: &str = "video_transcode_settings";
+
+/// User-configurable video transcoding & streaming preferences, persisted in
+/// SQLite `settings` under `video_transcode_settings`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranscodeSettings {
+    /// When to transcode: "incompatible_only" | "higher_than_target" | "all" | "disabled"
+    pub policy: String,
+    /// Target height: "auto" | "480p" | "720p" | "1080p" | "1440p" | "2160p" | "original"
+    pub target_resolution: String,
+    /// Output video codec: "h264" | "hevc" | "vp9" | "av1"
+    pub video_codec: String,
+    /// Output audio codec: "aac" | "mp3" | "opus"
+    pub audio_codec: String,
+    /// Constant rate factor / quality (0..=51; typical 23 for H.264)
+    pub crf: u32,
+    /// Compression speed preset: "ultrafast" | "superfast" | "veryfast" | "faster" | "fast" | "medium" | "slow"
+    pub preset: String,
+    /// Optional max bitrate in kbps (0 = disabled)
+    pub max_bitrate_kbps: u32,
+    /// CPU threads (0 = auto)
+    pub threads: u32,
+    /// HDR -> SDR tone-mapping: "disabled" | "hable" | "mobius" | "reinhard"
+    pub tone_mapping: String,
+    /// Two-pass encoding (for offline proxy builds when max_bitrate_kbps > 0)
+    pub two_pass: bool,
+    /// Hardware acceleration preference: "auto" | "nvenc" | "vaapi" | "videotoolbox" | "cpu"
+    pub hw_accel: String,
+    /// Enable hardware decoding where supported
+    pub hw_decode: bool,
+    /// NVENC Temporal AQ
+    pub temporal_aq: bool,
+    /// Preferred DRI node for VAAPI on Linux
+    pub vaapi_device: String,
+    /// Max keyframe interval (-g, 0 = auto)
+    pub keyframe_interval: u32,
+    /// Pre-transcode incompatible library videos in the background
+    pub background_prewarm: bool,
+    /// Allow real-time fMP4 live transcoding during playback
+    pub realtime_streaming: bool,
+    /// Treat HEVC as natively playable (e.g. macOS Safari/WKWebView)
+    pub allow_native_hevc: bool,
+}
+
+impl Default for TranscodeSettings {
+    fn default() -> Self {
+        Self {
+            policy: "incompatible_only".to_string(),
+            target_resolution: "auto".to_string(),
+            video_codec: "h264".to_string(),
+            audio_codec: "aac".to_string(),
+            crf: 23,
+            preset: "veryfast".to_string(),
+            max_bitrate_kbps: 0,
+            threads: 0,
+            tone_mapping: "disabled".to_string(),
+            two_pass: false,
+            hw_accel: "auto".to_string(),
+            hw_decode: false,
+            temporal_aq: false,
+            vaapi_device: "/dev/dri/renderD128".to_string(),
+            keyframe_interval: 0,
+            background_prewarm: true,
+            realtime_streaming: true,
+            allow_native_hevc: false,
+        }
+    }
+}
+
+static TRANSCODE_SETTINGS: OnceLock<RwLock<TranscodeSettings>> = OnceLock::new();
+
+fn settings_lock() -> &'static RwLock<TranscodeSettings> {
+    TRANSCODE_SETTINGS.get_or_init(|| RwLock::new(TranscodeSettings::default()))
+}
+
+pub fn get_transcode_settings() -> TranscodeSettings {
+    settings_lock()
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_transcode_settings(settings: TranscodeSettings) {
+    if let Ok(mut w) = settings_lock().write() {
+        *w = settings;
+    }
+}
+
+pub async fn load_transcode_settings_from_db(db: &crate::db::DbPool) -> TranscodeSettings {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(TRANSCODE_SETTINGS_KEY)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    let parsed: TranscodeSettings = raw
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    set_transcode_settings(parsed.clone());
+    parsed
+}
+
+pub async fn save_transcode_settings_to_db(
+    db: &crate::db::DbPool,
+    settings: TranscodeSettings,
+) -> Result<TranscodeSettings, String> {
+    let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(TRANSCODE_SETTINGS_KEY)
+    .bind(json)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    set_transcode_settings(settings.clone());
+    notify_proxy_prewarm();
+    Ok(settings)
+}
+
+/// Returns `(file_count, total_bytes)` for cached proxy videos in `proxy_dir()`.
+pub fn proxy_cache_stats() -> (usize, u64) {
+    let dir = proxy_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                count += 1;
+                bytes += meta.len();
+            }
+        }
+    }
+    (count, bytes)
+}
+
+/// Deletes all cached proxy videos in `proxy_dir()` (skipping active in-flight
+/// temp files), returning `(deleted_files, freed_bytes)`.
+pub fn clear_proxy_cache() -> (usize, u64) {
+    let dir = proxy_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            if name.contains(".part.") {
+                continue;
+            }
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() && std::fs::remove_file(&p).is_ok() {
+                count += 1;
+                bytes += meta.len();
+            }
+        }
+    }
+    (count, bytes)
+}
+
+pub fn resolve_target_height(source_height: i64, settings: &TranscodeSettings) -> u32 {
+    match settings.target_resolution.as_str() {
+        "480p" => 480,
+        "720p" => 720,
+        "1080p" => 1080,
+        "1440p" => 1440,
+        "2160p" | "4k" => 2160,
+        "original" => source_height.max(480) as u32,
+        _ => {
+            if source_height >= 1080 {
+                1080
+            } else {
+                720
+            }
+        }
+    }
+}
 
 /// Observable state of a proxy job.
 #[derive(Debug, Clone, Serialize)]
@@ -28,9 +213,14 @@ pub struct ProxyJob {
 }
 
 static JOBS: OnceLock<Mutex<HashMap<String, ProxyJob>>> = OnceLock::new();
+static IN_FLIGHT: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
 
 fn registry() -> &'static Mutex<HashMap<String, ProxyJob>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn inflight() -> &'static Mutex<HashMap<PathBuf, String>> {
+    IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn set_job(job_id: &str, job: ProxyJob) {
@@ -45,16 +235,35 @@ pub fn job_status(job_id: &str) -> Option<ProxyJob> {
     registry().lock().ok().and_then(|m| m.get(job_id).cloned())
 }
 
-/// Directory holding generated proxies. Kept under `temp_dir()/prism_proxies`
-/// so the streaming allowlist (which already trusts that folder) can serve the
-/// result without a database row.
-pub fn proxy_dir() -> PathBuf {
-    std::env::temp_dir().join("prism_proxies")
+static CUSTOM_PROXY_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Configure a persistent proxy directory (e.g. `thumbnails/proxies`) at
+/// server startup so cached proxies survive reboots and don't fill `/tmp`.
+pub fn init_proxy_dir(dir: PathBuf) {
+    let _ = CUSTOM_PROXY_DIR.set(dir);
 }
 
-/// Deterministic proxy filename for a source + target height. Pure so the
-/// "already exists" fast-path, the spawned encode, and the HTTP handler all
-/// agree on the same path.
+/// Directory holding generated proxies. Uses the configured persistent proxy
+/// directory when initialized, falling back to `temp_dir()/prism_proxies`.
+pub fn proxy_dir() -> PathBuf {
+    CUSTOM_PROXY_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::env::temp_dir().join("prism_proxies"))
+}
+
+fn fnv1a_32(s: &str) -> u32 {
+    let mut hash: u32 = 0x811c9dc5;
+    for b in s.as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    hash
+}
+
+/// Deterministic proxy filename for a source + target height. Includes a hash
+/// of the full source path so identically named files in different folders
+/// never collide.
 pub fn proxy_path_for(source_path: &str, height: u32) -> PathBuf {
     let stem = std::path::Path::new(source_path)
         .file_stem()
@@ -62,11 +271,19 @@ pub fn proxy_path_for(source_path: &str, height: u32) -> PathBuf {
         .unwrap_or("proxy");
     // Flatten any path separators so proxies stay in a single flat directory.
     let safe_stem: String = stem.chars().filter(|c| *c != '/' && *c != '\\').collect();
-    proxy_dir().join(format!("{}_proxy_{}p.mp4", safe_stem, height))
+    let hash = fnv1a_32(source_path);
+    proxy_dir().join(format!("{}_{:08x}_proxy_{}p.mp4", safe_stem, hash, height))
 }
 
 /// Result handed back to the HTTP layer: the job id to poll, an immediate
 /// status, and the proxy path when it is already materialised.
+/// Caps concurrent full-video proxy `ffmpeg` transcodes to 1 so background
+/// pre-warming or multiple requests never peg CPU/NVENC and starve gallery thumbnails.
+fn proxy_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(1))
+}
+
 pub struct ProxyStart {
     pub job_id: String,
     pub status: &'static str,
@@ -94,7 +311,31 @@ pub fn start_or_reuse(source_path: &str, height: u32) -> ProxyStart {
         }
     }
 
-    let job_id = uuid::Uuid::new_v4().to_string();
+    // Coalesce concurrent requests for the same proxy target so two ffmpeg
+    // processes never race on the same output file.
+    let job_id = {
+        let mut map = inflight().lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(meta) = std::fs::metadata(&target) {
+            if meta.len() > 0 {
+                return ProxyStart {
+                    job_id: String::new(),
+                    status: "ready",
+                    proxy_path: Some(target_str),
+                };
+            }
+        }
+        if let Some(existing_id) = map.get(&target) {
+            return ProxyStart {
+                job_id: existing_id.clone(),
+                status: "processing",
+                proxy_path: None,
+            };
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        map.insert(target.clone(), id.clone());
+        id
+    };
+
     set_job(
         &job_id,
         ProxyJob {
@@ -109,8 +350,14 @@ pub fn start_or_reuse(source_path: &str, height: u32) -> ProxyStart {
     let spawn_job_id = job_id.clone();
 
     tokio::spawn(async move {
+        let _permit = proxy_semaphore().acquire().await;
+        let encode_target = spawn_target.clone();
         let result =
-            tokio::task::spawn_blocking(move || run_ffmpeg(&source, &spawn_target, height)).await;
+            tokio::task::spawn_blocking(move || run_ffmpeg(&source, &encode_target, height)).await;
+
+        if let Ok(mut map) = inflight().lock() {
+            map.remove(&spawn_target);
+        }
 
         match result {
             Ok(Ok(())) => set_job(
@@ -307,6 +554,34 @@ pub fn detect_encoder() -> H264Encoder {
     })
 }
 
+fn choose_encoder(settings: &TranscodeSettings) -> H264Encoder {
+    match settings.hw_accel.as_str() {
+        "cpu" | "disabled" => H264Encoder::Libx264,
+        "nvenc" => {
+            if probe_encoder(H264Encoder::Nvenc) {
+                H264Encoder::Nvenc
+            } else {
+                H264Encoder::Libx264
+            }
+        }
+        "vaapi" => {
+            if probe_encoder(H264Encoder::Vaapi) {
+                H264Encoder::Vaapi
+            } else {
+                H264Encoder::Libx264
+            }
+        }
+        "videotoolbox" => {
+            if probe_encoder(H264Encoder::VideoToolbox) {
+                H264Encoder::VideoToolbox
+            } else {
+                H264Encoder::Libx264
+            }
+        }
+        _ => detect_encoder(),
+    }
+}
+
 /// Blocking ffmpeg invocation: scale to `height` (never upscale), H.264/AAC,
 /// `+faststart` so the browser can stream-and-seek immediately.
 /// Attempts detected hardware encoder first and automatically falls back to software `libx264`.
@@ -315,9 +590,10 @@ pub fn run_ffmpeg(source: &str, target: &PathBuf, height: u32) -> Result<(), Str
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create proxy dir: {e}"))?;
     }
 
-    let encoder = detect_encoder();
+    let settings = get_transcode_settings();
+    let encoder = choose_encoder(&settings);
     if encoder != H264Encoder::Libx264 {
-        match run_ffmpeg_with_encoder(source, target, height, encoder) {
+        match run_ffmpeg_with_encoder(source, target, height, encoder, &settings) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 tracing::warn!(
@@ -332,7 +608,7 @@ pub fn run_ffmpeg(source: &str, target: &PathBuf, height: u32) -> Result<(), Str
     }
 
     // Software fallback / baseline path
-    run_ffmpeg_with_encoder(source, target, height, H264Encoder::Libx264)
+    run_ffmpeg_with_encoder(source, target, height, H264Encoder::Libx264, &settings)
 }
 
 fn run_ffmpeg_with_encoder(
@@ -340,33 +616,53 @@ fn run_ffmpeg_with_encoder(
     target: &PathBuf,
     height: u32,
     encoder: H264Encoder,
+    settings: &TranscodeSettings,
 ) -> Result<(), String> {
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-nostdin", "-y"]);
 
+    if settings.threads > 0 {
+        cmd.args(["-threads", &settings.threads.to_string()]);
+    }
+
     #[cfg(target_os = "linux")]
     if encoder == H264Encoder::Vaapi {
-        cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+        let dev = if settings.vaapi_device.trim().is_empty() {
+            "/dev/dri/renderD128"
+        } else {
+            settings.vaapi_device.trim()
+        };
+        cmd.args(["-vaapi_device", dev]);
+    } else if settings.hw_decode && encoder == H264Encoder::Nvenc {
+        cmd.args(["-hwaccel", "cuda"]);
     }
 
     cmd.args(["-i", source]);
 
-    // `-vf scale=-2:min(ih,height):force_original_aspect_ratio=decrease`
-    // downscales only when the source is taller than `height` and keeps an
-    // even width for H.264. The comma inside `min(...)` MUST be escaped —
-    // ffmpeg's filter parser treats an unescaped comma as a graph separator
-    // and exits with "Invalid argument" (status 234).
     let scale_filter = format!(
         "scale=-2:min(ih\\,{}):force_original_aspect_ratio=decrease",
         height
     );
+    let tonemap_filter = match settings.tone_mapping.as_str() {
+        algo @ ("hable" | "mobius" | "reinhard") => format!(
+            ",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap={algo}:desat=0,zscale=t=bt709:m=bt709:r=tv"
+        ),
+        _ => String::new(),
+    };
 
     let filter = match encoder {
-        H264Encoder::Vaapi => format!("{scale_filter},format=nv12,hwupload"),
-        _ => scale_filter,
+        H264Encoder::Vaapi => format!("{scale_filter}{tonemap_filter},format=nv12,hwupload"),
+        _ => format!("{scale_filter}{tonemap_filter}"),
     };
 
     cmd.arg("-vf").arg(&filter);
+
+    let crf_str = settings.crf.clamp(10, 51).to_string();
+    let preset_str = if settings.preset.is_empty() {
+        "veryfast"
+    } else {
+        settings.preset.as_str()
+    };
 
     match encoder {
         H264Encoder::VideoToolbox => {
@@ -384,41 +680,331 @@ fn run_ffmpeg_with_encoder(
                 "-c:v",
                 "h264_nvenc",
                 "-preset",
-                "fast",
+                "p1",
                 "-cq",
-                "26",
+                &crf_str,
                 "-pix_fmt",
                 "yuv420p",
             ]);
+            if settings.temporal_aq {
+                cmd.args(["-temporal-aq", "1"]);
+            }
         }
         H264Encoder::Vaapi => {
-            cmd.args(["-c:v", "h264_vaapi", "-qp", "26"]);
+            cmd.args(["-c:v", "h264_vaapi", "-qp", &crf_str]);
         }
         H264Encoder::Libx264 => {
             cmd.args([
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-preset", preset_str, "-crf", &crf_str, "-pix_fmt", "yuv420p",
             ]);
         }
     }
 
-    cmd.args(["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]);
+    if settings.max_bitrate_kbps > 0 {
+        let maxrate = format!("{}k", settings.max_bitrate_kbps);
+        let bufsize = format!("{}k", settings.max_bitrate_kbps * 2);
+        cmd.args(["-maxrate", &maxrate, "-bufsize", &bufsize]);
+    }
 
-    cmd.arg(target);
+    if settings.keyframe_interval > 0 {
+        cmd.args(["-g", &settings.keyframe_interval.to_string()]);
+    }
+
+    match settings.audio_codec.as_str() {
+        "mp3" => cmd.args(["-c:a", "libmp3lame", "-b:a", "128k"]),
+        "opus" => cmd.args(["-c:a", "libopus", "-b:a", "128k"]),
+        _ => cmd.args(["-c:a", "aac", "-b:a", "128k"]),
+    };
+
+    cmd.args(["-movflags", "+faststart"]);
+
+    // Write to a unique temp file and atomically rename on completion so
+    // callers never see a half-written MP4 before `+faststart` finishes.
+    let tmp_target = target.with_extension(format!("part.{}.mp4", uuid::Uuid::new_v4()));
+    cmd.arg(&tmp_target);
 
     let status = cmd
         .status()
         .map_err(|e| format!("failed to run ffmpeg: {e}"))?;
 
     if status.success() {
+        std::fs::rename(&tmp_target, target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_target);
+            format!("failed to finalize proxy file: {e}")
+        })?;
         Ok(())
     } else {
-        // Best-effort cleanup so a failed encode doesn't leave a truncated file
-        // that the reuse fast-path would then serve.
-        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_file(&tmp_target);
         Err(format!(
             "ffmpeg with {:?} exited with status {status}",
             encoder
         ))
+    }
+}
+
+/// Spawn an `ffmpeg` process that transcodes `source` into a low-latency
+/// fragmented MP4 piped directly to `stdout` (`kill_on_drop(true)`).
+/// Allows `<video>` playback of HEVC / 10-bit / ProRes sources to start
+/// rendering their first frame within ~300ms instead of waiting for a full-file
+/// `+faststart` encode.
+pub fn spawn_live_fmp4_stream(source: &str, height: u32) -> Result<tokio::process::Child, String> {
+    let settings = get_transcode_settings();
+    if !settings.realtime_streaming {
+        return Err("Real-time transcoding is disabled in Video Transcoding Settings".to_string());
+    }
+    let encoder = choose_encoder(&settings);
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.kill_on_drop(true);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+    if settings.threads > 0 {
+        cmd.args(["-threads", &settings.threads.to_string()]);
+    }
+
+    #[cfg(target_os = "linux")]
+    if encoder == H264Encoder::Vaapi {
+        let dev = if settings.vaapi_device.trim().is_empty() {
+            "/dev/dri/renderD128"
+        } else {
+            settings.vaapi_device.trim()
+        };
+        cmd.args(["-vaapi_device", dev]);
+    }
+
+    cmd.args(["-i", source]);
+
+    let scale_filter = format!(
+        "scale=-2:min(ih\\,{}):force_original_aspect_ratio=decrease",
+        height
+    );
+    let filter = match encoder {
+        H264Encoder::Vaapi => format!("{scale_filter},format=nv12,hwupload"),
+        _ => scale_filter,
+    };
+    cmd.arg("-vf").arg(&filter);
+
+    match encoder {
+        H264Encoder::VideoToolbox => {
+            cmd.args([
+                "-c:v",
+                "h264_videotoolbox",
+                "-b:v",
+                "2500k",
+                "-realtime",
+                "1",
+                "-g",
+                "15",
+                "-pix_fmt",
+                "yuv420p",
+            ]);
+        }
+        H264Encoder::Nvenc => {
+            cmd.args([
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p1",
+                "-tune",
+                "ull",
+                "-cq",
+                "26",
+                "-g",
+                "15",
+                "-pix_fmt",
+                "yuv420p",
+            ]);
+        }
+        H264Encoder::Vaapi => {
+            cmd.args(["-c:v", "h264_vaapi", "-qp", "26", "-g", "15"]);
+        }
+        H264Encoder::Libx264 => {
+            cmd.args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-crf",
+                "24",
+                "-g",
+                "15",
+                "-pix_fmt",
+                "yuv420p",
+            ]);
+        }
+    }
+
+    cmd.args([
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+        "-frag_duration",
+        "200000",
+        "-f",
+        "mp4",
+        "pipe:1",
+    ]);
+
+    cmd.spawn()
+        .map_err(|e| format!("failed to spawn ffmpeg: {e}"))
+}
+
+pub fn is_incompatible_codec(codec: Option<&str>) -> bool {
+    matches!(
+        codec.map(|c| c.trim().to_ascii_lowercase()).as_deref(),
+        Some("hevc" | "h265" | "hev1" | "hvc1" | "prores" | "dnxhd" | "mpeg2video" | "vc1")
+    )
+}
+
+static PREWARM_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+fn prewarm_signal() -> &'static tokio::sync::Notify {
+    PREWARM_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Wakes the background video metadata + proxy pre-warm worker after new
+/// videos are uploaded or imported.
+pub fn notify_proxy_prewarm() {
+    prewarm_signal().notify_one();
+}
+
+/// Spawns a continuous, pause-aware background loop that:
+/// 1. Backfills missing video probe metadata (`codec`, `duration`, `width`,
+///    `height`, `fps`) so existing and newly added videos have accurate aspect
+///    ratios, duration badges, and codec awareness.
+/// 2. Pre-transcodes browser-incompatible videos (`hevc`, `h265`, `prores`, etc.)
+///    sequentially into `thumbnails/proxies/`, pausing whenever active video
+///    playback pauses background workers (`worker.paused`).
+pub fn spawn_proxy_prewarm_loop(
+    db: crate::db::DbPool,
+    worker: std::sync::Arc<crate::services::worker::WorkerState>,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+        loop {
+            if !worker.paused.load(std::sync::atomic::Ordering::Relaxed) {
+                run_prewarm_pass(&db, &worker).await;
+            }
+
+            tokio::select! {
+                _ = prewarm_signal().notified() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+            }
+        }
+    });
+}
+
+async fn run_prewarm_pass(db: &crate::db::DbPool, worker: &crate::services::worker::WorkerState) {
+    // Step 1: Backfill metadata for any videos missing `codec` or `duration`.
+    let unprobed: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, path FROM photos \
+         WHERE is_trash = 0 AND is_locked = 0 \
+           AND (file_type = 'video' OR mime_type LIKE 'video/%') \
+           AND COALESCE(is_live_video, 0) = 0 \
+           AND (codec IS NULL OR codec = '' OR duration IS NULL) \
+         ORDER BY date_taken DESC, id DESC \
+         LIMIT 200",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    for (id, path) in unprobed {
+        if worker.paused.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let p = std::path::Path::new(&path);
+        if p.is_file() {
+            let _ = crate::services::video_probe::probe_and_update_video_metadata(db, id, p).await;
+        }
+    }
+
+    // Step 2: Pre-warm proxies according to TranscodeSettings.
+    let settings = get_transcode_settings();
+    if !settings.background_prewarm || settings.policy == "disabled" {
+        return;
+    }
+
+    let rows: Vec<(String, i64, Option<String>)> = match sqlx::query_as(
+        "SELECT path, height, codec FROM photos \
+         WHERE is_trash = 0 AND is_locked = 0 \
+           AND (file_type = 'video' OR mime_type LIKE 'video/%') \
+           AND COALESCE(is_live_video, 0) = 0 \
+         ORDER BY date_taken DESC, id DESC",
+    )
+    .fetch_all(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("[VideoProxy] Prewarm query failed: {e}");
+            return;
+        }
+    };
+
+    let mut generated = 0usize;
+    for (path, height, codec) in rows {
+        if worker.paused.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let target_height = resolve_target_height(height, &settings);
+        let needs_transcode = match settings.policy.as_str() {
+            "all" => true,
+            "higher_than_target" => {
+                is_incompatible_codec(codec.as_deref()) || (height > target_height as i64)
+            }
+            _ => is_incompatible_codec(codec.as_deref()),
+        };
+        if !needs_transcode {
+            continue;
+        }
+        if !std::path::Path::new(&path).is_file() {
+            continue;
+        }
+        let target = proxy_path_for(&path, target_height);
+        if std::fs::metadata(&target)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
+        // Skip if a user request already has an encode in flight for this target.
+        let already_inflight = inflight()
+            .lock()
+            .map(|m| m.contains_key(&target))
+            .unwrap_or(false);
+        if already_inflight {
+            continue;
+        }
+
+        let _permit = proxy_semaphore().acquire().await;
+        if worker.paused.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let src = path.clone();
+        let tgt = target.clone();
+        if let Ok(Ok(())) =
+            tokio::task::spawn_blocking(move || run_ffmpeg(&src, &tgt, target_height)).await
+        {
+            generated += 1;
+        }
+        // Yield briefly between files so interactive requests get priority.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    if generated > 0 {
+        tracing::info!(
+            "[VideoProxy] Background pre-warmed {} video proxies for instant playback",
+            generated
+        );
     }
 }
 
@@ -431,20 +1017,22 @@ mod tests {
         let p = proxy_path_for("/some/media/My Clip.mov", 720);
         assert_eq!(p.parent().unwrap(), proxy_dir());
         let name = p.file_name().unwrap().to_str().unwrap();
-        assert_eq!(name, "My Clip_proxy_720p.mp4");
-        // Always an .mp4 (browser-native), never the source container.
-        assert!(name.ends_with(".mp4"));
+        assert!(name.starts_with("My Clip_"));
+        assert!(name.ends_with("_proxy_720p.mp4"));
     }
 
     #[test]
     fn proxy_path_uses_basename_only() {
         // file_stem already drops directories, so a nested source still yields a
-        // single flat filename with no path separators.
+        // single flat filename with no path separators, and distinct paths don't collide.
         let p = proxy_path_for("media/2024/a_b.mov", 480);
+        let p2 = proxy_path_for("media/2025/a_b.mov", 480);
         assert_eq!(p.parent().unwrap(), proxy_dir());
         let name = p.file_name().unwrap().to_str().unwrap();
-        assert_eq!(name, "a_b_proxy_480p.mp4");
+        assert!(name.starts_with("a_b_"));
+        assert!(name.ends_with("_proxy_480p.mp4"));
         assert!(!name.contains('/') && !name.contains('\\'));
+        assert_ne!(p, p2);
     }
 
     #[test]

@@ -25,7 +25,7 @@ interface FirstRunWizardModalProps {
 }
 
 type AccentTone = 'gold' | 'gray' | 'emerald' | 'indigo';
-type AiFeatureId = 'vision' | 'face' | 'ocr' | 'caption' | 'inpaint' | 'agent' | 'background';
+type AiFeatureId = 'vision' | 'face' | 'ocr' | 'caption' | 'inpaint' | 'background';
 
 /** General-settings keys written by the AI settings panel, keyed by our tile ids. */
 const AI_FLAGS: Record<AiFeatureId, string> = {
@@ -34,7 +34,6 @@ const AI_FLAGS: Record<AiFeatureId, string> = {
   ocr: 'ENABLE_AI_OCR',
   caption: 'ENABLE_AI_CAPTION',
   inpaint: 'ENABLE_AI_INPAINTING',
-  agent: 'ENABLE_AI_AGENT',
   background: 'ENABLE_IMAGE_BG_PROCESS',
 };
 
@@ -44,7 +43,6 @@ const DEFAULT_AI: Record<AiFeatureId, boolean> = {
   ocr: true,
   caption: false,
   inpaint: true,
-  agent: true,
   background: true,
 };
 
@@ -77,11 +75,6 @@ const AI_META: Record<
     description: 'Remove unwanted objects and retouch with AI.',
     icon: <Wand2 size={17} />,
   },
-  agent: {
-    title: 'AI agent',
-    description: 'Ask questions about your library in chat.',
-    icon: <MessageSquare size={17} />,
-  },
 };
 
 const AI_GRID_ORDER: Exclude<AiFeatureId, 'background'>[] = [
@@ -90,7 +83,6 @@ const AI_GRID_ORDER: Exclude<AiFeatureId, 'background'>[] = [
   'ocr',
   'caption',
   'inpaint',
-  'agent',
 ];
 
 const ACCENTS: { value: AccentTone; label: string; color: string }[] = [

@@ -27,7 +27,6 @@ touch "$BACKEND_LOG"
 (
   cd "$ROOT/backend_rust"
   export PORT=$BACKEND_PORT
-  export PLUGINS_DIR="$ROOT/plugins"
   nohup cargo run > "$BACKEND_LOG" 2>&1 &
   echo $! > "$ROOT/backend_rust/backend.pid"
   echo "[desktop] Rust Backend started (PID $(cat "$ROOT/backend_rust/backend.pid"))"
@@ -35,12 +34,12 @@ touch "$BACKEND_LOG"
 
 # ── Wait for backend to be ready ─────────────────────────────────────────────
 echo "[desktop] Waiting for backend on port $BACKEND_PORT..."
-for i in $(seq 1 60); do
+for i in $(seq 1 300); do
   if curl -s -o /dev/null -w '' "http://127.0.0.1:$BACKEND_PORT/api/v1/photos/stats" 2>/dev/null; then
     echo "[desktop] Backend is ready."
     break
   fi
-  sleep 0.5
+  sleep 0.1
 done
 
 # ── Stream Backend Logs ──────────────────────────────────────────────────────

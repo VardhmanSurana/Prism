@@ -67,10 +67,13 @@ pub async fn get_capabilities(
             .any(|m| m.id == id && m.is_downloaded)
     };
 
-    // 1. Semantic Search (SigLIP2)
-    let siglip_installed = is_model_downloaded("siglip2");
+    // 1. Semantic Search (EmbeddingGemma 2 or SigLIP2)
+    let gemma2_installed =
+        is_model_downloaded("embeddinggemma2") || crate::services::embedding_gemma2::is_installed();
+    let siglip_installed = gemma2_installed || is_model_downloaded("siglip2");
     let siglip_enabled = is_feature_enabled(&state, "semantic_search").await;
-    let siglip_ram = crate::services::siglip::is_loaded();
+    let siglip_ram = crate::services::embeddings::is_loaded();
+    let active_embed_model = crate::services::embeddings::active_engine().as_str();
     let siglip_state = if !siglip_enabled {
         "disabled"
     } else if !siglip_installed {
@@ -172,9 +175,9 @@ pub async fn get_capabilities(
                 "installed": siglip_installed,
                 "enabled": siglip_enabled,
                 "resident_in_ram": siglip_ram,
-                "model_id": "siglip2",
-                "download_size_bytes": 970_900_000,
-                "description": "Natural language photo search via SigLIP2 image and text embeddings"
+                "model_id": active_embed_model,
+                "download_size_bytes": if gemma2_installed { 515_000_000 } else { 970_900_000 },
+                "description": "Unified multimodal search via Google EmbeddingGemma 2 (text, image, video, audio) or SigLIP2"
             },
             "face_recognition": {
                 "name": "Face Detection & Clustering",
@@ -255,7 +258,9 @@ pub async fn unload_capability(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let feature_clean = feature.to_lowercase();
     let freed = match feature_clean.as_str() {
-        "semantic_search" | "siglip" | "siglip2" => crate::services::siglip::unload(),
+        "semantic_search" | "siglip" | "siglip2" | "embeddinggemma2" => {
+            crate::services::embeddings::unload()
+        }
         "face_recognition" | "face" | "face_id" => crate::services::face_engine::unload(),
         "inpaint" | "lama" => crate::services::inpaint::unload(),
         "sam" | "mobile_sam" => crate::services::sam::unload(),
@@ -283,7 +288,7 @@ pub async fn unload_capability(
 
 /// unload_all_capabilities - Drops all resident AI models from RAM.
 pub async fn unload_all_capabilities() -> Result<Json<Value>, (StatusCode, String)> {
-    let siglip = crate::services::siglip::unload();
+    let siglip = crate::services::embeddings::unload();
     let face = crate::services::face_engine::unload();
     let inpaint = crate::services::inpaint::unload();
     let sam = crate::services::sam::unload();
@@ -323,7 +328,7 @@ pub async fn toggle_capability(
     // If disabling, also unload any resident session from RAM
     if !payload.enabled {
         let _ = match feature.to_lowercase().as_str() {
-            "semantic_search" => crate::services::siglip::unload(),
+            "semantic_search" => crate::services::embeddings::unload(),
             "face_recognition" => crate::services::face_engine::unload(),
             "magic_eraser" => {
                 let _ = crate::services::inpaint::unload();

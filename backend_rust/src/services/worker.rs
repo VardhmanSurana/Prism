@@ -960,34 +960,61 @@ pub fn spawn_worker_loop(
             }
 
             // One downscaled working copy shared by every analyzer for
-            // stills; videos route to the extracted representative frame.
+            // stills; videos extract a crisp 1280px working frame (cleaned up
+            // afterwards) and fall back to the 400px thumbnail if needed.
             let mut working_copy: Option<std::path::PathBuf> = None;
             let effective_path = if job.is_video {
-                match scheduler
-                    .resolve_media_image_path(job.photo_id, &job.photo_path, true)
+                let src = std::path::PathBuf::from(&job.photo_path);
+                let tdir = scheduler.thumbnails_dir.clone();
+                let pid = job.photo_id;
+                let hi_res = if src.exists() {
+                    tokio::task::spawn_blocking(move || {
+                        crate::services::video_thumb::generate_video_thumbnail(
+                            &src,
+                            &tdir,
+                            pid,
+                            1280,
+                            Some("high"),
+                        )
+                    })
                     .await
-                {
-                    Some(p) => p,
-                    None => {
-                        warn!(
-                            "[Scheduler] Could not resolve or generate frame thumbnail for video job {} (photo_id={}). Marking completed.",
-                            job.job_id, job.photo_id
-                        );
-                        let _ = sqlx::query(
-                            "UPDATE photos SET ocr_attempted_at = datetime('now') WHERE id = ?",
-                        )
-                        .bind(job.photo_id)
-                        .execute(&db)
-                        .await;
+                    .ok()
+                    .and_then(|r| r.ok())
+                } else {
+                    None
+                };
 
-                        let _ = sqlx::query(
-                            "UPDATE background_jobs SET status = 'completed', last_error = 'No video thumbnail available', next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-                        )
-                        .bind(job.job_id)
-                        .execute(&db)
-                        .await;
-                        worker.completed.fetch_add(1, Ordering::Relaxed);
-                        continue;
+                if let Some(hi_path) = hi_res {
+                    let s = hi_path.to_string_lossy().to_string();
+                    working_copy = Some(hi_path);
+                    s
+                } else {
+                    match scheduler
+                        .resolve_media_image_path(job.photo_id, &job.photo_path, true)
+                        .await
+                    {
+                        Some(p) => p,
+                        None => {
+                            warn!(
+                                "[Scheduler] Could not resolve or generate frame thumbnail for video job {} (photo_id={}). Marking completed.",
+                                job.job_id, job.photo_id
+                            );
+                            let _ = sqlx::query(
+                                "UPDATE photos SET ocr_attempted_at = datetime('now') WHERE id = ?",
+                            )
+                            .bind(job.photo_id)
+                            .execute(&db)
+                            .await;
+
+                            let _ = sqlx::query(
+                                "UPDATE background_jobs SET status = 'completed', last_error = 'No video thumbnail available', next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                            )
+                            .bind(job.job_id)
+                            .execute(&db)
+                            .await;
+                            worker.completed.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
                     }
                 }
             } else {
@@ -1024,6 +1051,18 @@ pub fn spawn_worker_loop(
 
             if let Some(path) = working_copy.take() {
                 let _ = tokio::fs::remove_file(&path).await;
+            }
+
+            if job.is_video
+                && stage_names
+                    .iter()
+                    .zip(results.iter())
+                    .any(|(name, ok)| name == "face" && *ok)
+            {
+                let _ = sqlx::query("UPDATE photos SET video_faces_scanned = 1 WHERE id = ?")
+                    .bind(job.photo_id)
+                    .execute(&db)
+                    .await;
             }
 
             update_job_status(&db, job.job_id, &stage_names, &results).await;

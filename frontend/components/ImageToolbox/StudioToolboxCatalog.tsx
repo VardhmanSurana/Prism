@@ -62,14 +62,42 @@ const proofImageFallback = (idx: number) => (e: React.SyntheticEvent<HTMLImageEl
   }
 };
 
+export interface ToolLaunchOptions {
+  converterFormat?: 'png' | 'jpeg' | 'webp' | 'avif';
+  converterQuality?: number;
+  watermarkPosition?: 'top-left' | 'top-right' | 'center' | 'bottom-left' | 'bottom-right';
+  watermarkOpacity?: number;
+  svgPreset?: 'posterized' | 'detailed' | 'curvy' | 'sharp';
+  gifFps?: number;
+  compressQuality?: 'very-low' | 'low' | 'medium' | 'high' | 'very-high';
+}
+
 interface StudioToolboxCatalogProps {
   photos?: Photo[];
   activeCategory: 'image' | 'video';
   onCategoryChange: (category: 'image' | 'video') => void;
-  onLaunchTool: (tool: ToolTab, category: 'image' | 'video') => void;
+  onLaunchTool: (tool: ToolTab, category: 'image' | 'video', options?: ToolLaunchOptions) => void;
   onOpenPdf: () => void;
   onOpenCollage: () => void;
+  pendingFilesCount?: number;
+  isProcessing?: boolean;
+  supportedImageFormats?: Array<'png' | 'jpeg' | 'webp' | 'avif'>;
 }
+
+const WATERMARK_GRID_MAP: Record<
+  number,
+  { pos: 'top-left' | 'top-right' | 'center' | 'bottom-left' | 'bottom-right'; label: string }
+> = {
+  0: { pos: 'top-left', label: 'Top-Left' },
+  1: { pos: 'top-left', label: 'Top-Left' },
+  2: { pos: 'top-right', label: 'Top-Right' },
+  3: { pos: 'center', label: 'Center' },
+  4: { pos: 'center', label: 'Center' },
+  5: { pos: 'center', label: 'Center' },
+  6: { pos: 'bottom-left', label: 'Bottom-Left' },
+  7: { pos: 'bottom-left', label: 'Bottom-Left' },
+  8: { pos: 'bottom-right', label: 'Bottom-Right' },
+};
 
 export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
   photos = [],
@@ -78,33 +106,36 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
   onLaunchTool,
   onOpenPdf,
   onOpenCollage,
+  pendingFilesCount = 0,
+  isProcessing = false,
+  supportedImageFormats = ['png', 'jpeg', 'webp', 'avif'],
 }) => {
   // Collage spotlight state
   const [matteMargin, setMatteMargin] = useState<number>(24);
   const [pagePreset, setPagePreset] = useState<'folio' | 'diptych' | 'contact'>('folio');
 
-  // Video spotlight state
-  const [videoCodec, setVideoCodec] = useState<'av1' | 'hevc' | 'prores'>('av1');
+  // Video spotlight state (mapped to real CompressionQuality presets in videoTools.ts)
+  const [compressQuality, setCompressQuality] = useState<'low' | 'medium' | 'high'>('medium');
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(true);
 
   // Card interactive state
   const [converterQuality, setConverterQuality] = useState<number>(85);
   const [converterFormat, setConverterFormat] = useState<'webp' | 'jpeg' | 'png' | 'avif'>('webp');
   const [watermarkPos, setWatermarkPos] = useState<number>(8); // bottom-right
-  const [watermarkAlpha, setWatermarkAlpha] = useState<number>(75);
+  const [watermarkAlpha] = useState<number>(75);
   const [copiedColorHex, setCopiedColorHex] = useState<string | null>(null);
   const [copiedBase64Snippet, setCopiedBase64Snippet] = useState(false);
-  const [svgTraceThreshold, setSvgTraceThreshold] = useState<number>(4);
+  const [svgPreset, setSvgPreset] = useState<'posterized' | 'detailed' | 'curvy' | 'sharp'>('posterized');
   const [gifFps, setGifFps] = useState<15 | 24 | 30>(24);
-  const [exifScrubChecked, setExifScrubChecked] = useState({
-    gps: true,
-    serial: true,
-    lens: true,
-    timestamp: false,
-  });
 
-  // Archival proof images exclusively from sample_images
-  const proofImages = [0, 1, 2, 3].map(idx => PROOF_IMAGES[idx % PROOF_IMAGES.length]);
+  // Proof images from library photos when available, falling back to local sample_images
+  const proofImages = [0, 1, 2, 3].map(idx => {
+    const libraryPhoto = photos[idx];
+    if (libraryPhoto) {
+      return photoSrc(libraryPhoto, 400) || libraryPhoto.url || PROOF_IMAGES[idx % PROOF_IMAGES.length];
+    }
+    return PROOF_IMAGES[idx % PROOF_IMAGES.length];
+  });
 
   const paletteSwatches = [
     { hex: '#1B1917', name: 'Basalt Deep' },
@@ -137,9 +168,9 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
           <div className="max-w-2xl space-y-3">
             <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-full bg-[#1d1b1a] border border-[#2c2928] text-[11px] font-mono tracking-wider text-[#a8a29e]">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
-              <span>Utilities Suite · v2.4</span>
+              <span>Utilities Suite · Local</span>
               <span className="text-[#57534e]">/</span>
-              <span className="text-stone-300">Wasm 64-bit Engine</span>
+              <span className="text-stone-300">Canvas 2D · WebCodecs</span>
             </div>
 
             <h1 className="text-4xl sm:text-5xl font-serif tracking-tight text-[#f5f0ed] font-normal">
@@ -147,7 +178,7 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
             </h1>
 
             <p className="text-sm sm:text-base text-[#a8a29e] font-light leading-relaxed max-w-xl">
-              High-fidelity local media transformation suite. Zero telemetry, pure client-side acceleration with WebAssembly and hardware-accelerated shaders.
+              Local media transformation suite. Zero telemetry, pure client-side processing via HTML5 Canvas, WebCodecs, and browser-native encoders.
             </p>
           </div>
 
@@ -157,17 +188,19 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
               <span className="uppercase tracking-widest text-[10px] text-stone-400 font-semibold">Archival Pipeline</span>
               <span className="text-emerald-400 flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                IDLE
+                {isProcessing ? 'PROCESSING' : 'IDLE'}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-3 text-[11px] font-mono">
               <div>
-                <span className="text-[#78716c] block text-[9px] uppercase">Batch Queue</span>
-                <span className="text-stone-200 font-medium">0 files pending</span>
+                <span className="text-[#78716c] block text-[9px] uppercase">Loaded Files</span>
+                <span className="text-stone-200 font-medium">
+                  {pendingFilesCount} {pendingFilesCount === 1 ? 'file' : 'files'} loaded
+                </span>
               </div>
               <div>
-                <span className="text-[#78716c] block text-[9px] uppercase">Shaders</span>
-                <span className="text-stone-200 font-medium">WebGL 2.0 · SIMD</span>
+                <span className="text-[#78716c] block text-[9px] uppercase">Encoders</span>
+                <span className="text-stone-200 font-medium">{supportedImageFormats.map(f => f.toUpperCase()).join(' · ')}</span>
               </div>
             </div>
             <div className="pt-1 text-[10px] text-[#78716c] font-mono flex items-center gap-1.5">
@@ -367,22 +400,22 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
                   </p>
                 </div>
 
-                {/* Codec Selection */}
+                {/* Quality Selection */}
                 <div className="space-y-2">
                   <label className="text-[10px] font-mono uppercase tracking-wider text-[#78716c]">
-                    Target Codec Architecture
+                    Compression Preset
                   </label>
                   <div className="grid grid-cols-3 gap-2 text-xs font-mono">
                     {[
-                      { id: 'av1', label: 'AV1 Next-Gen', sub: 'Best ratio' },
-                      { id: 'hevc', label: 'H.265 / HEVC', sub: 'Balanced' },
-                      { id: 'prores', label: 'ProRes 422', sub: 'Master' },
+                      { id: 'low' as const, label: 'Low', sub: 'Smallest file' },
+                      { id: 'medium' as const, label: 'Medium', sub: 'Balanced' },
+                      { id: 'high' as const, label: 'High', sub: 'High fidelity' },
                     ].map(c => (
                       <button
                         key={c.id}
-                        onClick={() => setVideoCodec(c.id as any)}
+                        onClick={() => setCompressQuality(c.id)}
                         className={`p-2 rounded-lg border text-left transition-all ${
-                          videoCodec === c.id
+                          compressQuality === c.id
                             ? 'bg-[#2c2928] border-emerald-500/40 text-white'
                             : 'bg-[#151312] border-[#2c2928] text-[#78716c] hover:text-stone-300'
                         }`}
@@ -394,26 +427,26 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
                   </div>
                 </div>
 
-                {/* Bitrate & Telemetry Card */}
+                {/* Engine & Output Info Card */}
                 <div className="p-3.5 rounded-xl bg-[#151312] border border-[#2c2928] space-y-2 text-xs font-mono">
                   <div className="flex justify-between text-[#a8a29e]">
-                    <span>Target CRF</span>
-                    <span className="text-emerald-400 font-semibold">22 (Near-lossless)</span>
+                    <span>Selected Quality</span>
+                    <span className="text-emerald-400 font-semibold capitalize">{compressQuality}</span>
                   </div>
                   <div className="flex justify-between text-[#78716c] text-[11px]">
-                    <span>Audio Stream</span>
-                    <span className="text-stone-300">PCM 24-bit 48kHz Pass-Through</span>
+                    <span>Output Container</span>
+                    <span className="text-stone-300">MP4 (WebM fallback)</span>
                   </div>
                   <div className="flex justify-between text-[#78716c] text-[11px]">
-                    <span>Est. Footprint Reduction</span>
-                    <span className="text-emerald-400 font-semibold">~64% smaller</span>
+                    <span>Pipeline</span>
+                    <span className="text-emerald-400 font-semibold">WebCodecs Local</span>
                   </div>
                 </div>
 
                 {/* Primary Action Button */}
                 <div className="flex items-center gap-3 pt-2">
                   <button
-                    onClick={() => onLaunchTool('video-compress', 'video')}
+                    onClick={() => onLaunchTool('video-compress', 'video', { compressQuality })}
                     className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-white text-black font-medium text-xs tracking-wider uppercase hover:bg-stone-200 active:scale-[0.98] transition-all shadow-lg"
                   >
                     <span>Configure Transcode Engine</span>
@@ -590,7 +623,12 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
                 </div>
 
                 <button
-                  onClick={() => onLaunchTool('converter', 'image')}
+                  onClick={() =>
+                    onLaunchTool('converter', 'image', {
+                      converterFormat,
+                      converterQuality,
+                    })
+                  }
                   className="mt-5 w-full py-2.5 px-4 rounded-lg bg-[#2c2928] hover:bg-[#373433] text-stone-200 text-xs font-mono flex items-center justify-between transition-colors"
                 >
                   <span>Open Converter</span>
@@ -634,13 +672,18 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
                     </div>
                     <div className="text-[10px] font-mono text-right space-y-1 text-[#78716c]">
                       <div>Opacity: {watermarkAlpha}%</div>
-                      <div>Anchor: {watermarkPos === 8 ? 'Bottom-Right' : watermarkPos === 4 ? 'Center' : 'Custom'}</div>
+                      <div>Anchor: {WATERMARK_GRID_MAP[watermarkPos]?.label ?? 'Bottom-Right'}</div>
                     </div>
                   </div>
                 </div>
 
                 <button
-                  onClick={() => onLaunchTool('watermark', 'image')}
+                  onClick={() =>
+                    onLaunchTool('watermark', 'image', {
+                      watermarkPosition: WATERMARK_GRID_MAP[watermarkPos]?.pos ?? 'bottom-right',
+                      watermarkOpacity: watermarkAlpha,
+                    })
+                  }
                   className="mt-5 w-full py-2.5 px-4 rounded-lg bg-[#2c2928] hover:bg-[#373433] text-stone-200 text-xs font-mono flex items-center justify-between transition-colors"
                 >
                   <span>Configure Watermark</span>
@@ -768,25 +811,33 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
                   <div className="p-3 rounded-lg bg-[#151312] border border-[#2c2928] space-y-2 text-[10px] font-mono">
                     <div className="flex justify-between text-[#78716c]">
                       <span>Trace Preset</span>
-                      <span className="text-stone-300">Posterized 4-Color</span>
+                      <span className="text-stone-300 capitalize">{svgPreset}</span>
                     </div>
                     <div className="grid grid-cols-4 gap-1 text-center">
-                      {['Poster', 'Detail', 'Curvy', 'Sharp'].map((preset, idx) => (
-                        <div
-                          key={preset}
-                          className={`py-1 rounded text-[9px] ${
-                            idx === 0 ? 'bg-stone-300 text-black font-semibold' : 'bg-stone-900 text-stone-400'
+                      {([
+                        { id: 'posterized', label: 'Poster' },
+                        { id: 'detailed', label: 'Detail' },
+                        { id: 'curvy', label: 'Curvy' },
+                        { id: 'sharp', label: 'Sharp' },
+                      ] as const).map(preset => (
+                        <button
+                          key={preset.id}
+                          onClick={() => setSvgPreset(preset.id)}
+                          className={`py-1 rounded text-[9px] transition-colors ${
+                            svgPreset === preset.id
+                              ? 'bg-stone-300 text-black font-semibold'
+                              : 'bg-stone-900 text-stone-400 hover:text-stone-200'
                           }`}
                         >
-                          {preset}
-                        </div>
+                          {preset.label}
+                        </button>
                       ))}
                     </div>
                   </div>
                 </div>
 
                 <button
-                  onClick={() => onLaunchTool('svg-trace', 'image')}
+                  onClick={() => onLaunchTool('svg-trace', 'image', { svgPreset })}
                   className="mt-5 w-full py-2.5 px-4 rounded-lg bg-[#2c2928] hover:bg-[#373433] text-stone-200 text-xs font-mono flex items-center justify-between transition-colors"
                 >
                   <span>Vectorize Plate</span>
@@ -976,7 +1027,7 @@ export const StudioToolboxCatalog: React.FC<StudioToolboxCatalogProps> = ({
                 </div>
 
                 <button
-                  onClick={() => onLaunchTool('video-gif', 'video')}
+                  onClick={() => onLaunchTool('video-gif', 'video', { gifFps })}
                   className="mt-6 w-full py-2.5 px-4 rounded-lg bg-[#2c2928] hover:bg-[#373433] text-stone-200 text-xs font-mono flex items-center justify-between transition-colors"
                 >
                   <span>Synthesize GIF</span>

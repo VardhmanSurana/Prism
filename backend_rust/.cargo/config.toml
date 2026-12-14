@@ -1,0 +1,10 @@
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    "-C", "link-arg=-fuse-ld=lld",
+    # The Rust sysroot ships /usr/lib/aws-lc/libcrypto.so (aws-lc prefixed
+    # symbols) and aws-lc-sys adds -L/usr/lib/aws-lc to the link line, which
+    # shadows system OpenSSL for -lcrypto. Link the system OpenSSL 4 DSOs by
+    # explicit path so plain BIO_/X509_ symbols resolve.
+    "-C", "link-arg=/usr/lib/libssl.so.4",
+    "-C", "link-arg=/usr/lib/libcrypto.so.4",
+]

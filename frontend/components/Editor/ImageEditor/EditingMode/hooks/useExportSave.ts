@@ -8,6 +8,7 @@ import { Adjustments } from '../../filterEngine';
 import { API_BASE } from '@/constants';
 import { useToast } from './useToast';
 import { preserveExifMetadata } from '../../utils/exifPreserver';
+import { renderTransformedCanvas } from '../../utils/transformUtils';
 import type { CropNormalizedRect } from '../../CanvasArea/overlays/CropOverlay';
 
 export interface UseExportSaveParams {
@@ -15,11 +16,15 @@ export interface UseExportSaveParams {
   src?: string;
   currentImageSrc?: string;
   cropRect?: CropNormalizedRect;
+  totalRotation?: number;
+  straightenAngle?: number;
+  flipH?: boolean;
+  flipV?: boolean;
   cropperRef?: MutableRefObject<any>; // Retained for backward compatibility
   adjustments: Adjustments;
   annotations: unknown[];
-  healingCanvasRef: MutableRefObject<{ getWorkCanvas(): HTMLCanvasElement | null } | null>;
-  liquifyCanvasRef: MutableRefObject<{ getWorkCanvas(): HTMLCanvasElement | null } | null>;
+  healingCanvasRef?: MutableRefObject<{ getWorkCanvas(): HTMLCanvasElement | null } | null>;
+  liquifyCanvasRef?: MutableRefObject<{ getWorkCanvas(): HTMLCanvasElement | null } | null>;
   onSave: (file: Blob, isSaveAs: boolean) => void;
   showToast: ReturnType<typeof useToast>['showToast'];
 }
@@ -49,37 +54,19 @@ export function useExportSave(p: UseExportSaveParams) {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        const natW = img.naturalWidth;
-        const natH = img.naturalHeight;
-        if (natW <= 0 || natH <= 0) {
-          resolve(null);
-          return;
-        }
-
-        const crop = p.cropRect && (p.cropRect.width < 0.985 || p.cropRect.height < 0.985 || p.cropRect.x > 0.015 || p.cropRect.y > 0.015)
-          ? p.cropRect
-          : { x: 0, y: 0, width: 1, height: 1 };
-
-        const sx = Math.max(0, Math.round(crop.x * natW));
-        const sy = Math.max(0, Math.round(crop.y * natH));
-        const sw = Math.min(natW - sx, Math.max(1, Math.round(crop.width * natW)));
-        const sh = Math.min(natH - sy, Math.max(1, Math.round(crop.height * natH)));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = sw;
-        canvas.height = sh;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-        }
+        const canvas = renderTransformedCanvas(img, {
+          cropRect: p.cropRect,
+          totalRotation: p.totalRotation,
+          straightenAngle: p.straightenAngle,
+          flipH: p.flipH,
+          flipV: p.flipV,
+        });
         resolve(canvas);
       };
       img.onerror = () => resolve(null);
       img.src = baseSrc;
     });
-  }, [p.cropperRef, p.currentImageSrc, p.src, p.cropRect]);
+  }, [p.cropperRef, p.currentImageSrc, p.src, p.cropRect, p.totalRotation, p.straightenAngle, p.flipH, p.flipV]);
 
   const handleSave = useCallback((isSaveAs: boolean, format?: string, quality?: number) => {
     if (isSaving) return;
@@ -99,8 +86,8 @@ export function useExportSave(p: UseExportSaveParams) {
           mimeType: format || 'image/jpeg',
           quality: quality ?? 0.95,
           annotations: p.annotations as any,
-          healingCanvas: p.healingCanvasRef.current?.getWorkCanvas() || null,
-          liquifyCanvas: p.liquifyCanvasRef.current?.getWorkCanvas() || null,
+          healingCanvas: p.healingCanvasRef?.current?.getWorkCanvas() || null,
+          liquifyCanvas: p.liquifyCanvasRef?.current?.getWorkCanvas() || null,
           onProgress: (step: string, current: number, total: number) => setExportProgress({ step, current, total }),
         });
 
@@ -157,8 +144,8 @@ export function useExportSave(p: UseExportSaveParams) {
           mimeType: 'image/png', // Must be PNG for Clipboard API
           quality: 1.0,
           annotations: p.annotations as any,
-          healingCanvas: p.healingCanvasRef.current?.getWorkCanvas() || null,
-          liquifyCanvas: p.liquifyCanvasRef.current?.getWorkCanvas() || null,
+          healingCanvas: p.healingCanvasRef?.current?.getWorkCanvas() || null,
+          liquifyCanvas: p.liquifyCanvasRef?.current?.getWorkCanvas() || null,
         });
 
         try {

@@ -22,6 +22,7 @@ export interface HeaderProps {
   onSearch: (filters: SearchFilters | null) => void;
   sortMode: SortMode;
   onSortChange: (mode: SortMode) => void;
+  activeQuery?: string;
   onChangeView?: (view: ViewMode) => void;
   onUpload?: (photos: Photo[]) => void;
   onImportProgress?: (status: any) => void;
@@ -35,6 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSearch,
   sortMode,
   onSortChange,
+  activeQuery,
   onChangeView,
   onUpload,
   onImportProgress,
@@ -92,6 +94,7 @@ export const Header: React.FC<HeaderProps> = ({
           onSearch={onSearch}
           sortMode={sortMode}
           onSortChange={onSortChange}
+          activeQuery={activeQuery}
         />
       </div>
 

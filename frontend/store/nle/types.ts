@@ -1,7 +1,35 @@
-import { NLEProject, Track, Clip, ClipEffects, ClipTransform, Transition, VideoClipAnalysis, Keyframe, Bookmark } from '@/types/nle';
+import type {
+  AudioClip,
+  Bookmark,
+  ClipAudioEQ,
+  ClipEffects,
+  ClipKeyer,
+  ClipTransform,
+  KeyerBackground,
+  LinearProjectState,
+  MediaFitMode,
+  NLEProject,
+  OverlayItem,
+  ProjectAsset,
+  SelectedItem,
+  SpineClip,
+  Transition,
+} from '@/types/nle';
+
 export * from '@/types/nle';
 
-export interface ProjectAsset {
+export type ClipboardItem =
+  | { lane: 'spine'; clip: SpineClip }
+  | { lane: 'overlays'; item: OverlayItem }
+  | { lane: 'audio'; clip: AudioClip };
+
+export interface HistorySnapshot {
+  spine: SpineClip[];
+  overlays: OverlayItem[];
+  audio: AudioClip[];
+}
+
+export interface MediaLibraryInput {
   id: number | string;
   path: string;
   filename?: string;
@@ -9,8 +37,7 @@ export interface ProjectAsset {
   width?: number;
   height?: number;
   fps?: number;
-  type: 'video' | 'image' | 'audio';
-  thumbnailUrl?: string;
+  type?: 'video' | 'image' | 'audio' | string;
 }
 
 export interface NLEStore {
@@ -23,127 +50,118 @@ export interface NLEStore {
   isDirty: boolean;
   isSaving: boolean;
   lastSavedAt: number | null;
+  projectAssets: ProjectAsset[];
 
-  // Timeline
-  tracks: Track[];
+  // Linear Lanes
+  spine: SpineClip[];
+  overlays: OverlayItem[];
+  audio: AudioClip[];
   duration: number;
-  playheadPosition: number;
-  zoomLevel: number;
-  scrollOffset: number;
-
-  // Selection
-  selectedClipId: string | null;
-  selectedTrackId: string | null;
 
   // Playback
   isPlaying: boolean;
+  playheadPosition: number;
 
-  // Preview
-  previewFrameUrl: string | null;
-
-  // UI
+  // Selection & UI
+  selectedItem: SelectedItem | null;
+  zoomLevel: number;
+  scrollOffset: number;
   isExportDialogOpen: boolean;
   snapEnabled: boolean;
-  isMulticamMode: boolean;
   bookmarks: Bookmark[];
-  clipboardClip: Clip | null;
+  clipboardItem: ClipboardItem | null;
 
-  // Project assets (videos/images/audio imported for this project)
-  projectAssets: ProjectAsset[];
-
-  // Undo/Redo history
-  _history: Track[][];
-  _historyIndex: number;
+  // History
+  _past: HistorySnapshot[];
+  _future: HistorySnapshot[];
 
   // ---- Actions ----
   // Project
   loadProject: (project: NLEProject) => void;
   saveProject: () => Promise<void>;
   createProject: (photoId: number, photoPath: string, name?: string) => Promise<number>;
+  toProjectJson: () => LinearProjectState;
+  addProjectAsset: (asset: ProjectAsset) => void;
+  removeProjectAsset: (assetId: number | string) => void;
 
-  // Timeline mutations
-  addClip: (trackId: string, clip: Clip) => void;
-  removeClip: (clipId: string) => void;
-  moveClip: (clipId: string, newStartFrame: number, newTrackId?: string) => void;
-  splitClip: (clipId: string, atTime: number) => void;
-  trimClip: (clipId: string, side: 'in' | 'out', newFrame: number) => void;
-
-  // Clip properties
-  setClipSpeed: (clipId: string, speed: number) => void;
-  setClipVolume: (clipId: string, volume: number) => void;
-  setClipMuted: (clipId: string, muted: boolean) => void;
-  setClipEffects: (clipId: string, effects: Partial<ClipEffects>) => void;
-  setClipFadeIn: (clipId: string, duration: number) => void;
-  setClipFadeOut: (clipId: string, duration: number) => void;
-  setClipEQ: (clipId: string, eq: Partial<import('@/types/nle').ClipAudioEQ>) => void;
-  setClipTransform: (clipId: string, transform: Partial<ClipTransform>) => void;
-  setClipTransition: (clipId: string, transition: Transition | undefined) => void;
-  setClipKeyframes: (clipId: string, property: string, keyframes: Keyframe[]) => void;
+  // Spine actions
+  addSpineClip: (clip: SpineClip, insertIndex?: number) => void;
+  removeSpineClip: (clipId: string) => void;
+  reorderSpineClip: (clipId: string, targetIndex: number) => void;
+  splitSpineClip: (clipId: string, atTime: number) => void;
+  trimSpineClip: (clipId: string, side: 'in' | 'out', newInOrOutSeconds: number) => void;
+  setSpineClipSpeed: (clipId: string, speed: number) => void;
+  setSpineClipFitMode: (clipId: string, fitMode: MediaFitMode) => void;
   addFreezeFrame: (clipId: string, atTime: number) => void;
-  /** Attaches a browser-proxy path to a clip once its background encode finishes. */
-  setClipProxyPath: (clipId: string, proxyPath: string) => void;
-  /** Attaches or clears the neural keying result for a clip. */
-  setClipKeyer: (clipId: string, keyer: import('@/types/nle').ClipKeyer | null) => void;
-  /** Toggles keyer rendering without discarding the cached matte. */
-  setClipKeyerEnabled: (clipId: string, enabled: boolean) => void;
+  setSpineClipVolume: (clipId: string, volume: number) => void;
+  setSpineClipMuted: (clipId: string, muted: boolean) => void;
+  setSpineClipFadeIn: (clipId: string, duration: number) => void;
+  setSpineClipFadeOut: (clipId: string, duration: number) => void;
+  setSpineClipEQ: (clipId: string, eq: Partial<ClipAudioEQ>) => void;
+  setSpineClipEffects: (clipId: string, effects: Partial<ClipEffects>) => void;
+  setSpineClipTransform: (clipId: string, transform: Partial<ClipTransform>) => void;
+  setSpineClipTransition: (clipId: string, transition: Transition | undefined) => void;
 
-  // Track actions
-  addTrack: (type: 'video' | 'audio' | 'text') => void;
-  removeTrack: (trackId: string) => void;
-  reorderTrack: (sourceTrackId: string, targetTrackId: string) => void;
-  toggleTrackMute: (trackId: string) => void;
-  toggleTrackSolo: (trackId: string) => void;
-  toggleTrackVisibility: (trackId: string) => void;
-  toggleTrackLocked: (trackId: string) => void;
-  selectTrack: (trackId: string | null) => void;
-  renameTrack: (trackId: string, name: string) => void;
-  setTrackAngle: (trackId: string, angle: number | undefined) => void;
-  toggleMulticamMode: () => void;
-  switchMulticamAngle: (angle: number, atTime: number) => void;
-  detachAudio: (clipId: string) => void;
+  // Overlay lane actions
+  addOverlayItem: (item: OverlayItem) => void;
+  updateOverlayItem: (id: string, patch: Partial<OverlayItem>) => void;
+  moveOverlayItem: (id: string, newStartFrame: number) => void;
+  trimOverlayItem: (id: string, side: 'in' | 'out', newFrame: number) => void;
+  removeOverlayItem: (id: string) => void;
 
-  // Multi-clip
-  addClipFromLibrary: (trackId: string, photo: { id: number | string; path: string; filename?: string; duration?: number; width?: number; height?: number; fps?: number }) => Promise<void>;
+  // Audio lane actions
+  addAudioClip: (clip: AudioClip) => void;
+  moveAudioClip: (id: string, newStartFrame: number) => void;
+  trimAudioClip: (
+    id: string,
+    side: 'in' | 'out',
+    newStartFrame: number,
+    newDurationFrames: number,
+    newInPoint: number,
+    newOutPoint: number,
+  ) => void;
+  removeAudioClip: (id: string) => void;
+  setAudioClipVolume: (id: string, volume: number) => void;
+  setAudioClipMuted: (id: string, muted: boolean) => void;
+  setAudioClipFadeIn: (id: string, duration: number) => void;
+  setAudioClipFadeOut: (id: string, duration: number) => void;
+  setAudioClipEQ: (id: string, eq: Partial<ClipAudioEQ>) => void;
+
+  // Detach audio
+  detachAudio: (spineClipId: string) => void;
 
   // Playback
   play: () => void;
   pause: () => void;
   seek: (time: number) => void;
 
-  // Selection
-  selectClip: (clipId: string | null) => void;
-
-  // UI
+  // UI & Bookmarks
   setExportDialogOpen: (open: boolean) => void;
   setZoomLevel: (level: number) => void;
+  setScrollOffset: (offset: number) => void;
   toggleSnap: () => void;
-  setClipboardClip: (clip: Clip | null) => void;
-
-  // Bookmarks
+  setClipboardItem: (item: ClipboardItem | null) => void;
   addBookmark: (label?: string, color?: string) => void;
   removeBookmark: (bookmarkId: string) => void;
   updateBookmark: (bookmarkId: string, updates: Partial<Bookmark>) => void;
 
-  // Link / Unlink clips
-  linkClips: (clipIdA: string, clipIdB: string) => void;
-  unlinkClip: (clipId: string) => void;
+  // Library, Keyer, Subtitles, Selection
+  addMediaFromLibrary: (photo: MediaLibraryInput, targetLane?: 'spine' | 'audio') => Promise<void>;
+  setClipProxyPath: (clipId: string, proxyPath: string) => void;
+  setClipKeyer: (clipId: string, keyer: ClipKeyer | null) => void;
+  setClipKeyerEnabled: (clipId: string, enabled: boolean) => void;
+  setClipKeyerBackground: (clipId: string, background: KeyerBackground | undefined) => void;
+  generateSubtitles: (sourcePath: string, photoId?: number | string) => Promise<void>;
+  selectItem: (item: SelectedItem | null) => void;
+  getSelectedSpineClip: () => SpineClip | null;
+  getSelectedOverlay: () => OverlayItem | null;
+  getSelectedAudioClip: () => AudioClip | null;
+  getTimelineDuration: () => number;
 
-  // Subtitles
-  generateSubtitles: (trackId: string, sourcePath: string) => Promise<void>;
-
-  // Project assets
-  addProjectAsset: (asset: ProjectAsset) => void;
-  removeProjectAsset: (assetId: number | string) => void;
-
-  // Undo/Redo
+  // Undo / Redo
   pushHistory: () => void;
   undo: () => void;
   redo: () => void;
   canUndo: () => boolean;
   canRedo: () => boolean;
-
-  // Computed
-  getSelectedClip: () => Clip | null;
-  getTimelineDuration: () => number;
-  toProjectJson: () => Record<string, unknown>;
 }

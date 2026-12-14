@@ -13,7 +13,15 @@
 //! no-op that only backfills missing `uuid`/`file_size` (legacy rows).
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use uuid::Uuid;
+
+/// Caps concurrent background thumbnail pre-generation during batch imports so
+/// Tokio's blocking pool and CPU stay responsive for interactive gallery requests.
+fn import_thumb_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
 
 use crate::models::Photo;
 use crate::services::exif::extract_exif;
@@ -227,10 +235,12 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     let now_str = chrono::Utc::now().to_rfc3339();
     let new_uuid = Uuid::new_v4().to_string();
 
+    let effective_date = exif.date_taken.as_deref().unwrap_or(&now_str);
+
     let id = sqlx::query(
         r#"
-        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size, latitude, longitude)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&new_uuid)
@@ -243,43 +253,77 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     .bind(&exif.model)
     .bind(&exif.iso)
     .bind(&exif.focal_length)
-    .bind(&now_str)
-    .bind(&now_str)
+    .bind(effective_date)
+    .bind(effective_date)
     .bind(&now_str)
     .bind(if is_video { "video" } else { "image" })
     .bind(&mime)
     .bind(file_size)
+    .bind(exif.latitude)
+    .bind(exif.longitude)
     .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?
     .last_insert_rowid();
+
+    crate::services::motion_photo::process_motion_and_live_photo(
+        &state.db,
+        &state.config.thumbnails_dir,
+        id,
+        &new_uuid,
+        &filename,
+        target_path,
+        is_video,
+    )
+    .await;
+
+    let known_duration = if is_video {
+        let info = crate::services::video_probe::probe_and_update_video_metadata(
+            &state.db,
+            id,
+            target_path,
+        )
+        .await;
+        crate::services::video_proxy::notify_proxy_prewarm();
+        info.map(|p| p.duration)
+    } else {
+        None
+    };
 
     // Pre-generate the thumbnail in the background. Videos take the ffmpeg
     // frame-extraction path; the image decoder cannot read their containers.
     let src = target_path.to_path_buf();
     let thumb_dir = state.config.thumbnails_dir.clone();
     let thumb_quality = state.config.thumb_quality.clone();
-    tokio::task::spawn_blocking(move || {
-        let result = if is_video {
-            crate::services::video_thumb::generate_video_thumbnail(
-                &src,
-                &thumb_dir,
-                id,
-                400,
-                Some(&thumb_quality),
-            )
-        } else {
-            crate::services::thumbnail::generate_thumbnail(
-                &src,
-                &thumb_dir,
-                id,
-                400,
-                Some(&thumb_quality),
-            )
+    let (_, default_dim) = crate::services::thumbnail::quality_preset(&thumb_quality);
+    tokio::spawn(async move {
+        let Ok(_permit) = import_thumb_semaphore().acquire().await else {
+            return;
         };
-        if let Err(err) = result {
-            tracing::warn!("Thumbnail generation failed for photo {}: {}", id, err);
-        }
+        let _ = tokio::task::spawn_blocking(move || {
+            let result = if is_video {
+                crate::services::video_thumb::generate_video_thumbnail_with_duration(
+                    &src,
+                    &thumb_dir,
+                    id,
+                    default_dim,
+                    Some(&thumb_quality),
+                    known_duration,
+                )
+            } else {
+                crate::services::thumbnail::generate_thumbnail(
+                    &src,
+                    &thumb_dir,
+                    id,
+                    default_dim,
+                    Some(&thumb_quality),
+                )
+            };
+            if let Err(err) = result {
+                tracing::warn!("Thumbnail generation failed for photo {}: {}", id, err);
+            }
+        })
+        .await;
     });
 
     // Enqueue for AI processing.

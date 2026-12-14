@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { getEditedPreviewUrl, remapAnnotationToCrop } from '../editedPreviewHelper';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 
 describe('editedPreviewHelper', () => {
   describe('remapAnnotationToCrop', () => {

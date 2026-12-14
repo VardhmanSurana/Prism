@@ -27,6 +27,7 @@ import { Photo } from '../../types';
 import { useTelemetry } from '../../hooks/useTelemetry';
 import {
   Image as ImageIcon,
+  Search as SearchIcon,
 } from 'lucide-react';
 
 /**
@@ -59,6 +60,31 @@ const EmptyLibraryState: React.FC<{ isTrash: boolean }> = React.memo(({ isTrash 
 EmptyLibraryState.displayName = 'EmptyLibraryState';
 
 /**
+ * SearchEmptyState - Renders no-results state for an active search.
+ */
+const SearchEmptyState: React.FC<{ query: string; onClear: () => void }> = React.memo(({ query, onClear }) => (
+  <div className="flex flex-col items-center gap-4 opacity-60 py-20">
+    <div className="w-24 h-24 rounded-2xl bg-[#151312] border border-[#292524] flex items-center justify-center">
+      <SearchIcon size={40} className="text-[#78716c]" />
+    </div>
+    <div className="text-center">
+      <p className="text-lg font-serif text-[#f5f5f4]">No results for &ldquo;{query}&rdquo;</p>
+      <p className="text-sm text-[#78716c] mt-1 font-sans">
+        Matches cover filenames, captions, tags, OCR text and visual similarity.
+      </p>
+      <button
+        type="button"
+        onClick={onClear}
+        className="mt-4 px-4 py-1.5 rounded-full text-xs bg-[#23201e] border border-[#322e2b] text-[#f5f5f4] hover:bg-[#292524] transition-colors cursor-pointer active:scale-95"
+      >
+        Clear search
+      </button>
+    </div>
+  </div>
+));
+SearchEmptyState.displayName = 'SearchEmptyState';
+
+/**
  * PhotoGrid - Renders photo grid with Prism museum aesthetic.
  */
 export const PhotoGrid: React.FC<PhotoGridProps> = ({
@@ -72,6 +98,7 @@ export const PhotoGrid: React.FC<PhotoGridProps> = ({
   onToggleGroupSelection,
   scrollParentRef,
   onSearch,
+  activeQuery,
   onUpdatePhotos,
   onBulkFavorite,
   onBulkDelete,
@@ -566,7 +593,14 @@ export const PhotoGrid: React.FC<PhotoGridProps> = ({
                     className="absolute top-0 left-0 w-full flex flex-col items-center justify-center gap-5 select-none"
                     style={{ transform: `translateY(${virtualRow.start}px)`, minHeight: '380px' }}
                   >
-                    <EmptyLibraryState isTrash={currentView === 'trash'} />
+                    {activeQuery ? (
+                      <SearchEmptyState
+                        query={activeQuery}
+                        onClear={() => onSearch?.(null)}
+                      />
+                    ) : (
+                      <EmptyLibraryState isTrash={currentView === 'trash'} />
+                    )}
                   </div>
                 );
               }

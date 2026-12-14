@@ -38,7 +38,7 @@ export default defineConfig(({ mode }) => {
       resolve: {
         alias: {
           '@': path.resolve(__dirname, '.'),
-          '@plugins': path.resolve(__dirname, '../plugins'),
+          '@plugins': path.resolve(__dirname, './components/plugins'),
         },
       },
       

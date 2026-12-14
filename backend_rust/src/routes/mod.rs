@@ -1,7 +1,4 @@
 pub mod admin;
-pub mod agent;
-pub mod agent_graph;
-pub mod agent_retrieval;
 pub mod albums;
 pub mod auth;
 pub mod capabilities;
@@ -19,7 +16,6 @@ pub mod packs;
 pub mod people;
 pub mod photos;
 pub mod photos_ai;
-pub mod plugins;
 pub mod privacy;
 pub mod quicklook;
 pub mod settings;
@@ -1050,7 +1046,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/photos/:id/metadata", get(photos::get_photo_metadata))
         .route("/photos/:id/file", get(photos::get_photo_file))
         .route("/photos/:id/thumbnail", get(photos::get_photo_thumbnail))
+        .route("/photos/:id/face-crop", get(photos::get_photo_face_crop))
         .route("/photos/:id/animated", get(photos::get_photo_animated))
+        .route("/photos/:id/motion", get(photos::get_photo_motion))
         .route("/photos/:id/faces", get(people::get_photo_faces))
         .route("/photos/:id/favorite", post(photos::toggle_favorite))
         .route("/photos/:id/trash", post(photos::toggle_trash))
@@ -1099,6 +1097,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/photos/:id/metadata",
             put(photos_ai::update_photo_metadata),
         )
+        .route("/photos/:id/rename", put(photos::rename_photo))
         .route(
             "/photos/semantic-masks/:photo_id",
             get(photos_ai::get_semantic_masks),
@@ -1161,6 +1160,8 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/people", get(people::list_people))
         .route("/people/", get(people::list_people))
         .route("/people/cluster", post(people::trigger_clustering))
+        .route("/people/rescan-all", post(people::rescan_all_faces))
+        .route("/people/merge", post(people::merge_people))
         .route("/people/pending-faces", get(people::list_pending_faces))
         .route("/people/:id/photos", get(people::get_person_photos))
         .route("/people/:id", delete(people::delete_person))
@@ -1235,10 +1236,13 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/nle/preview/frame", post(nle::preview_frame))
         .route("/nle/preview/segment", post(nle::preview_segment))
         .route("/nle/export", post(nle::export_project))
-        .route("/nle/export/xml", post(nle::export_xml))
-        .route("/nle/export/:job_id", get(nle::get_export_status))
+        .route(
+            "/nle/export/:job_id",
+            get(nle::get_export_status).delete(nle::cancel_export),
+        )
         .route("/nle/export/:job_id/download", get(nle::download_export))
         .route("/nle/stream", get(nle::stream_video))
+        .route("/nle/stream-transcode", get(nle::stream_transcode_video))
         .route("/transcode", get(nle::stream_video))
         .route("/hls/playlist", get(nle::stream_video))
         .route("/privacy/status", get(privacy::get_privacy_status))
@@ -1391,8 +1395,21 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/utilities/open-in-os-explorer",
             post(utilities::open_in_os_explorer),
         )
-        .route("/utilities/search/fused", get(utilities::fused_search))
         .route("/utilities/purge-trash", post(utilities::purge_trash))
+        .route("/utilities/search/fused", get(utilities::fused_search))
+        .route(
+            "/utilities/search/multimodal",
+            post(utilities::multimodal_search),
+        )
+        .route(
+            "/utilities/video-transcode-settings",
+            get(utilities::get_video_transcode_settings)
+                .put(utilities::update_video_transcode_settings),
+        )
+        .route(
+            "/utilities/video-transcode-settings/cache",
+            delete(utilities::clear_video_proxy_cache),
+        )
         .route(
             "/utilities/export-metadata",
             post(library_export::export_metadata),
@@ -1491,27 +1508,6 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             get(video::download_export),
         )
         .route("/video/subtitles/generate", post(video::generate_subtitles))
-        .route(
-            "/agent/sessions",
-            get(agent::list_sessions).post(agent::create_session),
-        )
-        .route(
-            "/agent/sessions/",
-            get(agent::list_sessions).post(agent::create_session),
-        )
-        .route(
-            "/agent/sessions/:id",
-            get(agent::get_session)
-                .patch(agent::rename_session)
-                .delete(agent::delete_session),
-        )
-        .route("/agent/upload_image", post(agent::upload_image))
-        .route("/agent/preload", post(agent::preload_model))
-        .route("/agent/chat", post(agent::chat))
-        .route("/agent/uploads/:filename", get(agent::serve_agent_upload))
-        // Media-graph expansion (M2, spec §3.5): gated by GATED_PREFIXES via
-        // /api/v1 — registered on the outer router, never layer-nested.
-        .route("/agent/graph/expand", post(agent_graph::expand))
         .route("/shares", post(shares::create_share))
         .route("/shares/", post(shares::create_share))
         .route(
@@ -1521,7 +1517,6 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/shares/:token/download", get(shares::download_shared_file))
         .nest("/models", models::routes())
         .nest("/packs", packs::routes())
-        .nest("/plugins", plugins::routes())
         .nest("/capabilities", capabilities::routes())
         .nest("/jobs", jobs::routes())
         // Credential checks happen once, in `auth_gate_layer` on the outer

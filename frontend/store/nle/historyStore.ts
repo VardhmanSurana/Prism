@@ -1,12 +1,11 @@
-import { StateCreator } from 'zustand';
-import { NLEStore } from './types';
-import { Track } from '@/types/nle';
-import { MAX_HISTORY } from './helpers';
-import { computeTimelineDuration } from './timelineMath';
+import type { StateCreator } from 'zustand';
+import type { HistorySnapshot, NLEStore } from './types';
+import { findSelectedItem, MAX_HISTORY } from './helpers';
+import { computeLinearDuration } from './timelineMath';
 
 export interface HistorySlice {
-  _history: Track[][];
-  _historyIndex: number;
+  _past: HistorySnapshot[];
+  _future: HistorySnapshot[];
 
   pushHistory: () => void;
   undo: () => void;
@@ -15,62 +14,68 @@ export interface HistorySlice {
   canRedo: () => boolean;
 }
 
+function cloneSnapshot(snapshot: HistorySnapshot): HistorySnapshot {
+  return JSON.parse(JSON.stringify(snapshot)) as HistorySnapshot;
+}
+
 /**
- * createHistorySlice - Creates history slice.
+ * createHistorySlice - Creates the linear undo/redo history slice (`_past`/`_future` stacks).
  */
-export const createHistorySlice: StateCreator<NLEStore, [], [], HistorySlice> = (set, get) => ({
-  _history: [],
-  _historyIndex: -1,
-
-  pushHistory: () => {
+export const createHistorySlice: StateCreator<NLEStore, [], [], HistorySlice> = (set, get) => {
+  const stepHistory = (direction: 'undo' | 'redo') => {
     const s = get();
-    const snapshot = JSON.parse(JSON.stringify(s.tracks));
-    const newHistory = s._history.slice(0, s._historyIndex + 1);
-    newHistory.push(snapshot);
-    if (newHistory.length > MAX_HISTORY) {
-      newHistory.splice(0, newHistory.length - MAX_HISTORY);
-    }
-    set({
-      _history: newHistory,
-      _historyIndex: newHistory.length - 1,
+    const source = direction === 'undo' ? s._past : s._future;
+    if (source.length === 0) return;
+
+    const target = cloneSnapshot(source[source.length - 1]);
+    const current = cloneSnapshot({
+      spine: s.spine,
+      overlays: s.overlays,
+      audio: s.audio,
     });
-  },
+    const nextSource = source.slice(0, -1);
+    const dest = direction === 'undo' ? s._future : s._past;
+    const nextDest = [...dest, current].slice(-MAX_HISTORY);
 
-  undo: () => {
-    const s = get();
-    if (s._historyIndex < 0) return;
-    const snapshot = s._history[s._historyIndex];
+    const nextSelected =
+      s.selectedItem && findSelectedItem(target, s.selectedItem) ? s.selectedItem : null;
+
     set({
-      _historyIndex: s._historyIndex - 1,
-      tracks: snapshot,
-      duration: computeTimelineDuration(snapshot, s.projectFps),
+      _past: direction === 'undo' ? nextSource : nextDest,
+      _future: direction === 'undo' ? nextDest : nextSource,
+      spine: target.spine,
+      overlays: target.overlays,
+      audio: target.audio,
+      duration: computeLinearDuration(target.spine, target.overlays, target.audio, s.projectFps),
       isDirty: true,
-      selectedClipId: null,
-      selectedTrackId: null,
+      selectedItem: nextSelected,
     });
-  },
+  };
 
-  redo: () => {
-    const s = get();
-    if (s._historyIndex >= s._history.length - 1) return;
-    const snapshot = s._history[s._historyIndex + 1];
-    set({
-      _historyIndex: s._historyIndex + 1,
-      tracks: snapshot,
-      duration: computeTimelineDuration(snapshot, s.projectFps),
-      isDirty: true,
-      selectedClipId: null,
-      selectedTrackId: null,
-    });
-  },
+  return {
+    _past: [],
+    _future: [],
 
-  canUndo: () => {
-    const s = get();
-    return s._historyIndex >= 0;
-  },
+    pushHistory: () => {
+      const s = get();
+      const snapshot = cloneSnapshot({
+        spine: s.spine,
+        overlays: s.overlays,
+        audio: s.audio,
+      });
+      const nextPast = [...s._past, snapshot].slice(-MAX_HISTORY);
+      set({
+        _past: nextPast,
+        _future: [],
+      });
+    },
 
-  canRedo: () => {
-    const s = get();
-    return s._historyIndex < s._history.length - 1;
-  },
-});
+    undo: () => stepHistory('undo'),
+
+    redo: () => stepHistory('redo'),
+
+    canUndo: () => get()._past.length > 0,
+
+    canRedo: () => get()._future.length > 0,
+  };
+};

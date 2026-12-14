@@ -8,21 +8,14 @@ import { CanvasArea } from '../CanvasArea';
 import { useEditDraftAutoSave } from '@/hooks/useEditDraftAutoSave';
 import { Adjustments, toFilterString } from '../filterEngine';
 import { DEFAULT_CURVE, getCurvesTableValues } from '../curves';
-import { HealingSettings, DEFAULT_HEALING_SETTINGS } from '../healingEngine';
-import { LiquifyCanvasRef } from '../LiquifyCanvas';
-import { HealingCanvasRef } from '../HealingCanvas';
-import { DEFAULT_LIQUIFY_SETTINGS } from '../liquifyEngine';
-import { DEFAULT_LASSO_STATE, LassoState } from '../lassoEngine';
-import { RawSettings, DEFAULT_RAW_SETTINGS } from '../rawEngine';
 import {
   DEFAULT_PEN_SETTINGS,
   PenSettings,
   DrawToolId,
   Annotation,
-} from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
-import { InpaintCanvasHandle } from '@plugins/ai-vision-studio';
+} from '@plugins/retouch-metadata/AnnotationsPanel/types';
+import { InpaintCanvasHandle } from '@plugins/ai-vision';
 import { useEditStore } from '@/store/editStore';
-import { matchColorBetweenImages } from '@plugins/retouch-metadata-studio';
 
 import { useAnnotationsState } from './useAnnotationsState';
 import { useEditingHistory } from './useEditingHistory';
@@ -57,8 +50,6 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
   // ── Refs ──────────────────────────────────────────────────────────────────
   const cropperRef = useRef<any>(null);
   const inpaintCanvasRef = useRef<InpaintCanvasHandle | null>(null);
-  const healingCanvasRef = useRef<HealingCanvasRef | null>(null);
-  const liquifyCanvasRef = useRef<LiquifyCanvasRef | null>(null);
   const userChangedStyleRef = useRef(false);
 
   // ── UI state ──────────────────────────────────────────────────────────────
@@ -73,23 +64,6 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
   const [strokeWidth, setStrokeWidth] = useState<number>(4);
   const [brushSize, setBrushSize] = useState<number>(35);
   const [penSettings, setPenSettings] = useState<PenSettings>(DEFAULT_PEN_SETTINGS);
-
-  // ── Tool-specific local state ─────────────────────────────────────────────
-  const [healingSettings, setHealingSettings] = useState<HealingSettings>(DEFAULT_HEALING_SETTINGS);
-  const [healingHasStrokes, setHealingHasStrokes] = useState<boolean>(false);
-  const [liquifySettings, setLiquifySettings] = useState(DEFAULT_LIQUIFY_SETTINGS);
-  const [lassoState, setLassoState] = useState<LassoState>(DEFAULT_LASSO_STATE);
-  const [rawSettings, setRawSettings] = useState<RawSettings>(DEFAULT_RAW_SETTINGS);
-  const [activeLayerId, setActiveLayerId] = useState<string | null>('layer-base');
-
-  // ── Palette swatches ──────────────────────────────────────────────────────
-  const [paletteSwatches, setPaletteSwatches] = useState<string[]>([
-    '#808080', '#808080', '#808080', '#808080', '#808080', '#808080',
-  ]);
-  const [paletteLocked, setPaletteLocked] = useState<boolean[]>([
-    false, false, false, false, false, false,
-  ]);
-  const [palettePickingIndex, setPalettePickingIndex] = useState<number | null>(null);
 
   // ── Core hooks ────────────────────────────────────────────────────────────
   const { toastMessage, showToast } = useToast();
@@ -168,8 +142,9 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
   // ── Export / save / copy / auto-enhance ───────────────────────────────────
   const exporter = useExportSave({
     photoId, src, currentImageSrc, cropRect: transform.cropRect,
+    totalRotation, straightenAngle, flipH, flipV,
     cropperRef, adjustments, annotations: ann.annotations,
-    healingCanvasRef, liquifyCanvasRef, onSave, showToast,
+    onSave, showToast,
   });
 
   // ── Auto-save / draft ─────────────────────────────────────────────────────
@@ -177,42 +152,11 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
     photoId, adjustments, setAdjustments, totalRotation, setTotalRotation,
     straightenAngle, setStraightenAngle, flipH, setFlipH, flipV, setFlipV,
     annotations: ann.annotations, setAnnotations: ann.setAnnotations,
-    cropperRef, rawSettings, liquifySettings, isSaving: exporter.isSaving,
+    cropperRef, isSaving: exporter.isSaving,
   });
 
   // ── Exit guard ────────────────────────────────────────────────────────────
   const exit = useExitGuard({ isDirty: draft.isDirty, onClose, discardDraft: draft.discardDraft });
-
-  // ── Color match ───────────────────────────────────────────────────────────
-  const [isColorMatching, setIsColorMatching] = useState(false);
-  const handleApplyColorMatch = useCallback(async (refSrc: string, strength: number) => {
-    if (isColorMatching || !refSrc) return;
-    setIsColorMatching(true);
-
-    try {
-      const blobUrl = await matchColorBetweenImages(currentImageSrc, refSrc, strength);
-      history.createdUrlRef.current = blobUrl;
-
-      setCurrentImageSrc(blobUrl);
-      addHistoryEntry(
-        'colormatch' as HistoryActionType,
-        `Applied Shot Matcher (${strength}%)`,
-        undefined,
-        blobUrl,
-        undefined,
-        {
-          toolId: 'colormatch',
-          isSnapshot: true,
-        },
-      );
-      showToast('Color palette matched successfully');
-    } catch (e) {
-      console.error('Color match failed:', e);
-      showToast('Failed to apply color match', true);
-    } finally {
-      setIsColorMatching(false);
-    }
-  }, [isColorMatching, currentImageSrc, history, setCurrentImageSrc, addHistoryEntry, showToast]);
 
   // ── Global AI Processing Overlay State ────────────────────────────────────
   const aiStore = useAiLoadingStore();
@@ -222,8 +166,7 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
     ai.isSamSegmenting ||
     ai.isDepthProcessing ||
     ai.isEnhanceProcessing ||
-    ai.isCaptionLoading ||
-    isColorMatching;
+    ai.isCaptionLoading;
 
   const currentOperationName = useMemo(() => {
     if (aiStore.isLoading && aiStore.operationName) return aiStore.operationName;
@@ -232,7 +175,6 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
     if (ai.isDepthProcessing) return 'Monocular Depth & Bokeh';
     if (ai.isEnhanceProcessing) return 'AI Super-Resolution & Restore';
     if (ai.isCaptionLoading) return 'Florence-2 Vision Analysis';
-    if (isColorMatching) return 'Shot Matcher 3D Color Transfer';
     return 'AI Model Inference';
   }, [
     aiStore.isLoading,
@@ -242,14 +184,7 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
     ai.isDepthProcessing,
     ai.isEnhanceProcessing,
     ai.isCaptionLoading,
-    isColorMatching,
   ]);
-
-  // ── Raw settings change → adjustments merge ───────────────────────────────
-  const handleRawSettingsChange = useCallback((raw: RawSettings) => {
-    setRawSettings(raw);
-    setAdjustments((prev: Adjustments) => ({ ...prev, raw }));
-  }, [setAdjustments]);
 
   // ── Adjustments & edit clipboard ──────────────────────────────────────────
   const handleAdjChange = useCallback((a: Adjustments) => setAdjustments(a), [setAdjustments]);
@@ -274,21 +209,6 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
     const partial = await exporter.handleAutoEnhance();
     if (partial) setAdjustments(prev => ({ ...prev, ...partial }));
   }, [photoId, exporter, setAdjustments]);
-
-  // ── Palette eyedropper ────────────────────────────────────────────────────
-  const handlePaletteColorPicked = useCallback((hex: string, targetIdx: number) => {
-    setPaletteSwatches(prev => {
-      const next = [...prev];
-      next[targetIdx] = hex;
-      return next;
-    });
-    setPaletteLocked(prev => {
-      const next = [...prev];
-      next[targetIdx] = true;
-      return next;
-    });
-    setPalettePickingIndex(null);
-  }, []);
 
   // ── Derived ───────────────────────────────────────────────────────────────
   const filterString = useMemo(() => toFilterString(adjustments), [adjustments]);
@@ -319,49 +239,6 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
     activeDrawTool, setActiveDrawTool, activeColor, setActiveColor,
     setActiveOpacity, strokeWidth, setStrokeWidth,
     brushSize, setBrushSize, penSettings, setPenSettings, userChangedStyleRef,
-    healing: {
-      settings: healingSettings, setSettings: setHealingSettings,
-      canvasRef: healingCanvasRef,
-      onClearStrokes: () => {
-        healingCanvasRef.current?.clearStrokes();
-        setHealingHasStrokes(false);
-      },
-      hasStrokes: healingHasStrokes,
-    },
-    liquify: {
-      settings: liquifySettings, setSettings: setLiquifySettings,
-      canvasRef: liquifyCanvasRef,
-      onResetMesh: () => {
-        setLiquifySettings(DEFAULT_LIQUIFY_SETTINGS);
-        liquifyCanvasRef.current?.resetMesh();
-      },
-    },
-    lasso: {
-      state: lassoState,
-      setState: setLassoState,
-      naturalWidth: naturalDimensions.width,
-      naturalHeight: naturalDimensions.height,
-      onConvertToInpaintMask: (maskUrl: string) => {
-        inpaint.setInpaintMask(maskUrl);
-        setActiveTool('inpaint');
-      },
-      onAddHistoryEntry: (toolId: string, description: string) => {
-        addHistoryEntry(
-          toolId as HistoryActionType,
-          description,
-          undefined,
-          undefined,
-          undefined,
-          { isSnapshot: true },
-        );
-      },
-    },
-    layers: { activeLayerId, setActiveLayerId },
-    palette: {
-      swatches: paletteSwatches, locked: paletteLocked,
-      setSwatches: setPaletteSwatches, setLocked: setPaletteLocked,
-      pickingIndex: palettePickingIndex, onStartPicking: setPalettePickingIndex,
-    },
     inpaint: {
       inpaintMode: inpaint.inpaintMode,
       inpaintOperation: inpaint.inpaintOperation,
@@ -412,16 +289,13 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
       handleResetCrop: transform.handleResetCrop,
       handleRotate: transform.handleRotate,
       handleSetAspectRatio: transform.handleSetAspectRatio,
-      handleSetFocalCrop: transform.handleSetFocalCrop,
       handleReady: transform.handleReady,
       handleFlipH: transform.handleFlipH,
       handleFlipV: transform.handleFlipV,
       handleStraighten: transform.handleStraighten,
     },
-    raw: { settings: rawSettings, onChange: handleRawSettingsChange },
-    isColorMatching, isAutoEnhancing: exporter.isAutoEnhancing,
-    handleAdjChange, handleRawSettingsChange,
-    handleApplyColorMatch, handleAutoEnhance,
+    isAutoEnhancing: exporter.isAutoEnhancing,
+    handleAdjChange, handleAutoEnhance,
     setInpaintMask: inpaint.setInpaintMask, setActiveTool,
     flipH, flipV, setFlipH, setFlipV,
     faces: faces.faces,
@@ -468,6 +342,10 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
             cropRect={transform.cropRect}
             onCropChange={transform.onCropChange}
             aspectRatio={transform.currentRatio}
+            totalRotation={totalRotation}
+            straightenAngle={straightenAngle}
+            flipH={flipH}
+            flipV={flipV}
             handleCropEvent={transform.handleCropEvent}
             handleReady={transform.handleReady}
             activeTool={activeTool}
@@ -527,19 +405,9 @@ export const EditingMode: React.FC<EditingModeProps> = ({ src, onClose, onSave, 
             showDoodleGuide={ann.showDoodleGuide}
             setShowDoodleGuide={ann.setShowDoodleGuide}
             penSettings={penSettings}
-            healingSettings={healingSettings}
-            healingCanvasRef={healingCanvasRef}
-            onHealingStrokeComplete={() => setHealingHasStrokes(true)}
-            lassoState={lassoState}
-            onLassoStateChange={setLassoState}
-            palettePickingIndex={palettePickingIndex}
-            onPaletteColorPicked={handlePaletteColorPicked}
-            onCancelPalettePicking={() => setPalettePickingIndex(null)}
             faces={faces.faces}
             selectedFaceIndex={faces.selectedFaceIndex}
             onSelectFace={faces.setSelectedFaceIndex}
-            liquifySettings={liquifySettings}
-            liquifyCanvasRef={liquifyCanvasRef}
           />
 
           <AiModelLoadingOverlay

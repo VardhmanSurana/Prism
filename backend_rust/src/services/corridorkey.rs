@@ -27,7 +27,6 @@ use tracing::{info, warn};
 use crate::config::Config;
 use crate::AppState;
 
-const PLUGIN_ID: &str = "corridorkey-keyer";
 const CORRIDORKEY_REPO: &str = "https://github.com/nikopueringer/CorridorKey";
 const JOB_RETENTION: Duration = Duration::from_secs(60 * 60);
 const STDERR_TAIL_LIMIT: usize = 16 * 1024;
@@ -265,18 +264,16 @@ fn venv_python(root: &Path) -> PathBuf {
 
 fn worker_script(config: &Config) -> Option<PathBuf> {
     let configured = config
-        .plugins_dir
-        .join(PLUGIN_ID)
-        .join("engine")
+        .models_dir
+        .join("engines")
+        .join("corridorkey")
         .join("worker.py");
     if configured.is_file() {
         return configured.canonicalize().ok().or(Some(configured));
     }
     let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("plugins")
-        .join(PLUGIN_ID)
-        .join("engine")
+        .join("engines")
+        .join("corridorkey")
         .join("worker.py");
     if dev.is_file() {
         return dev.canonicalize().ok().or(Some(dev));

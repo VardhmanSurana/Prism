@@ -15,13 +15,6 @@ import { useSyncStore } from '../store/syncStore';
  * useAppState - Hook managing app state.
  */
 export function useAppState() {
-  const { photos, setPhotos, fetchPhotos, isLoading, isStatusLoading } = usePhotos();
-  /**
-   * syncStatus - Performs sync status.
-   */
-  const syncStatus = useSyncStore((s) => s.syncStatus);
-  const [contextPhotos, setContextPhotos] = useState<Photo[] | null>(null);
-
   const {
     currentView,
     setCurrentView: setView,
@@ -32,6 +25,13 @@ export function useAppState() {
     isChatOpen,
     setIsChatOpen,
   } = useFilters();
+
+  const { photos, setPhotos, fetchPhotos, isLoading, isStatusLoading } = usePhotos(activeFilters);
+  /**
+   * syncStatus - Performs sync status.
+   */
+  const syncStatus = useSyncStore((s) => s.syncStatus);
+  const [contextPhotos, setContextPhotos] = useState<Photo[] | null>(null);
 
   const {
     selectedPhoto,

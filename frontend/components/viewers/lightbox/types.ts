@@ -25,27 +25,6 @@ export interface FilmstripProps {
   onSelect: (photo: Photo) => void;
 }
 
-export interface ToolbarProps {
-  photo: Photo;
-  highResStatus: 'loading' | 'loaded' | 'error';
-  zoomScale: number;
-  showInfo: boolean;
-  currentIndex: number;
-  totalCount: number;
-  slideshowActive?: boolean;
-  canStartSlideshow?: boolean;
-  onClose: () => void;
-  onSetZoomScale: (scale: number) => void;
-  onResetInteraction: () => void;
-  onToggleShowInfo: () => void;
-  onToggleFavorite?: () => void;
-  onEdit?: () => void;
-  onTrash?: () => void;
-  onRemoveFromAlbum?: () => void;
-  onSetAsCover?: () => void;
-  onStartSlideshow?: () => void;
-}
-
 export interface VideoPlayerProps {
   photo: Photo;
   onClose?: () => void;

@@ -28,7 +28,7 @@ export const UserTemplateCard: React.FC<UserTemplateCardProps> = ({
     <div
       className={`group flex items-center gap-3 p-2.5 rounded-xl border transition-all cursor-pointer ${
         isActive
-          ? 'border-white bg-white text-black shadow-lg'
+          ? 'border-white bg-[#808080]/20 text-white shadow-[0_0_12px_rgba(255,255,255,0.12)]'
           : 'bg-[var(--bg-tertiary)] border-white/5 hover:bg-white/[0.04] hover:border-white/15'
       }`}
       onClick={() => onApply(template)}
@@ -43,10 +43,10 @@ export const UserTemplateCard: React.FC<UserTemplateCardProps> = ({
         />
       </div>
       <div className="flex-1 min-w-0">
-        <p className={`text-xs font-bold truncate ${isActive ? 'text-black' : 'text-white/70'}`}>
+        <p className={`text-xs font-bold truncate ${isActive ? 'text-white' : 'text-white/70'}`}>
           {template.name}
         </p>
-        <p className={`text-[9px] ${isActive ? 'text-black/60 font-medium' : 'text-white/25'} mt-0.5`}>
+        <p className={`text-[9px] ${isActive ? 'text-white/60 font-medium' : 'text-white/25'} mt-0.5`}>
           {new Date(template.createdAt).toLocaleDateString()}
         </p>
       </div>

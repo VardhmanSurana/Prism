@@ -12,7 +12,6 @@ pub struct Config {
     pub gpu_mode: String,
     pub models_dir: PathBuf,
     pub packs_dir: PathBuf,
-    pub plugins_dir: PathBuf,
     pub map_cache_dir: PathBuf,
     /// Thumbnail quality preset: "fast" (60%/256px), "balanced" (85%/400px), "quality" (95%/800px).
     pub thumb_quality: String,
@@ -71,18 +70,6 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(|_| models_dir.join("packs"));
 
-        let plugins_dir = env::var("PLUGINS_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                let cur = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                let root_plugins = cur.join("../plugins");
-                if root_plugins.exists() {
-                    root_plugins
-                } else {
-                    cur.join("plugins")
-                }
-            });
-
         let map_cache_dir = env::var("MAP_CACHE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| {
@@ -101,7 +88,6 @@ impl Config {
             gpu_mode,
             models_dir,
             packs_dir,
-            plugins_dir,
             map_cache_dir,
             thumb_quality: "balanced".to_string(),
             thumb_format: "jpeg".to_string(),
@@ -121,7 +107,6 @@ impl Default for Config {
             gpu_mode: "cpu".to_string(),
             models_dir: PathBuf::from("models"),
             packs_dir: PathBuf::from("packs"),
-            plugins_dir: PathBuf::from("plugins"),
             map_cache_dir: PathBuf::from("map_cache"),
             thumb_quality: "balanced".to_string(),
             thumb_format: "jpeg".to_string(),

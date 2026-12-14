@@ -16,10 +16,8 @@ import {
   Trash2,
   Settings,
   X,
-  Network,
 } from 'lucide-react';
 import type { ViewMode } from '@/types';
-import { useSettingsStore } from '@/store';
 
 type ExtendedViewMode = ViewMode | 'videos' | 'duplicates' | 'analytics';
 
@@ -39,7 +37,6 @@ const PRIMARY_TABS: { id: ViewMode; label: string; icon: React.ElementType }[] =
   { id: 'gallery', label: 'Library', icon: ImageIcon },
   { id: 'albums', label: 'Albums', icon: FolderHeart },
   { id: 'explore', label: 'Explore', icon: Compass },
-  { id: 'agent', label: 'Assistant', icon: Sparkles },
 ];
 
 const MORE_DESTINATIONS: NavDestination[] = [
@@ -47,7 +44,6 @@ const MORE_DESTINATIONS: NavDestination[] = [
   { id: 'favorites', label: 'Favorites', subtitle: 'Starred photos & clips', icon: Heart },
   { id: 'videos', label: 'Videos', subtitle: 'Clips & NLE timeline', icon: Video },
   { id: 'map', label: 'Map', subtitle: 'Geotagged locations', icon: MapPin },
-  { id: 'agent', label: 'AI Assistant', subtitle: 'Ask & curate with AI', icon: Sparkles },
   { id: 'toolbox', label: 'AI Toolbox', subtitle: 'Enhance, upscale & edit', icon: Wand2 },
   { id: 'duplicates', label: 'Duplicates', subtitle: 'Clean up similar shots', icon: Copy },
   { id: 'analytics', label: 'Analytics', subtitle: 'Library stats & insights', icon: BarChart3 },
@@ -63,13 +59,8 @@ const PRIMARY_TAB_IDS = new Set<string>(PRIMARY_TABS.map((t) => t.id));
  */
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ currentView, onChangeView }) => {
   const [isMoreOpen, setIsMoreOpen] = useState(false);
-  const isAgentEnabled = useSettingsStore((s) => s.isAgentEnabled);
 
-  // Media graph rides the agent availability flag — show both or neither
-  // (spec §4.1); the sheet reads a derived list, the module const stays pure.
-  const destinations = isAgentEnabled
-    ? [...MORE_DESTINATIONS, { id: 'mediaGraph' as const, label: 'Media Graph', subtitle: 'Cluster canvas & graph view', icon: Network }]
-    : MORE_DESTINATIONS;
+  const destinations = MORE_DESTINATIONS;
 
   const isSecondaryViewActive = !PRIMARY_TAB_IDS.has(currentView);
   const isMoreHighlighted = isMoreOpen || isSecondaryViewActive;

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Play, Square, Zap } from 'lucide-react';
 import { API_BASE } from '../../constants';
 import { Switch } from '../ui';
-import { useSettingsStore } from '../../store';
+import { Dropdown } from '../ui/Dropdown';
 
 interface GeneralSettings {
   ENABLE_IMAGE_BG_PROCESS: boolean;
@@ -15,16 +15,11 @@ interface GeneralSettings {
   ENABLE_VIDEO_FACE: boolean;
   ENABLE_AI_SUBTITLES: boolean;
 
-  ENABLE_AI_AGENT: boolean;
   ENABLE_AI_INPAINTING: boolean;
   ENABLE_VIDEO_EDITOR_AI: boolean;
 
   GPU_MODE: string;
 
-  AGENT_PROVIDER?: string;
-  AGENT_BASE_URL?: string;
-  AGENT_API_KEY?: string;
-  AGENT_MODEL_NAME?: string;
 }
 
 interface WorkerStatus {
@@ -55,8 +50,6 @@ export const AISettings: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [manualPaused, setManualPaused] = useState<boolean | null>(null);
 
-  const setAgentEnabled = useSettingsStore(s => s.setAgentEnabled);
-
   useEffect(() => {
     fetchSettings();
     fetchWorkerStatus();
@@ -78,7 +71,6 @@ export const AISettings: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         setSettings(data);
-        setAgentEnabled(data.ENABLE_AI_AGENT);
       } else {
         setError('Failed to load settings');
       }
@@ -118,7 +110,6 @@ export const AISettings: React.FC = () => {
         body: JSON.stringify(updated),
       });
       if (res.ok) {
-        setAgentEnabled(updated.ENABLE_AI_AGENT);
       } else {
         setError('Failed to save settings');
       }
@@ -262,20 +253,13 @@ export const AISettings: React.FC = () => {
               <span className="text-xs font-medium text-[#f5f0ed]">Device Selection</span>
               <span className="text-[11px] text-[#78716c]">Runtime backend for PyTorch & local inference models</span>
             </div>
-            <select
-              className="px-3 py-1.5 rounded-xl bg-[#1d1b1a] border border-white/10 text-xs font-mono text-[#f5f0ed] focus:outline-none focus:border-white/20"
-              id="gpu-mode-select"
-              name="gpuMode"
+            <Dropdown
               value={settings.GPU_MODE}
-              onChange={(e) => handleSelectChange(e.target.value)}
-              aria-label="GPU processing mode"
-            >
-              {GPU_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => handleSelectChange(val)}
+              options={GPU_OPTIONS}
+              className="w-48"
+              triggerClassName="px-3 py-1.5 rounded-xl bg-[#1d1b1a] border-white/10 text-xs font-mono"
+            />
           </div>
 
           <div className="flex items-center justify-between py-3 border-b border-white/5 last:border-b-0">
@@ -426,99 +410,6 @@ export const AISettings: React.FC = () => {
             />
           </div>
 
-          <div className="flex items-center justify-between py-3 border-b border-white/5 last:border-b-0 border-none">
-            <div className="flex flex-col">
-              <span className="text-xs font-medium text-[#f5f0ed]">Conversational AI Agent</span>
-              <span className="text-[11px] text-[#78716c]">Interactive photo query assistant</span>
-            </div>
-            <Switch
-              label=""
-              checked={settings.ENABLE_AI_AGENT}
-              onToggle={() => handleToggle('ENABLE_AI_AGENT')}
-              ariaLabel="Toggle Conversational AI Agent"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* ═══════ GRID ROW 2.5: PRISM AI AGENT MODEL & PROVIDER ═══════ */}
-      <div className="bg-[#211f1e] border border-white/5 p-5 rounded-2xl shadow-sm">
-        <div className="bg-[#211f1e] border border-white/5 p-5 rounded-2xl shadow-sm-title flex items-center justify-between mb-3">
-          <span>Prism AI Agent Model & Provider</span>
-          <span className="font-mono text-[10px] text-[#e5a93c] font-bold uppercase">
-            {(settings.AGENT_PROVIDER || 'local') === 'local' ? 'Local Gemma 4B' : 'Cloud Endpoint'}
-          </span>
-        </div>
-
-        <div className="space-y-4">
-          <div className="flex items-center justify-between py-3 border-b border-white/5 last:border-b-0 border-none">
-            <div className="flex flex-col">
-              <span className="text-xs font-medium text-[#f5f0ed]">Agent Model Provider</span>
-              <span className="text-[11px] text-[#78716c]">Choose between local offline Gemma 4B or external ChatGPT-compatible cloud endpoints</span>
-            </div>
-            <select
-              className="px-3 py-1.5 rounded-xl bg-[#1d1b1a] border border-white/10 text-xs font-mono text-[#f5f0ed] focus:outline-none focus:border-white/20"
-              value={settings.AGENT_PROVIDER || 'local'}
-              onChange={(e) => {
-                const updated = { ...settings, AGENT_PROVIDER: e.target.value };
-                setSettings(updated);
-                saveSettings(updated);
-              }}
-              aria-label="Agent Model Provider"
-            >
-              <option value="local">Local Gemma 4B (llama-server)</option>
-              <option value="cloud">Cloud Endpoint (ChatGPT / OpenAI Format)</option>
-            </select>
-          </div>
-
-          {(settings.AGENT_PROVIDER || 'local') === 'cloud' && (
-            <div className="p-4 rounded-xl bg-white/[0.02] border border-white/10 space-y-3 font-mono text-xs">
-              <div className="space-y-1">
-                <label className="text-zinc-400 block font-semibold text-[11px]">Cloud Base URL (OpenAI / ChatGPT Specification)</label>
-                <input
-                  type="text"
-                  placeholder="https://api.openai.com/v1"
-                  value={settings.AGENT_BASE_URL || ''}
-                  onChange={(e) => {
-                    const updated = { ...settings, AGENT_BASE_URL: e.target.value };
-                    setSettings(updated);
-                  }}
-                  onBlur={() => saveSettings(settings)}
-                  className="w-full bg-[#1d1b1a] border border-white/10 rounded-lg px-3 py-2 text-white font-mono text-xs focus:outline-none focus:border-[#e5a93c]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-zinc-400 block font-semibold text-[11px]">API Key</label>
-                <input
-                  type="password"
-                  placeholder="sk-..."
-                  value={settings.AGENT_API_KEY || ''}
-                  onChange={(e) => {
-                    const updated = { ...settings, AGENT_API_KEY: e.target.value };
-                    setSettings(updated);
-                  }}
-                  onBlur={() => saveSettings(settings)}
-                  className="w-full bg-[#1d1b1a] border border-white/10 rounded-lg px-3 py-2 text-white font-mono text-xs focus:outline-none focus:border-[#e5a93c]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-zinc-400 block font-semibold text-[11px]">Model Name</label>
-                <input
-                  type="text"
-                  placeholder="gpt-4o / gemini-1.5-flash / qwen2.5"
-                  value={settings.AGENT_MODEL_NAME || 'gemma-4b'}
-                  onChange={(e) => {
-                    const updated = { ...settings, AGENT_MODEL_NAME: e.target.value };
-                    setSettings(updated);
-                  }}
-                  onBlur={() => saveSettings(settings)}
-                  className="w-full bg-[#1d1b1a] border border-white/10 rounded-lg px-3 py-2 text-white font-mono text-xs focus:outline-none focus:border-[#e5a93c]"
-                />
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

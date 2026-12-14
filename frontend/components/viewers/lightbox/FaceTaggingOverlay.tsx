@@ -75,23 +75,14 @@ export const FaceTaggingOverlay: React.FC<FaceTaggingOverlayProps> = ({
   const parseBox = (rawBox: string | null) => {
     const normalize = (b: { x: number; y: number; w: number; h: number }) => {
       if (b.x > 1 || b.y > 1 || b.w > 1 || b.h > 1) {
-        const imgW = photo.width || 0;
-        const imgH = photo.height || 0;
+        const imgW = imageBounds.naturalWidth || photo.width || 0;
+        const imgH = imageBounds.naturalHeight || photo.height || 0;
         if (imgW > 0 && imgH > 0) {
-          // Worker face analysis runs on a 2048px max-dim working copy for >2048px photos.
-          const maxDim = Math.max(imgW, imgH);
-          const workScale = maxDim > 2048 ? 2048 / maxDim : 1;
-          const workW = Math.round(imgW * workScale);
-          const workH = Math.round(imgH * workScale);
-          const useWorkingDims =
-            workScale < 1 && b.x + b.w <= workW + 2 && b.y + b.h <= workH + 2;
-          const denomW = useWorkingDims ? workW : imgW;
-          const denomH = useWorkingDims ? workH : imgH;
           return {
-            x: b.x / denomW,
-            y: b.y / denomH,
-            w: b.w / denomW,
-            h: b.h / denomH,
+            x: b.x / imgW,
+            y: b.y / imgH,
+            w: b.w / imgW,
+            h: b.h / imgH,
           };
         }
       }

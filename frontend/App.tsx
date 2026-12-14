@@ -26,8 +26,6 @@ import { useTelemetry } from './hooks/useTelemetry';
 import { ShareModal, type ShareTarget, SharePortalView } from './components/sharing';
 import { QuickLookView } from './components/QuickLook/QuickLookView';
 import { UpdateManager } from './components/updater/UpdateManager';
-import { useSafeModeStore } from '@/store/safeModeStore';
-import { ShieldAlert } from 'lucide-react';
 
 /**
  * Lightbox - Renders lightbox.
@@ -46,12 +44,6 @@ const ConfirmDialog = React.lazy(() =>
  */
 const FileFolderBrowserDialog = React.lazy(() =>
   import('./components/FileFolderBrowser/FileFolderBrowserDialog').then((m) => ({ default: m.FileFolderBrowserDialog }))
-);
-/**
- * CollageMaker - Renders collage maker.
- */
-const CollageMaker = React.lazy(() =>
-  import('./components/PhotoView/CollageMaker').then((m) => ({ default: m.CollageMaker }))
 );
 /**
  * PhotoBook - Renders photo book.
@@ -138,6 +130,7 @@ function App() {
     selectedAlbum,
     handleRemoveSingleFromActiveAlbum,
     handleSetAlbumCover,
+    activeFilters,
   } = useAppState();
 
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
@@ -235,17 +228,9 @@ function App() {
   /**
    * isAgentEnabled - Performs is agent enabled.
    */
-  const isAgentEnabled = useSettingsStore((s) => s.isAgentEnabled);
-
   React.useEffect(() => {
     fetchSettings();
   }, [fetchSettings]);
-
-  React.useEffect(() => {
-    if (currentView === 'agent' && !isAgentEnabled) {
-      setCurrentView('gallery');
-    }
-  }, [currentView, isAgentEnabled, setCurrentView]);
 
   // Track 404s so broken or stale routes show up in telemetry.
   React.useEffect(() => {
@@ -280,13 +265,12 @@ function App() {
    */
   const handleViewChange = useCallback((v: ViewMode) => {
     setCurrentView(v);
-    setActiveFilters(null);
     logNavigation(`view:${v}`, { view: v });
     if (v !== 'locked') {
       handleLockSession();
       clearSelection();
     }
-  }, [setCurrentView, setActiveFilters, handleLockSession, clearSelection, logNavigation]);
+  }, [setCurrentView, handleLockSession, clearSelection, logNavigation]);
 
   /**
    * handleResetSuccess - Handles reset success.
@@ -366,16 +350,10 @@ function App() {
    */
   const handleAddToAlbumClose = useCallback(() => setIsAddToAlbumOpen(false), [setIsAddToAlbumOpen]);
 
-  const [isCollageOpen, setIsCollageOpen] = useState(false);
   const [isPhotoBookOpen, setIsPhotoBookOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
-
-  const isSafeMode = useSafeModeStore((s) => s.isSafeMode);
-  const safeModeReason = useSafeModeStore((s) => s.safeModeReason);
-  const disableSafeMode = useSafeModeStore((s) => s.disableSafeMode);
-  const toggleSafeMode = useSafeModeStore((s) => s.toggleSafeMode);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && !localStorage.getItem('prism_onboarding_completed')) {
@@ -395,18 +373,6 @@ function App() {
   }, []);
 
   /**
-   * selectedPhotos - Performs selected photos.
-   */
-  const selectedPhotos = useMemo(() =>
-    displayedPhotos.filter(p => selectedIds.has(String(p.id))),
-    [displayedPhotos, selectedIds]
-  );
-
-  /**
-   * handleCollage - Handles collage.
-   */
-  const handleCollage = useCallback(() => setIsCollageOpen(true), []);
-  /**
    * handlePhotoBook - Handles photo book.
    */
   const handlePhotoBook = useCallback(() => setIsPhotoBookOpen(true), []);
@@ -420,9 +386,8 @@ function App() {
         onUpload: () => handleUpload([]),
         onSearch: (q: string) => setActiveFilters({ query: q, startDate: undefined, endDate: undefined, location: undefined }),
         onToggleLock: handleLockSession,
-        onToggleSafeMode: () => toggleSafeMode(),
       }),
-    [handleViewChange, handleUpload, setActiveFilters, handleLockSession, toggleSafeMode]
+    [handleViewChange, handleUpload, setActiveFilters, handleLockSession]
   );
 
   // ─── Global Keyboard Shortcuts ─────────────────────────────────────────────
@@ -489,27 +454,12 @@ function App() {
         )}
 
         <main className="flex-1 flex flex-col min-w-0 relative z-10 pb-safe bg-[#151312]">
-          {isSafeMode && (
-            <div className="bg-amber-500/15 border-b border-amber-500/30 px-6 py-2 flex items-center justify-between text-xs text-amber-200 shrink-0 z-50">
-              <div className="flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-                <span className="font-semibold">Safe Mode Active:</span>
-                <span className="text-amber-300/90">{safeModeReason || 'Third-party plugins and UI extensions isolated.'}</span>
-              </div>
-              <button
-                onClick={disableSafeMode}
-                className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-xs font-medium transition cursor-pointer"
-              >
-                Exit Safe Mode
-              </button>
-            </div>
-          )}
-
           {!isMobile && currentView === 'gallery' && (
             <Header
               onSearch={setActiveFilters}
               sortMode={sortMode}
               onSortChange={setSortMode}
+              activeQuery={activeFilters?.query ?? ''}
               onChangeView={handleViewChange}
               onUpload={handleUpload}
               onImportProgress={setImportStatus}
@@ -577,6 +527,7 @@ function App() {
                 onSearch={setActiveFilters}
                 sortMode={sortMode}
                 onSortChange={setSortMode}
+                activeQuery={activeFilters?.query ?? ''}
                 onChangeView={handleViewChange}
                 onUpload={() => {
                   const input = document.getElementById('prism-mobile-file-upload') as HTMLInputElement | null;
@@ -595,6 +546,7 @@ function App() {
             photos={displayedPhotos}
             isLoading={isLoading}
             isStatusLoading={isStatusLoading}
+            activeQuery={activeFilters?.query ?? ''}
             selectedIds={selectedIds}
             isLockedAuthenticated={isLockedAuthenticated}
             scrollRef={scrollRef}
@@ -632,7 +584,6 @@ function App() {
             onToggleLock={handleBulkLockToggle}
             onDelete={handleBulkDeleteFromBar}
             onRestore={handleBulkRestoreWithAnnounce}
-            onCollage={handleCollage}
             onPhotoBook={handlePhotoBook}
             onToolbox={() => handleViewChange('toolbox')}
             onPasteEdits={handleBulkPasteEdits}
@@ -694,13 +645,6 @@ function App() {
           />
         </Suspense>
 
-        <Suspense fallback={null}>
-          <CollageMaker
-            photos={selectedPhotos}
-            isOpen={isCollageOpen}
-            onClose={() => setIsCollageOpen(false)}
-          />
-        </Suspense>
         <Suspense fallback={null}>
           <PhotoBook
             isOpen={isPhotoBookOpen}

@@ -27,14 +27,11 @@ pub async fn get_advanced_settings(
     let master_key = *state.vault_key.read();
 
     let api_key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key").await;
-    let agent_key =
-        crate::services::secrets::get_secret(&state.db, &master_key, "agent_api_key").await;
 
     Ok(Json(json!({
         "config": config,
         "secrets": {
             "api_key_masked": api_key.as_deref().map(crate::services::secrets::mask).unwrap_or_default(),
-            "agent_api_key_masked": agent_key.as_deref().map(crate::services::secrets::mask).unwrap_or_default(),
         },
         "vault_initialized": true,
         "restart_required": false,
@@ -48,7 +45,6 @@ pub struct SaveAdvancedSettingsRequest {
     pub config: crate::services::app_config::AdvancedConfig,
     /// Optional new secret values; empty strings clear the secret, None keeps the existing one.
     pub api_key: Option<String>,
-    pub agent_api_key: Option<String>,
 }
 
 /// save_advanced_settings - Persists advanced config; secrets are encrypted at rest (AES-256-GCM).
@@ -80,18 +76,6 @@ pub async fn save_advanced_settings(
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         }
     }
-    if let Some(value) = payload.agent_api_key.clone() {
-        if value.is_empty() {
-            let _ = sqlx::query("DELETE FROM settings WHERE key = 'secret_agent_api_key'")
-                .execute(&state.db)
-                .await;
-        } else {
-            crate::services::secrets::set_secret(&state.db, &master_key, "agent_api_key", &value)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        }
-    }
-
     Ok(Json(json!({
         "ok": true,
         "note": "Directory changes take effect after backend restart."
@@ -119,14 +103,9 @@ pub async fn get_general_settings(State(state): State<Arc<AppState>>) -> Json<Va
         "ENABLE_VIDEO_BG_PROCESS": true,
         "ENABLE_VIDEO_FACE": true,
         "ENABLE_AI_SUBTITLES": false,
-        "ENABLE_AI_AGENT": true,
         "ENABLE_AI_INPAINTING": true,
         "ENABLE_VIDEO_EDITOR_AI": true,
         "GPU_MODE": "auto",
-        "AGENT_PROVIDER": "local",
-        "AGENT_BASE_URL": "https://api.openai.com/v1",
-        "AGENT_API_KEY": "",
-        "AGENT_MODEL_NAME": "gemma-4b",
         "backend": "rust-axum",
         "port": state.config.port
     });
@@ -314,8 +293,6 @@ pub async fn reset_library(
         "DELETE FROM faces",
         "DELETE FROM events",
         "DELETE FROM video_projects",
-        "DELETE FROM agent_messages",
-        "DELETE FROM agent_sessions",
         "DELETE FROM background_jobs",
     ] {
         sqlx::query(statement)

@@ -3,67 +3,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentChatRequest {
-    pub message: String,
-    pub session_id: Option<String>,
-    pub image_path: Option<String>,
-    /// Media-graph M4 (§3.7): the cluster id the client currently has active in
-    /// the graph view. Absent/unknown → the turn runs unfocused (byte-identical
-    /// to the pre-M4 behaviour), never an error — stale focus degrades
-    /// gracefully.
-    #[serde(default)]
-    pub active_cluster_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentUploadResponse {
-    pub image_path: String,
-    pub image_url: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
-pub struct AgentSession {
-    pub id: i64,
-    pub uuid: String,
-    pub title: String,
-    pub created_at: Option<DateTime<Utc>>,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
-pub struct AgentMessageRow {
-    pub id: i64,
-    pub session_id: String,
-    pub role: String,
-    pub content: String,
-    pub photos_json: Option<String>,
-    pub plan_json: Option<String>,
-    pub tools_json: Option<String>,
-    pub attached_image_json: Option<String>,
-    /// Versioned media-graph context (spec §3.6, column added additively,
-    /// M2): NULL for clarify / ask-image turns.
-    pub graph_context_json: Option<String>,
-    pub created_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentMessage {
-    pub id: Option<i64>,
-    pub uuid: Option<String>,
-    pub role: String,
-    pub content: String,
-    pub photos: Option<Vec<Photo>>,
-    pub plan: Option<serde_json::Value>,
-    pub tools: Option<Vec<serde_json::Value>>,
-    pub total_candidates: Option<i64>,
-    pub attached_image: Option<serde_json::Value>,
-    /// Decoded `graph_context_json` (`serde_json::from_str(..).ok()` leniency,
-    /// mirroring photos_json); absent/NULL/malformed → None.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub graph_context: Option<serde_json::Value>,
-}
-
 /// Column list for listing/feed projections of `photos`.
 ///
 /// Deliberately narrower than `SELECT *`: `embedding` (768-float JSON),
@@ -78,7 +17,7 @@ pub const PHOTO_LIST_COLUMNS: &str = "id, uuid, filename, path, url, width, heig
     blur_score, file_size, content_type, exif_make, exif_model, exif_focal_length, \
     exif_iso, duration, fps, codec, audio_codec, rotation, video_faces_scanned, \
     animated_url, event_id, cull_status, rating, burst_group_id, missing_since, \
-    last_verified";
+    last_verified, is_motion_photo, motion_video_path";
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct Photo {
@@ -150,6 +89,15 @@ pub struct Photo {
     #[serde(default)]
     #[sqlx(default)]
     pub last_verified: Option<DateTime<Utc>>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub is_motion_photo: bool,
+    #[serde(skip_serializing)]
+    #[sqlx(default)]
+    pub motion_video_path: Option<String>,
+    #[serde(default)]
+    #[sqlx(default)]
+    pub motion_video_url: Option<String>,
 }
 
 impl Photo {
@@ -176,10 +124,13 @@ impl Photo {
         if self.is_video() && self.animated_url.as_deref().unwrap_or("").is_empty() {
             self.animated_url = Some(format!("/api/v1/photos/{}/animated", p_key));
         }
+        if self.is_motion_photo && self.motion_video_url.as_deref().unwrap_or("").is_empty() {
+            self.motion_video_url = Some(format!("/api/v1/photos/{}/motion", p_key));
+        }
         if self.date_taken.is_none() {
             self.date_taken = self.upload_date.or(Some(Utc::now()));
         }
-        if self.date.is_none() {
+        if self.date_taken.is_some() {
             self.date = self.date_taken;
         }
     }

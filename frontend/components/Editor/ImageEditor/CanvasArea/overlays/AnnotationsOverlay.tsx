@@ -2,8 +2,8 @@
  * AnnotationsOverlay.tsx
  */
 import React from 'react';
-import { AnnotationCanvas } from '@plugins/retouch-metadata-studio';
-import type { Annotation, DrawToolId, PenSettings } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import { AnnotationCanvas } from '@plugins/retouch-metadata';
+import type { Annotation, DrawToolId, PenSettings } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import { ImageRect, overlayStyle } from '../imageRect';
 
 export interface AnnotationsOverlayProps {

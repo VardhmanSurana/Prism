@@ -7,7 +7,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Adjustments, DEFAULT_ADJUSTMENTS } from '@/components/Editor/ImageEditor/filterEngine';
 import { isIdentityCurve } from '@/components/Editor/ImageEditor/curves';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import {
   saveEditDraft,
   getEditDraft,

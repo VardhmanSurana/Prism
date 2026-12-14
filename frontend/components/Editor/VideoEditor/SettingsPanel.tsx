@@ -23,14 +23,11 @@ export const SettingsPanel: React.FC = () => {
   const projectWidth = useNLEStore((s) => s.projectWidth);
   const projectHeight = useNLEStore((s) => s.projectHeight);
   const projectFps = useNLEStore((s) => s.projectFps);
-  const tracks = useNLEStore((s) => s.tracks);
+  const spine = useNLEStore((s) => s.spine);
+  const overlays = useNLEStore((s) => s.overlays);
+  const audio = useNLEStore((s) => s.audio);
   const bookmarks = useNLEStore((s) => s.bookmarks);
   const duration = useNLEStore((s) => s.duration);
-
-  /**
-   * totalClips - Performs total clips.
-   */
-  const totalClips = tracks.reduce((sum, t) => sum + t.clips.length, 0);
 
   return (
     <div className="w-64 bg-[#151312] border-r border-white/10 flex flex-col shrink-0 select-none">
@@ -44,7 +41,7 @@ export const SettingsPanel: React.FC = () => {
           <span className="text-zinc-400 text-[10px] font-medium block mb-1.5 uppercase tracking-wider">Project</span>
           <div className="text-zinc-200 text-xs font-medium">{projectName}</div>
           <div className="text-zinc-500 text-[10px] mt-1">
-            {tracks.length} tracks · {totalClips} clips · {duration.toFixed(1)}s
+            {spine.length} clips · {overlays.length} overlays · {audio.length} audio · {duration.toFixed(1)}s
           </div>
           {bookmarks.length > 0 && (
             <div className="text-zinc-500 text-[10px] mt-0.5">

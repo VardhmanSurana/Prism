@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
-import { Check, Heart, Film } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Heart, Play } from 'lucide-react';
 import { PhotoItemProps } from './types';
 import { LazyImage } from '../ui/LazyImage';
 import { formatDuration } from '@/utils/formatDuration';
 import { resolveUrl, photoSrc } from '@/constants';
 import { useGalleryLayout } from '@/hooks/useGalleryLayout';
+import { settingsRegistry } from '@/services/settingsRegistry';
 
 /**
  * PhotoItem - Renders photo item with Prism aesthetics.
@@ -27,11 +28,23 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
   const aspectRatio = photo.aspect_ratio || (photo.height > 0 ? photo.width / photo.height : 1.0);
   const [isHovering, setIsHovering] = useState(false);
   const [animFailed, setAnimFailed] = useState(false);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isVideo = photo.type === 'video' || photo.file_type === 'video';
   const isFavorite = Boolean(photo.isFavorite ?? photo.is_favorite);
 
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
   const animSrc = photo.animated_url && !animFailed
     ? resolveUrl(photo.animated_url)
+    : null;
+  const motionSrc = photo.motion_video_url && !animFailed
+    ? resolveUrl(photo.motion_video_url)
     : null;
 
   const { settings } = useGalleryLayout();
@@ -42,6 +55,12 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
 
   // Determine format badge label
   const formatBadge = (() => {
+    if (isVideo) {
+      return null;
+    }
+    if (photo.is_motion_photo) {
+      return 'LIVE';
+    }
     const ext = photo.filename?.split('.').pop()?.toUpperCase();
     if (ext && ['RAW', 'DNG', 'CR2', 'NEF', 'ARW', 'ORF'].includes(ext)) {
       return 'RAW • 48MP';
@@ -51,13 +70,6 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
     }
     if (photo.fps && photo.fps >= 60) {
       return `${photo.fps}fps`;
-    }
-    if (isVideo) {
-      // Derive the resolution badge from the probe instead of claiming 4K.
-      if (photo.height >= 2000) return '4K';
-      if (photo.height >= 1000) return '1080p';
-      if (photo.height > 0) return `${photo.height}p`;
-      return null;
     }
     return null;
   })();
@@ -71,8 +83,21 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
       aria-label={photo.caption || photo.filename || 'Photo'}
       aria-pressed={isSelected}
       onFocus={onFocus}
-      onMouseEnter={() => setIsHovering(true)}
-      onMouseLeave={() => setIsHovering(false)}
+      onMouseEnter={() => {
+        if (hoverTimerRef.current) {
+          clearTimeout(hoverTimerRef.current);
+        }
+        hoverTimerRef.current = setTimeout(() => {
+          setIsHovering(true);
+        }, 180);
+      }}
+      onMouseLeave={() => {
+        if (hoverTimerRef.current) {
+          clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+        setIsHovering(false);
+      }}
       onClick={(e) => {
         if (isSelectionMode || e.shiftKey) {
           e.preventDefault();
@@ -116,17 +141,41 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
       >
         <LazyImage
           src={photo.url || `local://${photo.path}`}
-          srcSet={photo.url ? `${photoSrc(photo, 400)} 1x, ${photoSrc(photo, 800)} 2x` : undefined}
+          srcSet={
+            isEditorialHero && photo.url
+              ? `${photoSrc(photo, 400)} 1x, ${photoSrc(photo, 800)} 2x`
+              : undefined
+          }
           fallbackSrc={`local://${photo.path}`}
           alt={photo.caption || 'Photo'}
           className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-[1.03]"
         />
 
         {/* Animated WebP hover preview for videos */}
-        {isHovering && isVideo && animSrc && (
+        {isHovering &&
+          isVideo &&
+          animSrc &&
+          settingsRegistry.resolve('video.playerHoverPreview')?.value !== false && (
           <img
             src={animSrc}
             alt=""
+            onError={() => setAnimFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover z-[1]"
+          />
+        )}
+
+        {/* Motion / Live Photo hover video preview */}
+        {isHovering &&
+          !isVideo &&
+          photo.is_motion_photo &&
+          motionSrc &&
+          settingsRegistry.resolve('video.playerHoverPreview')?.value !== false && (
+          <video
+            src={motionSrc}
+            autoPlay
+            loop
+            muted
+            playsInline
             onError={() => setAnimFailed(true)}
             className="absolute inset-0 w-full h-full object-cover z-[1]"
           />
@@ -157,17 +206,15 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
               {formatBadge}
             </span>
           )}
-
-          {isVideo && (
-            <span className="font-mono text-[9px] uppercase px-2 py-0.5 rounded-full bg-[#0c0a09]/80 backdrop-blur-md border border-white/10 text-[#34d399] flex items-center gap-1 shadow pointer-events-none">
-              <Film size={10} />
-              {photo.duration != null ? formatDuration(photo.duration) : 'Video'}
-            </span>
-          )}
         </div>
 
-        {/* Top-Right Favorite Button */}
+        {/* Top-Right Duration (Videos) & Favorite Button */}
         <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 z-20">
+          {isVideo && photo.duration != null && (
+            <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#0c0a09]/80 backdrop-blur-md border border-white/10 text-[#f5f5f4] shadow pointer-events-none">
+              {formatDuration(photo.duration)}
+            </span>
+          )}
           <div
             aria-label="Favorite photo"
             onClick={(e) => {
@@ -181,6 +228,13 @@ export const PhotoItem = React.memo<PhotoItemProps>(({
             <Heart size={14} className={isFavorite ? 'fill-[#f87171]' : ''} />
           </div>
         </div>
+
+        {/* Bottom-Right Play Icon for Videos */}
+        {isVideo && (
+          <div className="absolute bottom-2.5 right-2.5 w-7 h-7 rounded-full bg-[#0c0a09]/80 backdrop-blur-md border border-white/10 text-white flex items-center justify-center shadow pointer-events-none z-20">
+            <Play size={12} className="fill-current ml-0.5" />
+          </div>
+        )}
 
       </div>
     </div>

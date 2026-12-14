@@ -2,8 +2,8 @@
  * InpaintOverlay.tsx
  */
 import React from 'react';
-import { InpaintCanvas } from '@plugins/ai-vision-studio';
-import type { InpaintCanvasHandle, InpaintMode } from '@plugins/ai-vision-studio';
+import { InpaintCanvas } from '@plugins/ai-vision';
+import type { InpaintCanvasHandle, InpaintMode } from '@plugins/ai-vision';
 import { ImageRect, overlayStyle } from '../imageRect';
 
 export interface InpaintOverlayProps {

@@ -4,8 +4,7 @@
  * Split from filterEngine.ts for modularity.
  */
 
-import type { LutData } from '@plugins/creative-color-studio/lutEngine';
-import { RawSettings } from './rawEngine';
+import type { LutData } from '@plugins/creative-color/lutEngine';
 
 // ── HSL Per-Band Types ───────────────────────────────────────────────────────
 

@@ -6,8 +6,8 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ToolId } from '../Sidebar';
 import { Adjustments } from '../filterEngine';
-import type { InpaintCanvasHandle } from '@plugins/ai-vision-studio';
-import type { Annotation, DrawToolId } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { InpaintCanvasHandle } from '@plugins/ai-vision';
+import type { Annotation, DrawToolId } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import { drawFilteredImageToCanvas } from '../canvasDrawing';
 import type { CanvasAreaProps } from '../CanvasArea.types';
 
@@ -23,18 +23,12 @@ import {
   CompareOverlay,
   CropOverlay,
   FaceBBoxOverlayHost,
-  HealingOverlay,
   InpaintOverlay,
-  LassoOverlay,
   LivePreviewCanvas,
-  LiquifyOverlay,
-  PaletteEyedropperOverlayHost,
   useImageRectSync,
   ZoomControlsHost,
   type ImageRect,
 } from './index';
-import type { HealingCanvasRef } from '../HealingCanvas';
-import type { LiquifyCanvasRef } from '../LiquifyCanvas';
 
 export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -48,11 +42,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
   const beforeImageRef = useRef<HTMLImageElement | null>(null);
   const annotationsContainerRef = useRef<HTMLDivElement | null>(null);
   const inpaintContainerRef = useRef<HTMLDivElement | null>(null);
-  const healingContainerRef = useRef<HTMLDivElement | null>(null);
-  const lassoContainerRef = useRef<HTMLDivElement | null>(null);
-  const paletteContainerRef = useRef<HTMLDivElement | null>(null);
   const faceBBoxContainerRef = useRef<HTMLDivElement | null>(null);
-  const liquifyContainerRef = useRef<HTMLDivElement | null>(null);
   const beforeLabelRef = useRef<HTMLDivElement | null>(null);
   const afterLabelRef = useRef<HTMLDivElement | null>(null);
   const compareDividerRef = useRef<HTMLDivElement | null>(null);
@@ -76,8 +66,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
     currentImageSrc: p.currentImageSrc,
     overlays: {
       liveCanvasRef, beforeImageRef, annotationsContainerRef,
-      inpaintContainerRef, healingContainerRef, lassoContainerRef,
-      paletteContainerRef, faceBBoxContainerRef, liquifyContainerRef,
+      inpaintContainerRef, faceBBoxContainerRef,
       beforeLabelRef, afterLabelRef, compareDividerRef,
     },
     latestComparePercentRef,
@@ -141,22 +130,11 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
     !p.isComparing &&
     (isAnnotationsActive || (annotationsHaveContent && p.activeTool !== 'transform'));
 
-  const showHealing =
-    !!effectiveImageRect &&
-    Number.isFinite(effectiveImageRect.width) && effectiveImageRect.width > 0 &&
-    Number.isFinite(effectiveImageRect.height) && effectiveImageRect.height > 0 &&
-    !p.isComparing &&
-    p.activeTool !== 'transform';
-
-  const showLiquify = showHealing; // same condition as healing for visibility
-
-  const showLasso = p.activeTool === 'lasso' && !!effectiveImageRect && !!p.lassoState && !!p.onLassoStateChange;
-  const showPalette = typeof p.palettePickingIndex === 'number' && !!effectiveImageRect && !!p.onPaletteColorPicked;
   const showFaceBBox =
     !!p.faces && p.faces.length > 0 &&
     !!effectiveImageRect &&
     !p.isComparing &&
-    (p.activeTool === 'portrait' || p.activeTool === 'liquify' || p.activeTool === 'adjust');
+    (p.activeTool === 'portrait' || p.activeTool === 'adjust');
 
   const effectiveFilter = (p.isComparing || p.activeTool === 'transform') ? 'none' : p.filterString;
   const isTransparentBg =
@@ -205,6 +183,10 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
             hasDrawn={hasDrawnCanvas}
             comparePercent={p.isComparing ? comparePercent : null}
             canvasRef={liveCanvasRef}
+            totalRotation={p.totalRotation}
+            straightenAngle={p.straightenAngle}
+            flipH={p.flipH}
+            flipV={p.flipV}
           />
         )}
 
@@ -286,45 +268,6 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
           />
         )}
 
-        {showHealing && effectiveImageRect && (
-          <HealingOverlay
-            rect={effectiveImageRect}
-            sourceImage={sourceImg || imgRef.current}
-            imageSrc={p.currentImageSrc}
-            settings={p.healingSettings}
-            canvasRef={p.healingCanvasRef as React.Ref<HealingCanvasRef>}
-            onStrokeComplete={p.onHealingStrokeComplete}
-            readOnly={p.activeTool !== 'healing'}
-            pointerActive={p.activeTool === 'healing' && !isCtrlPressed}
-            containerRef={healingContainerRef}
-          />
-        )}
-
-        {showLasso && effectiveImageRect && (
-          <LassoOverlay
-            rect={effectiveImageRect}
-            imageSrc={p.currentImageSrc}
-            state={p.lassoState!}
-            onChange={p.onLassoStateChange!}
-            onSelectionComplete={p.onLassoSelectionComplete}
-            pointerActive={!isCtrlPressed}
-            containerRef={lassoContainerRef}
-          />
-        )}
-
-        {showPalette && effectiveImageRect && (
-          <PaletteEyedropperOverlayHost
-            rect={effectiveImageRect}
-            sourceImage={sourceImg || imgRef.current}
-            imageSrc={p.currentImageSrc}
-            targetSwatchIndex={p.palettePickingIndex!}
-            onColorPicked={p.onPaletteColorPicked!}
-            onCancel={p.onCancelPalettePicking ?? (() => {})}
-            pointerActive={!isCtrlPressed}
-            containerRef={paletteContainerRef}
-          />
-        )}
-
         {showFaceBBox && effectiveImageRect && (
           <FaceBBoxOverlayHost
             rect={effectiveImageRect}
@@ -333,25 +276,9 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
             naturalHeight={sourceImg?.naturalHeight || imgRef.current?.naturalHeight || effectiveImageRect.height}
             selectedFaceIndex={p.selectedFaceIndex ?? null}
             onSelectFace={p.onSelectFace}
-            showLandmarks={p.activeTool === 'liquify' || p.activeTool === 'portrait'}
-            active={!isCtrlPressed && p.activeTool !== 'liquify'}
+            showLandmarks={p.activeTool === 'portrait'}
+            active={!isCtrlPressed}
             containerRef={faceBBoxContainerRef}
-          />
-        )}
-
-        {showLiquify && effectiveImageRect && (
-          <LiquifyOverlay
-            rect={effectiveImageRect}
-            sourceImage={sourceImg || imgRef.current}
-            imageSrc={p.currentImageSrc}
-            settings={p.liquifySettings}
-            faces={p.faces}
-            selectedFaceIndex={p.selectedFaceIndex ?? null}
-            canvasRef={p.liquifyCanvasRef as React.Ref<LiquifyCanvasRef>}
-            readOnly={p.activeTool !== 'liquify'}
-            visible={p.activeTool === 'liquify'}
-            pointerActive={p.activeTool === 'liquify' && !isCtrlPressed}
-            containerRef={liquifyContainerRef}
           />
         )}
 

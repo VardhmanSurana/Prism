@@ -8,7 +8,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { HistoryEntry, HistoryActionType, appendBoundedHistory, createHistoryEntry } from '../history';
 import { recomputeActiveEditorState } from '../historyUtils';
 import { Adjustments, DEFAULT_ADJUSTMENTS } from '../filterEngine';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import {
   inferToolId,
   commitAdjustmentChange,

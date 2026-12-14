@@ -162,7 +162,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Toggle Edit History Timeline (H)"
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-all select-none cursor-pointer border ${
               isHistoryOpen
-                ? 'bg-[#e5a93c] text-[#151312] border-[#e5a93c] shadow-[0_0_14px_rgba(229,169,60,0.35)]'
+                ? 'bg-white text-[#111111] border-white shadow-[0_0_12px_rgba(255,255,255,0.22)]'
                 : 'bg-[#1d1b1a] border-white/10 text-zinc-400 hover:text-white hover:bg-white/5'
             }`}
           >
@@ -180,7 +180,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           title="Copy current edits to clipboard"
           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-all select-none cursor-pointer border ${
             hasCopiedEdits
-              ? 'bg-[#e5a93c]/15 text-[#e5a93c] border-[#e5a93c]/30 shadow-[0_0_12px_rgba(229,169,60,0.2)]'
+              ? 'bg-[#808080]/20 text-white border-[#A9A9A9]/40 shadow-[0_0_10px_rgba(255,255,255,0.12)]'
               : 'bg-[#1d1b1a] border-white/10 text-zinc-400 hover:text-white hover:bg-white/5'
           } disabled:opacity-20 disabled:pointer-events-none`}
         >
@@ -207,11 +207,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="flex items-center gap-4">
         <div className="relative" ref={containerRef}>
           {/* Refined split button */}
-          <div className="flex items-stretch rounded-xl overflow-hidden border border-[#e5a93c]/40 bg-[#e5a93c] hover:shadow-[0_0_16px_rgba(229,169,60,0.3)] transition-shadow duration-200">
+          <div className="flex items-stretch rounded-xl overflow-hidden border border-white/40 bg-white hover:shadow-[0_0_16px_rgba(255,255,255,0.2)] transition-shadow duration-200">
             <button
               onClick={onSaveAs}
               disabled={isSaving}
-              className="pl-4 pr-3.5 py-1.5 bg-[#e5a93c] text-[#151312] hover:bg-[#d4982f] flex items-center gap-2 text-xs font-bold tracking-wide transition-colors disabled:opacity-50 cursor-pointer"
+              className="pl-4 pr-3.5 py-1.5 bg-white text-[#111111] hover:bg-[#E5E4E2] flex items-center gap-2 text-xs font-bold tracking-wide transition-colors disabled:opacity-50 cursor-pointer"
             >
               {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
               Export Copy
@@ -219,7 +219,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               onClick={() => setDropdownOpen(o => !o)}
               disabled={isSaving}
-              className="pr-3 pl-2.5 py-1.5 bg-[#e5a93c] text-[#151312] hover:bg-[#d4982f] border-l border-black/15 transition-colors disabled:opacity-50 cursor-pointer"
+              className="pr-3 pl-2.5 py-1.5 bg-white text-[#111111] hover:bg-[#E5E4E2] border-l border-black/15 transition-colors disabled:opacity-50 cursor-pointer"
             >
               <ChevronDown
                 size={14}
@@ -244,7 +244,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       onClick={() => setExportFormat(fmt)}
                       className={`flex-1 py-1.5 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer ${
                         exportFormat === fmt
-                          ? 'bg-[#e5a93c] text-[#151312]'
+                          ? 'bg-white text-[#111111]'
                           : 'text-zinc-400 hover:text-[#f5f0ed]'
                       }`}
                     >
@@ -271,11 +271,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <div className="px-4 py-2 border-b border-white/10">
                   <div className="flex justify-between items-center mb-1">
                     <span className="text-[9px] text-zinc-400 truncate">{exportProgress.step}</span>
-                    <span className="text-[9px] text-[#e5a93c] font-mono">{Math.round((exportProgress.current / exportProgress.total) * 100)}%</span>
+                    <span className="text-[9px] text-[#D3D3D3] font-mono">{Math.round((exportProgress.current / exportProgress.total) * 100)}%</span>
                   </div>
                   <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-[#e5a93c] rounded-full transition-all duration-300"
+                      className="h-full bg-white rounded-full transition-all duration-300"
                       style={{ width: `${(exportProgress.current / exportProgress.total) * 100}%` }}
                     />
                   </div>
@@ -287,7 +287,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onClick={onCopy}
                 className="w-full px-4 py-3.5 text-left hover:bg-white/5 transition-colors flex items-start gap-3 group border-b border-white/10 cursor-pointer"
               >
-                <div className="p-2 rounded-lg bg-white/5 group-hover:bg-[#e5a93c]/15 group-hover:text-[#e5a93c] text-zinc-400 transition-colors">
+                <div className="p-2 rounded-lg bg-white/5 group-hover:bg-white/15 group-hover:text-white text-zinc-400 transition-colors">
                   <Copy size={14} />
                 </div>
                 <div className="flex-1 min-w-0">
@@ -305,7 +305,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onClick={onOverwrite}
                 className="w-full px-4 py-3.5 text-left hover:bg-white/5 transition-colors flex items-start gap-3 group cursor-pointer"
               >
-                <div className="p-2 rounded-lg bg-white/5 group-hover:bg-[#e5a93c]/15 group-hover:text-[#e5a93c] text-zinc-400 transition-colors">
+                <div className="p-2 rounded-lg bg-white/5 group-hover:bg-white/15 group-hover:text-white text-zinc-400 transition-colors">
                   <Check size={14} />
                 </div>
                 <div className="flex-1 min-w-0">

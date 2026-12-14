@@ -59,20 +59,26 @@ export const ChronologyRail: React.FC<ChronologyRailProps> = React.memo(({
     };
   }, [scrollParentRef]);
 
-  // Current display label from active milestone or progress
+  // Current display label from hovered position (when scrubbing/hovering) or active milestone
   const currentLabel = useMemo(() => {
     if (milestones.length === 0) return '';
+    if ((isHovering || isDragging) && hoverProgress !== null) {
+      const targetIdx = Math.min(
+        milestones.length - 1,
+        Math.max(0, Math.round(hoverProgress * (milestones.length - 1)))
+      );
+      return milestones[targetIdx]?.label || '';
+    }
     if (activeDateKey) {
       const match = milestones.find((m) => m.dateKey === activeDateKey);
       if (match) return match.label;
     }
-    const effectiveProgress = hoverProgress !== null ? hoverProgress : scrollProgress;
     const targetIdx = Math.min(
       milestones.length - 1,
-      Math.max(0, Math.round(effectiveProgress * (milestones.length - 1)))
+      Math.max(0, Math.round(scrollProgress * (milestones.length - 1)))
     );
     return milestones[targetIdx]?.label || '';
-  }, [activeDateKey, hoverProgress, milestones, scrollProgress]);
+  }, [activeDateKey, hoverProgress, isDragging, isHovering, milestones, scrollProgress]);
 
   // Compute scroll jump from pointer Y position
   const scrubToClientY = useCallback((clientY: number) => {

@@ -6,17 +6,13 @@ import React from 'react';
 import {
   FolderOpen,
   Type,
-  Smile,
-  Sparkles,
+  Palette,
   Shuffle,
-  Sliders,
-  SlidersHorizontal,
   Settings,
   KeyRound,
 } from 'lucide-react';
-import { usePluginStore } from '@/store/pluginStore';
 
-export type EditorPanel = 'assets' | 'text' | 'elements' | 'effects' | 'transitions' | 'presets' | 'adjust' | 'key' | 'settings';
+export type EditorPanel = 'assets' | 'text' | 'looks' | 'transitions' | 'key' | 'settings';
 
 interface LeftSidebarProps {
   activePanel: EditorPanel;
@@ -31,33 +27,18 @@ const SIDEBAR_ITEMS: { panel: EditorPanel; icon: React.ReactNode; label: string 
   },
   {
     panel: 'text',
-    label: 'Text',
+    label: 'Text & Stickers',
     icon: <Type size={18} strokeWidth={1.75} />,
   },
   {
-    panel: 'elements',
-    label: 'Elements',
-    icon: <Smile size={18} strokeWidth={1.75} />,
-  },
-  {
-    panel: 'effects',
-    label: 'Effects',
-    icon: <Sparkles size={18} strokeWidth={1.75} />,
+    panel: 'looks',
+    label: 'Looks',
+    icon: <Palette size={18} strokeWidth={1.75} />,
   },
   {
     panel: 'transitions',
     label: 'Transitions',
     icon: <Shuffle size={18} strokeWidth={1.75} />,
-  },
-  {
-    panel: 'presets',
-    label: 'Presets',
-    icon: <Sliders size={18} strokeWidth={1.75} />,
-  },
-  {
-    panel: 'adjust',
-    label: 'Adjust',
-    icon: <SlidersHorizontal size={18} strokeWidth={1.75} />,
   },
   {
     panel: 'key',
@@ -75,20 +56,9 @@ const SIDEBAR_ITEMS: { panel: EditorPanel; icon: React.ReactNode; label: string 
  * LeftSidebar - Renders left sidebar.
  */
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({ activePanel, onPanelChange }) => {
-  const activePluginIds = usePluginStore((s) => s.activePluginIds);
-  const fetchPlugins = usePluginStore((s) => s.fetchPlugins);
-
-  React.useEffect(() => {
-    fetchPlugins();
-  }, [fetchPlugins]);
-
-  const visibleItems = SIDEBAR_ITEMS.filter(
-    (item) => item.panel !== 'key' || activePluginIds.has('corridorkey-keyer')
-  );
-
   return (
     <div className="w-12 bg-[#151312] border-r border-white/10 flex flex-col items-center py-2.5 gap-1 shrink-0 select-none z-20">
-      {visibleItems.map((item) => {
+      {SIDEBAR_ITEMS.map((item) => {
         const isActive = activePanel === item.panel;
         return (
           <button

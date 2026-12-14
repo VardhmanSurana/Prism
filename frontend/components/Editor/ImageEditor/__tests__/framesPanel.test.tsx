@@ -1,10 +1,10 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React, { useState } from 'react';
-import { FramesPanel } from '@plugins/creative-color-studio/FramesPanel';
+import { FramesPanel } from '@plugins/creative-color/FramesPanel';
 import { DEFAULT_ADJUSTMENTS, Adjustments } from '../filterEngine';
 import { useEditingHistory } from '../EditingMode/useEditingHistory';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 
 describe('FramesPanel and History Integration', () => {
   beforeEach(() => {

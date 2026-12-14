@@ -71,8 +71,64 @@ pub fn extract_exif(path: &Path) -> ExifMetadata {
     }
 
     if let Some(field) = exif.get_field(Tag::DateTimeOriginal, In::PRIMARY) {
-        metadata.date_taken = Some(field.display_value().to_string());
+        // EXIF stores "YYYY:MM:DD HH:MM:SS"; normalize to RFC 3339 so callers
+        // can bind the value straight into a DATETIME column.
+        let raw = field
+            .display_value()
+            .to_string()
+            .trim_matches('"')
+            .to_string();
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y:%m:%d %H:%M:%S") {
+            metadata.date_taken = Some(dt.and_utc().to_rfc3339());
+        } else {
+            metadata.date_taken = Some(raw);
+        }
     }
 
+    // GPS coordinates (the reader exposes GPS-IFD tags in the primary
+    // namespace). DMS rationals (deg/min/sec) plus a hemisphere ref decode
+    // to signed decimal degrees.
+    metadata.latitude = signed_degrees(
+        exif.get_field(Tag::GPSLatitude, In::PRIMARY),
+        exif.get_field(Tag::GPSLatitudeRef, In::PRIMARY),
+        'S',
+    );
+    metadata.longitude = signed_degrees(
+        exif.get_field(Tag::GPSLongitude, In::PRIMARY),
+        exif.get_field(Tag::GPSLongitudeRef, In::PRIMARY),
+        'W',
+    );
+
     metadata
+}
+
+/// Decodes a GPS DMS coordinate to signed decimal degrees, negating when the
+/// hemisphere ref matches `negative_ref` ('S' for latitude, 'W' for longitude).
+fn signed_degrees(
+    coord: Option<&exif::Field>,
+    reference: Option<&exif::Field>,
+    negative_ref: char,
+) -> Option<f64> {
+    let coord = coord?;
+    let Value::Rational(ref vec) = coord.value else {
+        return None;
+    };
+    if vec.len() != 3 {
+        return None;
+    }
+    let dms: Vec<f64> = vec
+        .iter()
+        .map(|r| {
+            if r.denom != 0 {
+                r.num as f64 / r.denom as f64
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let degrees = dms[0] + dms[1] / 60.0 + dms[2] / 3600.0;
+    let negative = reference
+        .map(|r| r.display_value().to_string().contains(negative_ref))
+        .unwrap_or(false);
+    Some(if negative { -degrees } else { degrees })
 }

@@ -4,7 +4,7 @@
  */
 
 import { useState, useRef, useEffect, useCallback } from 'react';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 
 export const useAnnotationsState = (onCommit?: (prev: Annotation[], next: Annotation[]) => void) => {
   const [annotations, setAnnotations] = useState<Annotation[]>([]);

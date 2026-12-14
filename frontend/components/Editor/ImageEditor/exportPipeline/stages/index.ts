@@ -38,4 +38,4 @@ export {
 export {
   applyBackgroundReplacementToCanvas,
   loadImageAsync,
-} from '@plugins/ai-vision-studio/backgroundStage';
+} from '@plugins/ai-vision/backgroundStage';

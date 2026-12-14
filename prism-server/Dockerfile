@@ -21,8 +21,9 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
-# Copy full frontend and plugins source (vite aliases @plugins to ../plugins)
-COPY plugins/ /build/plugins/
+# Copy full frontend source. Bundled UI plugins live under
+# frontend/components/plugins and are resolved by vite via the @plugins alias
+# (./components/plugins), so no separate top-level plugins/ directory is needed.
 COPY frontend/ ./
 
 # VITE_API_BASE is intentionally empty — the browser resolves API calls
@@ -68,7 +69,6 @@ COPY --from=backend-builder /build/backend/target/release/prism-backend-rust /ap
 
 # React production build — served as static files by Axum's fallback handler
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
-COPY plugins/ /app/plugins/
 
 # Persistent data directories (overridden by volume mounts at runtime)
 RUN mkdir -p /data/uploads /data/thumbnails /data/models /data/db

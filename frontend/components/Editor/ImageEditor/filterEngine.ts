@@ -20,7 +20,6 @@ import {
   DEFAULT_SPECIALIZED_CURVES,
   isIdentitySpecializedCurves,
 } from './curves';
-import { RawSettings, DEFAULT_RAW_SETTINGS } from './rawEngine';
 
 export type {
   HslBand,
@@ -114,10 +113,10 @@ export interface Adjustments {
   tiltShift:   import('./adjustmentTypes').TiltShiftAdjustments;
   lut:         import('./adjustmentTypes').LutAdjustments;
   background?: import('./adjustmentTypes').BackgroundAdjustments;
-  raw?:        RawSettings;
+  raw?:        Record<string, any>;
 
-  // Non-destructive layer stack (index 0 = top of stack). Absent = base only.
-  layers?:     import('./layersEngine').Layer[];
+  // Reserved for optional layer metadata compatibility
+  layers?:     any[];
 }
 
 // ── Defaults ─────────────────────────────────────────────────────────────────
@@ -176,7 +175,6 @@ export const DEFAULT_ADJUSTMENTS: Adjustments = {
     opacity:    100,
   },
   background: { ...DEFAULT_BACKGROUND_ADJUSTMENTS },
-  raw: { ...DEFAULT_RAW_SETTINGS },
 };
 
 // ── CSS Filter Conversion ────────────────────────────────────────────────────

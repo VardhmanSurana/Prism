@@ -1,8 +1,7 @@
 import { Adjustments, HslBand, toFilterString } from './filterEngine';
 import { isIdentityCurve } from './curves';
 import { applyHslToImageData, applySpecializedCurvesToImageData } from './hslEngine';
-import { applyColorWheelsToImageData } from './colorWheelsEngine';
-import { applyLutToImageData, getBuiltinLutData } from '@plugins/creative-color-studio/lutEngine';
+import { applyLutToImageData, getBuiltinLutData } from '@plugins/creative-color/lutEngine';
 import {
   applySplitToning,
   applyGrain,
@@ -18,10 +17,7 @@ import {
   applyBackgroundReplacementToCanvas,
 } from './exportPipeline';
 import { isCtxFilterSupported, applyBaseFiltersToImageData, applyNonLinearHighlightsAndShadows, applyTemperatureAndTintToImageData } from './filterFallback';
-import { applyRawProcessingToImageData } from './rawEngine';
 import { applyPortraitToImageData, LoadedPortraitMasks } from './portraitEngine';
-import { compositeLayersToCanvas, isLayerStackEmpty } from './layersEngine';
-import type { Layer } from './layersEngine';
 
 /**
  * drawFilteredImageToCanvas - Performs draw filtered image to canvas.
@@ -36,7 +32,7 @@ export function drawFilteredImageToCanvas(
   portraitMasks?: LoadedPortraitMasks,
   backgroundMaskImg?: HTMLImageElement | null,
   customBackdropImg?: HTMLImageElement | null,
-  layers?: Layer[] | null,
+  _layers?: any[] | null,
 ) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return;
@@ -118,13 +114,6 @@ export function drawFilteredImageToCanvas(
     ctx.putImageData(imgData, 0, 0);
   }
 
-  // 3.4. Apply Camera RAW Development (Kelvin White Balance, Tint, EV Exposure, Highlight Recovery, Wavelet Denoise)
-  if (adjustments.raw) {
-    const imgData = ctx.getImageData(0, 0, drawW, drawH);
-    applyRawProcessingToImageData(imgData, adjustments.raw);
-    ctx.putImageData(imgData, 0, 0);
-  }
-
   // 3.5. Apply Non-linear Highlights and Shadows
   if (adjustments.highlights !== 0 || adjustments.shadows !== 0) {
     const imgData = ctx.getImageData(0, 0, drawW, drawH);
@@ -157,13 +146,6 @@ export function drawFilteredImageToCanvas(
   if (adjustments.specializedCurves) {
     const imgData = ctx.getImageData(0, 0, drawW, drawH);
     applySpecializedCurvesToImageData(imgData, adjustments.specializedCurves);
-    ctx.putImageData(imgData, 0, 0);
-  }
-
-  // 6.4. Professional 3-Way & Log Color Wheels
-  if (adjustments.colorWheels) {
-    const imgData = ctx.getImageData(0, 0, drawW, drawH);
-    applyColorWheelsToImageData(imgData, adjustments.colorWheels);
     ctx.putImageData(imgData, 0, 0);
   }
 
@@ -228,11 +210,6 @@ export function drawFilteredImageToCanvas(
   }
 
   // 14. Frame border preview
-  // ── Layer stack (under the frame overlay) ──
-  if (!isLayerStackEmpty(layers)) {
-    compositeLayersToCanvas(layers, canvas, canvas);
-  }
-
   const frame = adjustments.frame;
   if (frame && frame.style !== 'none') {
     const ctx2 = canvas.getContext('2d');

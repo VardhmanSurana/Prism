@@ -6,6 +6,10 @@ use uuid::Uuid;
 
 pub type DbPool = Pool<Sqlite>;
 
+/// Bump whenever schema tables, columns, or indexes change so existing
+/// databases run `create_tables` once and fast-path subsequent boots.
+const CURRENT_SCHEMA_VERSION: i32 = 1;
+
 /// init_db - Initializes SQLite pool and runs migrations.
 pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
     // Extract the filesystem path from the connection URL and ensure its parent
@@ -45,16 +49,36 @@ pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
         .execute(&pool)
         .await?;
 
-    let health_status: String = sqlx::query_scalar("PRAGMA quick_check;")
+    // Fast-path returning boots: only run full DDL/migration checks when
+    // `PRAGMA user_version` is behind `CURRENT_SCHEMA_VERSION`.
+    let user_version: i32 = sqlx::query_scalar("PRAGMA user_version;")
         .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
+    if user_version < CURRENT_SCHEMA_VERSION {
+        create_tables(&pool).await?;
+        sqlx::query(&format!(
+            "PRAGMA user_version = {};",
+            CURRENT_SCHEMA_VERSION
+        ))
+        .execute(&pool)
         .await?;
-    info!(
-        "Database health status (PRAGMA quick_check): {}",
-        health_status
-    );
+    }
 
-    // Execute schema migrations / setup tables if not already existing
-    create_tables(&pool).await?;
+    // Run integrity & FTS checks in the background so they don't block startup.
+    let bg_pool = pool.clone();
+    tokio::spawn(async move {
+        if let Ok(health_status) = sqlx::query_scalar::<_, String>("PRAGMA quick_check;")
+            .fetch_one(&bg_pool)
+            .await
+        {
+            info!(
+                "Database health status (PRAGMA quick_check): {}",
+                health_status
+            );
+        }
+        heal_search_index(&bg_pool).await;
+    });
 
     // Accounts are never auto-created with an unsurfaced password any more —
     // the old bootstrap minted a CSPRNG secret nobody could read, so the
@@ -240,26 +264,6 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE TABLE IF NOT EXISTS agent_sessions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            uuid TEXT UNIQUE NOT NULL,
-            title TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            photos_json TEXT,
-            plan_json TEXT,
-            tools_json TEXT,
-            attached_image_json TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-
         CREATE INDEX IF NOT EXISTS idx_telemetry_created_at ON telemetry_events(created_at);
         CREATE INDEX IF NOT EXISTS idx_telemetry_status ON telemetry_events(status);
 
@@ -382,10 +386,6 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
         .execute(pool)
         .await
         .ok();
-    sqlx::query("ALTER TABLE agent_messages ADD COLUMN session_id TEXT")
-        .execute(pool)
-        .await
-        .ok();
     sqlx::query("ALTER TABLE photos ADD COLUMN ocr_bboxes TEXT")
         .execute(pool)
         .await
@@ -403,15 +403,6 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
     // re-scanning would re-detect the same junk (e.g. a fruit bunch) and
     // re-mint the identity. Clustering skips rejected rows.
     sqlx::query("ALTER TABLE faces ADD COLUMN rejected INTEGER NOT NULL DEFAULT 0")
-        .execute(pool)
-        .await
-        .ok();
-    // Media graph (M2, docs/spec/media-graph.md §3.6 / D6): versioned graph
-    // context per assistant message. Focus-mode inserts store the payload,
-    // clarify/ask-image inserts leave it NULL; the read path decodes leniently.
-    // Additive like embedding_blob above — the stray-error `.ok()` swallow is
-    // the established idempotence pattern (re-running fails silently).
-    sqlx::query("ALTER TABLE agent_messages ADD COLUMN graph_context_json TEXT")
         .execute(pool)
         .await
         .ok();
@@ -433,6 +424,18 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
         .await
         .ok();
     sqlx::query("ALTER TABLE photos ADD COLUMN last_verified DATETIME")
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("ALTER TABLE photos ADD COLUMN is_motion_photo BOOLEAN DEFAULT 0")
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("ALTER TABLE photos ADD COLUMN motion_video_path TEXT")
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("ALTER TABLE photos ADD COLUMN is_live_video BOOLEAN DEFAULT 0")
         .execute(pool)
         .await
         .ok();
@@ -494,13 +497,6 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
         .execute(pool)
         .await
         .ok();
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_agent_messages_session ON agent_messages(session_id)",
-    )
-    .execute(pool)
-    .await
-    .ok();
-
     ensure_uuids(pool).await?;
     ensure_file_sizes(pool).await.ok();
     migrate_background_jobs_if_needed(pool).await?;
@@ -597,9 +593,7 @@ async fn create_search_index(pool: &DbPool) {
         }
     }
 
-    // An index that disagrees with `photos` breaks every DELETE, so it is
-    // repaired before the server starts serving requests.
-    heal_search_index(pool).await;
+    // FTS5 drift repair is kicked off asynchronously in `init_db`.
 }
 
 /// heal_search_index - Rebuilds `photos_fts` when it has drifted out of sync

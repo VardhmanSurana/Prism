@@ -7,7 +7,7 @@ import { useEffect, useRef } from 'react';
 import { API_BASE } from '@/constants';
 import { Adjustments, DEFAULT_ADJUSTMENTS } from '../../filterEngine';
 import { HistoryEntry, createHistoryEntry } from '../../history';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 
 interface UseInitialAdjustmentsLoaderProps {
   src: string;

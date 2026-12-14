@@ -13,14 +13,82 @@
 //! blocking (process spawn + decode) and must be called from
 //! `tokio::task::spawn_blocking`.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::services::thumbnail::quality_preset;
 use crate::services::video_probe::probe_video_blocking;
+
+/// Caps concurrent `ffmpeg` still-thumbnail processes so batch imports stay
+/// responsive without blocking on slow animated hover previews.
+const MAX_CONCURRENT_STILL_THUMBS: usize = 4;
+/// Caps concurrent `ffmpeg` animated WebP hover preview encodes (slow multi-frame
+/// transcodes) so they never starve still thumbnails or saturate the CPU.
+const MAX_CONCURRENT_ANIM_PREVIEWS: usize = 1;
+
+struct FfmpegSlot {
+    active: Mutex<usize>,
+    max_concurrent: usize,
+    cv: Condvar,
+}
+
+impl FfmpegSlot {
+    fn acquire(&self) -> FfmpegSlotGuard<'_> {
+        let mut count = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *count >= self.max_concurrent {
+            count = self.cv.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+        *count += 1;
+        FfmpegSlotGuard(self)
+    }
+}
+
+struct FfmpegSlotGuard<'a>(&'a FfmpegSlot);
+impl Drop for FfmpegSlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut count = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        self.0.cv.notify_one();
+    }
+}
+
+fn still_thumb_slot() -> &'static FfmpegSlot {
+    static SLOT: OnceLock<FfmpegSlot> = OnceLock::new();
+    SLOT.get_or_init(|| FfmpegSlot {
+        active: Mutex::new(0),
+        max_concurrent: MAX_CONCURRENT_STILL_THUMBS,
+        cv: Condvar::new(),
+    })
+}
+
+fn anim_preview_slot() -> &'static FfmpegSlot {
+    static SLOT: OnceLock<FfmpegSlot> = OnceLock::new();
+    SLOT.get_or_init(|| FfmpegSlot {
+        active: Mutex::new(0),
+        max_concurrent: MAX_CONCURRENT_ANIM_PREVIEWS,
+        cv: Condvar::new(),
+    })
+}
+
+fn thumb_inflight_lock(key: (i64, u32, bool)) -> Arc<parking_lot::Mutex<()>> {
+    static INFLIGHT: OnceLock<
+        parking_lot::Mutex<HashMap<(i64, u32, bool), Arc<parking_lot::Mutex<()>>>>,
+    > = OnceLock::new();
+    let map = INFLIGHT.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
+    let mut guard = map.lock();
+    if guard.len() > 2048 {
+        guard.retain(|_, v| Arc::strong_count(v) > 1);
+    }
+    guard
+        .entry(key)
+        .or_insert_with(|| Arc::new(parking_lot::Mutex::new(())))
+        .clone()
+}
 
 /// Width cap for hover previews; keeps a ~2.5s loop under ~200 KB.
 const PREVIEW_MAX_WIDTH: u32 = 400;
@@ -138,6 +206,14 @@ pub fn generate_video_thumbnail_with_duration(
         return Ok(thumb_path);
     }
 
+    // Coalesce concurrent callers for the same (photo_id, dim) and cap parallel ffmpeg runs.
+    let key_lock = thumb_inflight_lock((photo_id, effective_max_dim, false));
+    let _key_guard = key_lock.lock();
+    if thumb_path.exists() {
+        return Ok(thumb_path);
+    }
+    let _slot_guard = still_thumb_slot().acquire();
+
     let duration = match known_duration {
         Some(d) if d > 0.0 => d,
         _ => probe_duration(source_path),
@@ -239,6 +315,15 @@ pub fn generate_animated_preview(
             return Ok(preview_path);
         }
     }
+
+    let key_lock = thumb_inflight_lock((photo_id, 0, true));
+    let _key_guard = key_lock.lock();
+    if let Ok(meta) = std::fs::metadata(&preview_path) {
+        if meta.len() > 0 {
+            return Ok(preview_path);
+        }
+    }
+    let _slot_guard = anim_preview_slot().acquire();
 
     let (start, length) = preview_window(probe_duration(source_path));
     let temp_preview = temp_path(thumb_dir, photo_id, "anim", "webp");

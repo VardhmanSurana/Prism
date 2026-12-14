@@ -12,7 +12,6 @@ export interface CommandContext {
   activeView?: string;
   selectedPhotoIds?: (string | number)[];
   activeWorkspaceId?: string;
-  isSafeMode?: boolean;
   [key: string]: any;
 }
 

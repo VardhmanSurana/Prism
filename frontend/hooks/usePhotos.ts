@@ -1,16 +1,21 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Photo, RawPhoto, normalizePhoto } from '../types';
+import { Photo, RawPhoto, SearchFilters, normalizePhoto } from '../types';
 import { API_BASE } from '../constants';
 import { apiClient } from '@/services/apiClient';
 import { eventService } from '../services/EventService';
 import { useSyncStore, normalizeSyncStatus, RawSyncStatus } from '../store/syncStore';
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 200;
+const AUTO_FETCH_LIMIT = 10000;
 
 /**
  * usePhotos - Hook managing photos.
+ *
+ * When `filters.query` is set, the text search is delegated to the backend
+ * (`?search=`), which matches the whole library through the FTS5 trigram
+ * index — not just the pages already loaded by the infinite scroll.
  */
-export function usePhotos() {
+export function usePhotos(filters: SearchFilters | null = null) {
   const [photos, setPhotos] = useState<Photo[]>(() => []);
   const [isLoading, setIsLoading] = useState(true);
   const [isStatusLoading, setIsStatusLoading] = useState(true);
@@ -22,6 +27,13 @@ export function usePhotos() {
   // by a slower in-flight pagination request (or a burst of resets).
   const generationRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  // Latest filters for every caller (scroll pagination, SSE refreshes).
+  // Synced in an effect rather than during render; this effect is declared
+  // before the fetch effect below, so a filter change is visible to it.
+  const filtersRef = useRef(filters);
+  useEffect(() => {
+    filtersRef.current = filters;
+  });
   /**
    * setSyncStatus - Performs set sync status.
    */
@@ -45,19 +57,35 @@ export function usePhotos() {
 
     fetchingRef.current = true;
     setIsLoading(true);
+    let shouldAutoFetchMore = false;
     try {
       const currentOffset = reset ? 0 : offsetRef.current;
-      const data = await apiClient.get<RawPhoto[]>(
-        `/api/v1/photos/?limit=${PAGE_SIZE}&offset=${currentOffset}`,
-        { signal: controller.signal },
-      );
+      const term = filtersRef.current?.query?.trim();
+      // An active query goes through the fused endpoint so results include
+      // semantic (SigLIP embedding) matches, not just FTS text hits.
+      const rawRows: RawPhoto[] = term
+        ? (
+            await apiClient.get<{ results: RawPhoto[] }>(
+              `/api/v1/utilities/search/fused?q=${encodeURIComponent(term)}&limit=${PAGE_SIZE}&offset=${currentOffset}`,
+              { signal: controller.signal },
+            )
+          ).results ?? []
+        : await apiClient.get<RawPhoto[]>(
+            `/api/v1/photos/?limit=${PAGE_SIZE}&offset=${currentOffset}`,
+            { signal: controller.signal },
+          );
 
       if (generation !== generationRef.current || controller.signal.aborted) return;
 
-      const normalizedData = data.map(normalizePhoto);
+      const normalizedData = rawRows.map(normalizePhoto);
       
       if (normalizedData.length < PAGE_SIZE) hasMoreRef.current = false;
       else hasMoreRef.current = true;
+
+      const nextOffset = currentOffset + PAGE_SIZE;
+      if (!term && hasMoreRef.current && nextOffset < AUTO_FETCH_LIMIT) {
+        shouldAutoFetchMore = true;
+      }
       
       if (reset) {
         setPhotos(normalizedData);
@@ -74,7 +102,7 @@ export function usePhotos() {
           const newPhotos = normalizedData.filter(p => !existingIds.has(p.id));
           return [...prev, ...newPhotos];
         });
-        offsetRef.current = currentOffset + PAGE_SIZE;
+        offsetRef.current = nextOffset;
       }
     } catch (e) {
       if (generation !== generationRef.current || controller.signal.aborted) return;
@@ -83,6 +111,9 @@ export function usePhotos() {
       if (generation === generationRef.current) {
         setIsLoading(false);
         fetchingRef.current = false;
+        if (shouldAutoFetchMore && !controller.signal.aborted) {
+          void fetchPhotos(false);
+        }
       }
     }
   }, []);
@@ -175,10 +206,12 @@ export function usePhotos() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch photos on mount once — stable identity means no ref guard needed
+  // Fetch on mount and refetch (reset) whenever the active query changes —
+  // stable fetchPhotos identity means no ref guard needed.
+  const filterKey = filters?.query?.trim() ?? '';
   useEffect(() => {
     fetchPhotos(true);
-  }, [fetchPhotos]);
+  }, [fetchPhotos, filterKey]);
 
   return { 
     photos, 

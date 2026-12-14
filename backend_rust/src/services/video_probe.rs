@@ -214,6 +214,65 @@ pub fn probe_video_blocking(path: &str) -> Result<VideoProbeInfo, String> {
     Ok(parse_ffprobe_json(&raw, path))
 }
 
+/// Probes `path` via `ffprobe` on the blocking pool and persists `width`,
+/// `height`, `aspect_ratio`, `duration`, `fps`, `codec`, and `audio_codec`
+/// onto the matching `photos` row. Returns the probe info when successful.
+pub async fn probe_and_update_video_metadata(
+    db: &crate::db::DbPool,
+    photo_id: i64,
+    path: &std::path::Path,
+) -> Option<VideoProbeInfo> {
+    let path_str = path.to_string_lossy().to_string();
+    let info = tokio::task::spawn_blocking(move || probe_video_blocking(&path_str))
+        .await
+        .ok()?
+        .ok()?;
+
+    let w = if info.width > 0 {
+        info.width as i64
+    } else {
+        1920
+    };
+    let h = if info.height > 0 {
+        info.height as i64
+    } else {
+        1080
+    };
+    let ar = if h > 0 { w as f64 / h as f64 } else { 1.77 };
+    let dur = if info.duration > 0.0 {
+        Some(info.duration)
+    } else {
+        None
+    };
+    let fps = if info.fps > 0.0 { Some(info.fps) } else { None };
+    let codec = if info.codec.is_empty() {
+        None
+    } else {
+        Some(info.codec.as_str())
+    };
+    let audio_codec = if info.audio_codec.is_empty() {
+        None
+    } else {
+        Some(info.audio_codec.as_str())
+    };
+
+    let _ = sqlx::query(
+        "UPDATE photos SET width = ?, height = ?, aspect_ratio = ?, duration = ?, fps = ?, codec = ?, audio_codec = ? WHERE id = ?",
+    )
+    .bind(w)
+    .bind(h)
+    .bind(ar)
+    .bind(dur)
+    .bind(fps)
+    .bind(codec)
+    .bind(audio_codec)
+    .bind(photo_id)
+    .execute(db)
+    .await;
+
+    Some(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

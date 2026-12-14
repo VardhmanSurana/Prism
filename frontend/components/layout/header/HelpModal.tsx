@@ -1,4 +1,5 @@
 import React from 'react';
+import { PrismLogo } from '@/components/ui/PrismLogo';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, 
@@ -49,8 +50,8 @@ export const HelpModal: React.FC<HelpModalProps> = ({ isOpen, onClose }) => {
           {/* Header */}
           <div className="flex items-center justify-between border-b border-white/10 pb-4">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl overflow-hidden border border-white/10 shrink-0 shadow-md">
-                <img src="/prism-logo.png" alt="Prism Logo" className="w-full h-full object-cover" />
+              <div className="w-9 h-9 rounded-xl bg-[#141312] overflow-hidden border border-white/10 p-1 shrink-0 shadow-md">
+                <PrismLogo alt="Prism Logo" />
               </div>
               <div>
                 <h3 className="text-lg font-semibold text-white tracking-tight">Prism Help & Guide</h3>

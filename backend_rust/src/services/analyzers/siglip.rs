@@ -3,8 +3,8 @@ use tracing::{info, warn};
 
 use super::super::worker::{Analyzer, PhotoRecord, ResourceNeed, WorkerState};
 use crate::db::DbPool;
+use crate::services::embeddings;
 use crate::services::ml_client::MlClient;
-use crate::services::siglip::get_engine;
 use crate::services::vector_index::get_vector_index;
 
 pub struct SiglipAnalyzer;
@@ -40,16 +40,29 @@ impl Analyzer for SiglipAnalyzer {
         photo_id: i64,
         photo_path: &str,
     ) -> bool {
-        let engine = match get_engine() {
-            Ok(engine) => engine,
-            Err(e) => {
-                warn!("[Scheduler] Failed to get SigLIP engine: {}", e);
-                return false;
-            }
-        };
+        let frame_path = photo_path.to_string();
+        let meta: Option<(String, String, String, Option<f64>)> =
+            sqlx::query_as("SELECT path, file_type, mime_type, duration FROM photos WHERE id = ?")
+                .bind(photo_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten();
 
-        let path = photo_path.to_string();
-        let result = tokio::task::spawn_blocking(move || engine.embed_image(&path)).await;
+        let is_video = meta
+            .as_ref()
+            .map(|(_, ft, mime, _)| ft == "video" || mime.starts_with("video/"))
+            .unwrap_or(false);
+
+        let result = tokio::task::spawn_blocking(move || {
+            if is_video {
+                let (orig_path, _, _, duration) = meta.unwrap();
+                embeddings::embed_video(&orig_path, &frame_path, duration)
+            } else {
+                embeddings::embed_image(&frame_path)
+            }
+        })
+        .await;
 
         match result {
             Ok(Ok(embedding)) if !embedding.is_empty() => {

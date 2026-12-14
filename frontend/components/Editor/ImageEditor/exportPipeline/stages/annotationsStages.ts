@@ -3,7 +3,7 @@
  * Annotation rendering stage: converts vector annotations to SVG and composites onto canvas.
  */
 
-import type { Annotation, LineTexture, LineTaper, DoodleLineStyle } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation, LineTexture, LineTaper, DoodleLineStyle } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import {
   getChalkFilterValues,
   getCrayonFilterValues,
@@ -11,7 +11,7 @@ import {
   getWatercolorFilterValues,
   getCalligraphyNibValues,
   getDashArrayString,
-} from '@plugins/retouch-metadata-studio/AnnotationsPanel/brushUtils';
+} from '@plugins/retouch-metadata/AnnotationsPanel/brushUtils';
 import {
   smoothPath,
   getRotationAttr,
@@ -20,13 +20,13 @@ import {
   constructVariableWidthRibbon,
   constructCalligraphyRibbon,
   generateSprayDots,
-} from '@plugins/retouch-metadata-studio/AnnotationCanvas/utils';
+} from '@plugins/retouch-metadata/AnnotationCanvas/utils';
 import {
   getPolygonPoints,
   getShapePathString,
   normalizeBounds,
   VectorShapeType,
-} from '@plugins/retouch-metadata-studio/AnnotationCanvas/shapeUtils';
+} from '@plugins/retouch-metadata/AnnotationCanvas/shapeUtils';
 
 const getTextureFilterAttr = (texture?: LineTexture | 'watercolor'): string => {
   if (texture === 'chalk') return ' filter="url(#chalk-filter)"';

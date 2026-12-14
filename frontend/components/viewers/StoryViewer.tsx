@@ -5,6 +5,7 @@ import { X, ChevronLeft, ChevronRight, MapPin, Calendar, Sparkles, Volume2, Volu
 import { resolveUrl } from '@/constants';
 import { Photo } from '@/types';
 import { GlassMaterial } from '@/components/ui/GlassMaterial';
+import { PrismLogo } from '@/components/ui/PrismLogo';
 import { springs } from '@/lib/motion-tokens';
 
 interface Highlight {
@@ -181,7 +182,7 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({ highlight, onClose }) 
 
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <img src="/prism-logo.png" className="w-8 h-8 rounded-lg object-cover shadow-md" alt="Prism Logo" />
+            <PrismLogo framed className="w-8 h-8 rounded-lg shadow-md shrink-0" alt="Prism Logo" />
             <div>
               <h3 className="text-white font-serif italic text-2xl tracking-tight drop-shadow-lg">{highlight.title}</h3>
               <p className="text-primary/70 text-[10px] font-bold uppercase tracking-[0.3em] mt-0.5">{highlight.subtitle}</p>

@@ -398,20 +398,11 @@ impl PackManager {
 
             for m in &pack.models {
                 let model_path = pack_dir.join(&m.file);
-                let plugin_path1 = std::path::Path::new("plugins")
-                    .join(&pack.id)
-                    .join("models")
-                    .join(&m.file);
-                let plugin_path2 = std::path::Path::new("plugins").join(&pack.id).join(&m.file);
                 let alt_path = self.models_dir.join("matting").join(&m.file);
                 let alt_path2 = self.models_dir.join("packs").join(&pack.id).join(&m.file);
 
                 let effective_path = if model_path.exists() {
                     model_path
-                } else if plugin_path1.exists() {
-                    plugin_path1
-                } else if plugin_path2.exists() {
-                    plugin_path2
                 } else if alt_path.exists() {
                     alt_path
                 } else if alt_path2.exists() {
@@ -509,20 +500,11 @@ impl PackManager {
                 if m.id == model_id {
                     let pack_dir = self.packs_dir.join(&pack.id);
                     let primary_path = pack_dir.join(&m.file);
-                    let plugin_path1 = std::path::Path::new("plugins")
-                        .join(&pack.id)
-                        .join("models")
-                        .join(&m.file);
-                    let plugin_path2 = std::path::Path::new("plugins").join(&pack.id).join(&m.file);
                     let alt_path = self.models_dir.join("matting").join(&m.file);
                     let alt_path2 = self.models_dir.join("packs").join(&pack.id).join(&m.file);
 
                     let effective_path = if primary_path.exists() {
                         primary_path
-                    } else if plugin_path1.exists() {
-                        plugin_path1
-                    } else if plugin_path2.exists() {
-                        plugin_path2
                     } else if alt_path.exists() {
                         alt_path
                     } else if alt_path2.exists() {

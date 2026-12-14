@@ -2,8 +2,8 @@
  * FaceBBoxOverlayHost.tsx
  */
 import React from 'react';
-import { FaceBoundingBoxOverlay } from '@plugins/retouch-metadata-studio';
-import type { FaceBBox } from '@plugins/retouch-metadata-studio/FaceBoundingBoxOverlay';
+import { FaceBoundingBoxOverlay } from '@plugins/retouch-metadata';
+import type { FaceBBox } from '@plugins/retouch-metadata/FaceBoundingBoxOverlay';
 import { ImageRect, overlayStyle } from '../imageRect';
 
 export interface FaceBBoxOverlayHostProps {

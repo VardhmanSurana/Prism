@@ -154,26 +154,6 @@ impl SamEngine {
         self.decode(emb_data, emb_shape, orig_w, orig_h, points, positive)
     }
 
-    /// Image-based entry point without caching — one-shot pipelines
-    /// (auto-interrogation) that already hold the decoded image.
-    pub fn segment_points_image(
-        &self,
-        image: &DynamicImage,
-        points: &[(f32, f32)],
-        positive: &[bool],
-    ) -> Result<Vec<u8>, String> {
-        validate_prompt(points, positive)?;
-        let (emb_data, emb_shape) = self.encode(image)?;
-        self.decode(
-            emb_data,
-            emb_shape,
-            image.width(),
-            image.height(),
-            points,
-            positive,
-        )
-    }
-
     fn decode(
         &self,
         emb_data: Vec<f32>,

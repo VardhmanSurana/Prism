@@ -72,13 +72,13 @@ export const EditorSlider: React.FC<EditorSliderProps> = ({
           title={defaultValue !== undefined ? `Double-click to reset (${defaultValue}${unit})` : undefined}
           className="text-[12px] font-normal text-white/70 tracking-wide flex items-center gap-1.5 cursor-pointer hover:text-white transition-colors"
         >
-          {icon && <span className="text-[#FCBC00] shrink-0">{icon}</span>}
+          {icon && <span className="text-[#D3D3D3] shrink-0">{icon}</span>}
           <span>{label}</span>
         </span>
         <span
           onDoubleClick={handleReset}
           title={defaultValue !== undefined ? `Double-click to reset (${defaultValue}${unit})` : undefined}
-          className="text-[12px] font-mono font-bold text-[#FCBC00] tabular-nums cursor-pointer hover:brightness-125 transition-all select-none"
+          className="text-[12px] font-mono font-bold text-white tabular-nums cursor-pointer hover:brightness-125 transition-all select-none"
         >
           {displayValue}
         </span>

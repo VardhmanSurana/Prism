@@ -20,8 +20,6 @@ pub struct AdvancedConfig {
     #[serde(default)]
     pub models_dir: Option<String>,
     #[serde(default)]
-    pub plugins_dir: Option<String>,
-    #[serde(default)]
     pub map_cache_dir: Option<String>,
     /// Hardware & compute acceleration (auto / cuda / cpu / vulkan / rocm / sycl).
     #[serde(default)]
@@ -68,7 +66,6 @@ impl Default for AdvancedConfig {
             upload_dir: None,
             thumbnails_dir: None,
             models_dir: None,
-            plugins_dir: None,
             map_cache_dir: None,
             gpu_mode: None,
             updater_enabled: true,
@@ -122,9 +119,6 @@ pub fn apply_overrides(loaded: &AdvancedConfig, config: &mut crate::config::Conf
     if let Some(dir) = loaded.models_dir.as_ref() {
         config.models_dir = std::path::PathBuf::from(dir);
         config.packs_dir = config.models_dir.join("packs");
-    }
-    if let Some(dir) = loaded.plugins_dir.as_ref() {
-        config.plugins_dir = std::path::PathBuf::from(dir);
     }
     if let Some(dir) = loaded.map_cache_dir.as_ref() {
         config.map_cache_dir = std::path::PathBuf::from(dir);

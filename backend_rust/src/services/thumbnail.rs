@@ -104,7 +104,11 @@ pub fn generate_cached_preview(
     }
     fs::create_dir_all(thumb_dir).map_err(|e| e.to_string())?;
     let img = load_image_sniffed(source_path)?;
-    let resized = img.thumbnail(max_dim, max_dim);
+    let resized = if img.width() > max_dim || img.height() > max_dim {
+        img.thumbnail(max_dim, max_dim)
+    } else {
+        img
+    };
     let encoded = encode_thumbnail(&resized, 72, ThumbFormat::Jpeg)?;
     let temp = temp_path(
         thumb_dir,
@@ -274,7 +278,11 @@ pub fn generate_working_copy(
     fs::create_dir_all(work_dir).map_err(|e| e.to_string())?;
 
     let img = load_image_sniffed(source_path)?;
-    let resized = img.thumbnail(max_dim, max_dim);
+    let resized = if img.width() > max_dim || img.height() > max_dim {
+        img.thumbnail(max_dim, max_dim)
+    } else {
+        img
+    };
 
     let path = temp_path(work_dir, photo_id, "work", "jpg");
     {

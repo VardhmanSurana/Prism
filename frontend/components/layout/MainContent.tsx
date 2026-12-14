@@ -37,14 +37,6 @@ const LockedViewAuth = React.lazy(() => import('../LockedViewAuth/index').then(m
  */
 const LockedFolderView = React.lazy(() => import('../LockedViewAuth/LockedFolderView').then(m => ({ default: m.LockedFolderView })));
 /**
- * AgentView - Renders agent view.
- */
-const AgentView = React.lazy(() => import('../AgentView/AgentView').then(m => ({ default: m.AgentView })));
-/**
- * MediaGraphView - Renders media graph view (media-graph M3, spec §4.1).
- */
-const MediaGraphView = React.lazy(() => import('../MediaGraph/index').then(m => ({ default: m.MediaGraphView })));
-/**
  * ProjectsDashboard - Renders projects dashboard.
  */
 const ProjectsDashboard = React.lazy(() => import('../projects/ProjectsDashboard').then(m => ({ default: m.ProjectsDashboard })));
@@ -83,6 +75,7 @@ interface MainContentProps {
   onPhotosLoaded: (photos: Photo[] | null) => void;
   onScroll: () => void;
   onSearch?: (filters: SearchFilters | null) => void;
+  activeQuery?: string;
   onUpload?: (photos: Photo[]) => void;
   onImportProgress?: (status: ImportProgressStatus) => void;
   sortMode?: SortMode;
@@ -116,6 +109,7 @@ export const MainContent = React.memo(function MainContent({
   onPhotosLoaded,
   onScroll,
   onSearch,
+  activeQuery,
   onUpload,
   onImportProgress,
   sortMode,
@@ -136,10 +130,6 @@ export const MainContent = React.memo(function MainContent({
     switch (currentView) {
       case 'explore':
         return <ExploreView onNavigate={onNavigate} />;
-      case 'agent':
-        return <AgentView onPhotoClick={onPhotoClick} />;
-      case 'mediaGraph':
-        return <MediaGraphView />;
       case 'albums':
         return (
           <AlbumsView 
@@ -231,6 +221,7 @@ export const MainContent = React.memo(function MainContent({
             onToggleGroupSelection={onToggleGroupSelection}
             scrollParentRef={scrollRef}
             onSearch={onSearch}
+            activeQuery={activeQuery}
             onUpdatePhotos={onUpdatePhotos}
             onBulkFavorite={onBulkFavorite}
             onBulkDelete={onBulkDelete}
@@ -245,7 +236,7 @@ export const MainContent = React.memo(function MainContent({
       ref={scrollRef as React.LegacyRef<HTMLDivElement>}
       onScroll={onScroll}
       className={`flex-1 scroll-smooth custom-scrollbar relative bg-[#151312] ${
-        (currentView === 'agent' || currentView === 'mediaGraph' || currentView === 'map') ? 'overflow-hidden h-full' : 'overflow-y-auto'
+        (currentView === 'map') ? 'overflow-hidden h-full' : 'overflow-y-auto'
       }`}
     >
       <React.Suspense fallback={null}>

@@ -15,6 +15,7 @@ import { useNLEStore } from '@/store/nleStore';
 import type { NLEProject } from '@/types/nle';
 import type { Photo } from '@/types';
 import { VideoEditorMode } from './VideoEditorMode';
+import { recoverMissingProxies } from './editorUtils';
 
 interface VideoEditorFromProjectProps {
   projectId: number | string;
@@ -49,6 +50,11 @@ export const VideoEditorFromProject: React.FC<VideoEditorFromProjectProps> = ({
 
         // Load project state into the NLE store before rendering the editor
         loadProject(project);
+
+        // Projects saved before a proxy encode finished (or opened in a new
+        // session) still decode smoothly: re-probe missing proxies in the
+        // background and attach them when ready.
+        void recoverMissingProxies();
 
         // Build a Photo stub — VideoEditorMode uses path: '' to recognize
         // pre-loaded projects and skip photo re-initialization.

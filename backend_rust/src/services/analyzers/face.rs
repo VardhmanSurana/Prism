@@ -39,7 +39,54 @@ impl Analyzer for FaceAnalyzer {
         photo_path: &str,
     ) -> bool {
         match crate::services::face_engine::scan_faces(photo_path).await {
-            Ok(faces) => {
+            Ok(mut faces) => {
+                // Worker passes a downscaled working copy (for >2048px photos) or
+                // extracted frame (for videos). Rescale detected boxes back into
+                // the original asset's upright pixel space so crops and overlays
+                // align 1:1 with the full image.
+                if let Ok(Some((db_path, db_w, db_h))) =
+                    sqlx::query_as::<_, (String, Option<i64>, Option<i64>)>(
+                        "SELECT path, width, height FROM photos WHERE id = ?",
+                    )
+                    .bind(photo_id)
+                    .fetch_optional(db)
+                    .await
+                {
+                    let scanned_dims = if photo_path != db_path {
+                        image::image_dimensions(photo_path).ok()
+                    } else {
+                        None
+                    };
+                    if let Some((scan_w, scan_h)) = scanned_dims {
+                        if scan_w > 0 && scan_h > 0 {
+                            let orig_dims = resolve_upright_dims(&db_path, db_w, db_h);
+                            if let Some((orig_w, orig_h)) = orig_dims {
+                                if orig_w > 0
+                                    && orig_h > 0
+                                    && (orig_w != scan_w || orig_h != scan_h)
+                                {
+                                    let sx = orig_w as f64 / scan_w as f64;
+                                    let sy = orig_h as f64 / scan_h as f64;
+                                    for face in &mut faces {
+                                        if let Ok(arr) =
+                                            serde_json::from_str::<[i64; 4]>(&face.box_json)
+                                        {
+                                            let scaled = [
+                                                ((arr[0] as f64) * sx).round() as i64,
+                                                ((arr[1] as f64) * sy).round() as i64,
+                                                ((arr[2] as f64) * sx).round().max(1.0) as i64,
+                                                ((arr[3] as f64) * sy).round().max(1.0) as i64,
+                                            ];
+                                            if let Ok(json) = serde_json::to_string(&scaled) {
+                                                face.box_json = json;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // All-or-nothing: a partially written face set would leave the
                 // photo looking scanned (`has_faces`) with missing detections.
                 let mut tx = match db.begin().await {
@@ -96,5 +143,22 @@ impl Analyzer for FaceAnalyzer {
                 false
             }
         }
+    }
+}
+
+/// Returns upright `(width, height)` for an asset, honoring EXIF orientation
+/// 5..=8 swaps on images and falling back to stored DB dimensions for videos.
+fn resolve_upright_dims(path: &str, db_w: Option<i64>, db_h: Option<i64>) -> Option<(u32, u32)> {
+    let p = std::path::Path::new(path);
+    if let Ok((w, h)) = image::image_dimensions(p) {
+        let orientation = crate::services::image_decode::read_exif_orientation_from_path(p);
+        if matches!(orientation, 5..=8) {
+            return Some((h, w));
+        }
+        return Some((w, h));
+    }
+    match (db_w, db_h) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as u32, h as u32)),
+        _ => None,
     }
 }

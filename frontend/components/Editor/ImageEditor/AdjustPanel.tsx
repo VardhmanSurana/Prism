@@ -5,17 +5,15 @@
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
-import { RotateCcw, Sparkles, Loader2, ChevronDown, ChevronUp, Sun } from 'lucide-react';
+import { RotateCcw, Sparkles, Loader2, ChevronDown, ChevronUp, Sun, Palette } from 'lucide-react';
 import { Adjustments } from './filterEngine';
 import { apiClient } from '@/services/apiClient';
-import { CurveEditor } from './CurveEditor';
-import { CurveState, DEFAULT_CURVE, isIdentityCurve } from './curves';
 import { EditorSlider } from './ui/EditorSlider';
 
 export type AdjustSliderKey =
-  | 'brightness' | 'contrast'   | 'exposure'
-  | 'highlights' | 'shadows'    | 'whites'    | 'blacks'
-  | 'ambiance'   | 'dehaze';
+  | 'brightness' | 'contrast' | 'exposure'
+  | 'highlights' | 'shadows'
+  | 'temperature' | 'tint' | 'saturation' | 'vibrance';
 
 export interface AdjItem {
   key:   AdjustSliderKey;
@@ -31,10 +29,10 @@ const DEFAULT_ADJUST_SLIDERS: Pick<Adjustments, AdjustSliderKey> = {
   exposure:    0,
   highlights:  0,
   shadows:     0,
-  whites:      0,
-  blacks:      0,
-  ambiance:    0,
-  dehaze:      0,
+  temperature: 0,
+  tint:        0,
+  saturation:  0,
+  vibrance:    0,
 };
 
 interface AdjustPanelProps {
@@ -48,40 +46,29 @@ interface AdjustPanelProps {
 }
 
 /**
- * AdjustPanel - Renders adjust panel.
+ * AdjustPanel - Renders simple Light and Color sliders + Auto Enhance for daily users.
  */
-export const AdjustPanel: React.FC<AdjustPanelProps> = ({ adjustments, onChange, photoId, imageSrc, filterString, onAutoEnhance: onAutoEnhanceProp, isAutoEnhancing: isAutoEnhancingProp }) => {
+export const AdjustPanel: React.FC<AdjustPanelProps> = ({ adjustments, onChange, photoId, onAutoEnhance: onAutoEnhanceProp, isAutoEnhancing: isAutoEnhancingProp }) => {
   const [isAutoEnhancingInternal, setIsAutoEnhancingInternal] = useState(false);
   const isAutoEnhancing = isAutoEnhancingProp !== undefined ? isAutoEnhancingProp : isAutoEnhancingInternal;
 
-  // Collapsible Accordion states
   const [lightOpen, setLightOpen] = useState(true);
-  const [curvesOpen, setCurvesOpen] = useState(true);
-
-  // Sub-collapsible sections for extra controls (keeps primary list matching screenshot)
-  const [showExtraLight, setShowExtraLight] = useState(false);
+  const [colorOpen, setColorOpen] = useState(true);
 
   const isDefault = useMemo(() => {
     const keys: AdjustSliderKey[] = [
-      'brightness', 'contrast', 'exposure', 'highlights', 'shadows', 'whites', 'blacks',
-      'ambiance', 'dehaze'
+      'brightness', 'contrast', 'exposure', 'highlights', 'shadows',
+      'temperature', 'tint', 'saturation', 'vibrance',
     ];
-    return keys.every(k => adjustments[k] === DEFAULT_ADJUST_SLIDERS[k]) && isIdentityCurve(adjustments.curves);
+    return keys.every(k => adjustments[k] === DEFAULT_ADJUST_SLIDERS[k]);
   }, [adjustments]);
 
   /**
    * handleReset - Handles reset.
    */
   const handleReset = useCallback(() => {
-    onChange({ ...adjustments, ...DEFAULT_ADJUST_SLIDERS, curves: DEFAULT_CURVE });
+    onChange({ ...adjustments, ...DEFAULT_ADJUST_SLIDERS });
   }, [onChange, adjustments]);
-
-  /**
-   * handleCurvesChange - Handles curves change.
-   */
-  const handleCurvesChange = useCallback((val: CurveState) => {
-    onChange({ ...adjustments, curves: val });
-  }, [adjustments, onChange]);
 
   /**
    * handleAutoEnhance - Handles auto enhance.
@@ -129,9 +116,6 @@ export const AdjustPanel: React.FC<AdjustPanelProps> = ({ adjustments, onChange,
     return String(val);
   };
 
-  // Check if Curve Editor has any active nodes (i.e. is not straight identity diagonal)
-  const hasActiveCurves = !isIdentityCurve(adjustments.curves);
-
   return (
     <div className="flex-1 w-full min-h-full overflow-y-auto overflow-x-hidden custom-scrollbar bg-[#1d1b1a] text-[#f5f0ed]">
       {/* ── Action buttons ── */}
@@ -139,7 +123,7 @@ export const AdjustPanel: React.FC<AdjustPanelProps> = ({ adjustments, onChange,
         <button
           onClick={handleAutoEnhance}
           disabled={!photoId || isAutoEnhancing}
-          className="flex-[2] flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-[#e5a93c] hover:bg-[#d4982b] text-[#151312] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default shadow-xs"
+          className="flex-[2] flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-white hover:bg-[#E5E4E2] text-[#111111] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default shadow-xs"
         >
           {isAutoEnhancing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
           Auto Enhance
@@ -166,7 +150,7 @@ export const AdjustPanel: React.FC<AdjustPanelProps> = ({ adjustments, onChange,
           className="w-full px-4 py-3 flex items-center justify-between hover:bg-white/5 transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-2">
-            <Sun size={14} className="text-[#e5a93c]" />
+            <Sun size={14} className="text-[#D3D3D3]" />
             <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300">Light</span>
           </div>
           {lightOpen ? <ChevronUp size={14} className="text-zinc-500" /> : <ChevronDown size={14} className="text-zinc-500" />}
@@ -176,11 +160,10 @@ export const AdjustPanel: React.FC<AdjustPanelProps> = ({ adjustments, onChange,
           <div className="px-4 pb-4 pt-2 space-y-3.5">
             {([
               { key: 'exposure', label: 'Exposure', min: -100, max: 100, formatter: formatExposure },
+              { key: 'brightness', label: 'Brightness', min: -100, max: 100, formatter: formatGeneric },
               { key: 'contrast', label: 'Contrast', min: -100, max: 100, formatter: formatGeneric },
               { key: 'highlights', label: 'Highlights', min: -100, max: 100, formatter: formatGeneric },
               { key: 'shadows', label: 'Shadows', min: -100, max: 100, formatter: formatGeneric },
-              { key: 'whites', label: 'Whites', min: -100, max: 100, formatter: formatGeneric },
-              { key: 'blacks', label: 'Blacks', min: -100, max: 100, formatter: formatGeneric },
             ] as const).map(item => (
               <EditorSlider
                 key={item.key}
@@ -194,67 +177,66 @@ export const AdjustPanel: React.FC<AdjustPanelProps> = ({ adjustments, onChange,
                 bipolar
               />
             ))}
-
-            {/* Sub-collapsible extra options for other Tone adjusters */}
-            <div className="pt-1">
-              <button
-                onClick={() => setShowExtraLight(!showExtraLight)}
-                className="text-[10px] font-medium text-white/30 hover:text-white/50 flex items-center gap-1 cursor-pointer"
-              >
-                {showExtraLight ? 'Hide details' : 'Show advanced tone settings...'}
-              </button>
-              
-              {showExtraLight && (
-                <div className="mt-3.5 space-y-3.5 border-t border-white/5 pt-3.5">
-                  {([
-                    { key: 'brightness', label: 'Brightness', min: -100, max: 100, formatter: formatGeneric },
-                    { key: 'ambiance', label: 'Ambiance', min: -100, max: 100, formatter: formatGeneric },
-                    { key: 'dehaze', label: 'Dehaze', min: -100, max: 100, formatter: formatGeneric },
-                  ] as const).map(item => (
-                    <EditorSlider
-                      key={item.key}
-                      label={item.label}
-                      value={adjustments[item.key] ?? 0}
-                      onChange={val => handleChange(item.key, val)}
-                      min={item.min}
-                      max={item.max}
-                      defaultValue={0}
-                      formatValue={item.formatter}
-                      bipolar
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
         )}
       </div>
 
-      {/* ── 2. TONE & COLOR CURVES ACCORDION ── */}
+      {/* ── 2. COLOR ACCORDION ── */}
       <div className="border-b border-white/10">
         <button
-          onClick={() => setCurvesOpen(!curvesOpen)}
+          onClick={() => setColorOpen(!colorOpen)}
           className="w-full px-4 py-3 flex items-center justify-between hover:bg-white/5 transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-2">
-            <Sun size={14} className="text-[#e5a93c]" />
-            <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300">Curves (RGB & Color)</span>
+            <Palette size={14} className="text-[#D3D3D3]" />
+            <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300">Color</span>
           </div>
-          <div className="flex items-center gap-2">
-            {hasActiveCurves && <span className="text-[10px] text-[#e5a93c] font-bold select-none mr-1 font-sans">✓</span>}
-            {curvesOpen ? <ChevronUp size={14} className="text-zinc-500" /> : <ChevronDown size={14} className="text-zinc-500" />}
-          </div>
+          {colorOpen ? <ChevronUp size={14} className="text-zinc-500" /> : <ChevronDown size={14} className="text-zinc-500" />}
         </button>
 
-        {curvesOpen && (
-          <div className="px-4 pb-5 pt-1">
-            <CurveEditor
-              value={adjustments.curves}
-              onChange={handleCurvesChange}
-              specializedValue={adjustments.specializedCurves}
-              onSpecializedChange={(sc) => onChange({ ...adjustments, specializedCurves: sc })}
-              imageSrc={imageSrc}
-              filterString={filterString}
+        {colorOpen && (
+          <div className="px-4 pb-5 pt-2 space-y-3.5">
+            <EditorSlider
+              label="Warmth"
+              value={adjustments.temperature ?? 0}
+              onChange={val => handleChange('temperature', val)}
+              min={-100}
+              max={100}
+              defaultValue={0}
+              formatValue={formatGeneric}
+              trackBackground="linear-gradient(to right, #3b82f6 0%, #4b5563 50%, #f59e0b 100%)"
+              bipolar
+            />
+            <EditorSlider
+              label="Tint"
+              value={adjustments.tint ?? 0}
+              onChange={val => handleChange('tint', val)}
+              min={-100}
+              max={100}
+              defaultValue={0}
+              formatValue={formatGeneric}
+              trackBackground="linear-gradient(to right, #22c55e 0%, #4b5563 50%, #d946ef 100%)"
+              bipolar
+            />
+            <EditorSlider
+              label="Vibrance"
+              value={adjustments.vibrance ?? 0}
+              onChange={val => handleChange('vibrance', val)}
+              min={-100}
+              max={100}
+              defaultValue={0}
+              formatValue={formatGeneric}
+              bipolar
+            />
+            <EditorSlider
+              label="Saturation"
+              value={adjustments.saturation ?? 0}
+              onChange={val => handleChange('saturation', val)}
+              min={-100}
+              max={100}
+              defaultValue={0}
+              formatValue={formatGeneric}
+              bipolar
             />
           </div>
         )}

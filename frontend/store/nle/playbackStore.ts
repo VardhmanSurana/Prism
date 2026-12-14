@@ -1,5 +1,5 @@
-import { StateCreator } from 'zustand';
-import { NLEStore } from './types';
+import type { StateCreator } from 'zustand';
+import type { NLEStore } from './types';
 
 export interface PlaybackSlice {
   isPlaying: boolean;
@@ -11,7 +11,7 @@ export interface PlaybackSlice {
 }
 
 /**
- * createPlaybackSlice - Creates playback slice.
+ * createPlaybackSlice - Creates the playback state slice.
  */
 export const createPlaybackSlice: StateCreator<NLEStore, [], [], PlaybackSlice> = (set) => ({
   isPlaying: false,
@@ -19,5 +19,5 @@ export const createPlaybackSlice: StateCreator<NLEStore, [], [], PlaybackSlice> 
 
   play: () => set({ isPlaying: true }),
   pause: () => set({ isPlaying: false }),
-  seek: (time) => set({ playheadPosition: time }),
+  seek: (time) => set({ playheadPosition: Number.isFinite(time) ? Math.max(0, time) : 0 }),
 });

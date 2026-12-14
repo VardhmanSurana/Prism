@@ -3,13 +3,11 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { NavigationArrowsProps } from './types';
 
 /**
- * Previous/next navigation arrows and photo counter for the lightbox.
+ * Previous/next navigation arrows for the lightbox.
  * Hidden automatically when the image is zoomed (zoomScale !== 1).
  */
 export const NavigationArrows: React.FC<NavigationArrowsProps> = ({
   zoomScale,
-  currentIndex,
-  totalCount,
   onPrev,
   onNext
 }) => {
@@ -34,11 +32,6 @@ export const NavigationArrows: React.FC<NavigationArrowsProps> = ({
       >
         <ChevronRight size={22} strokeWidth={2} />
       </button>
-
-      {/* Photo counter */}
-      <div className="absolute bottom-16 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-[#1d1b1a]/80 backdrop-blur-md border border-white/10 text-[11px] font-mono text-zinc-400 tabular-nums z-10 pointer-events-none">
-        {currentIndex + 1} / {totalCount}
-      </div>
     </>
   );
 };

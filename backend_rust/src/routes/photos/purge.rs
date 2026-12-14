@@ -22,6 +22,30 @@ pub async fn purge_photo_app_data(
     thumbnails_dir: &FsPath,
     photo_id: i64,
 ) -> Result<(), String> {
+    // Capture source path, uuid, and motion video path before deleting rows
+    // so we can clean up derived proxies, extracted motion clips, and any
+    // paired hidden Live Photo video row.
+    let meta: Option<(String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT path, uuid, motion_video_path FROM photos WHERE id = ?")
+            .bind(photo_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+
+    let paired_live_video_id: Option<i64> = if let Some((_, _, Some(ref mpath))) = meta {
+        sqlx::query_scalar(
+            "SELECT id FROM photos WHERE path = ? AND COALESCE(is_live_video, 0) = 1 LIMIT 1",
+        )
+        .bind(mpath)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
 
     // Relational data — the schema has no FK cascades on these tables, so
@@ -66,20 +90,41 @@ pub async fn purge_photo_app_data(
         .await
         .map_err(|e| e.to_string())?;
 
+    if let Some(live_vid_id) = paired_live_video_id {
+        let _ = sqlx::query("DELETE FROM background_jobs WHERE photo_id = ?")
+            .bind(live_vid_id)
+            .execute(&mut *tx)
+            .await;
+        let _ = sqlx::query("DELETE FROM photos WHERE id = ?")
+            .bind(live_vid_id)
+            .execute(&mut *tx)
+            .await;
+    }
+
     tx.commit().await.map_err(|e| e.to_string())?;
 
     // Derived files on disk (media file + .xmp sidecar are NEVER touched):
     // - thumbnails: all size variants share the `{id}_thumb` prefix
     // - segmentation masks: `mask_{id}_background[_model].png` under masks dir
+    // - extracted motion clips: `<thumbnails_dir>/motion/{uuid}.mp4`
+    // - transcoded video proxies: `video_proxy::proxy_path_for(&path, h)`
     let dir = thumbnails_dir.to_path_buf();
     let thumb_prefix = format!("{}_thumb", photo_id);
     let mask_prefix = format!("mask_{}_", photo_id);
+    let live_thumb_prefix = paired_live_video_id.map(|lid| format!("{}_thumb", lid));
+    let meta_clone = meta.clone();
     let _ = tokio::task::spawn_blocking(move || {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if name.starts_with(&thumb_prefix) || name.starts_with(&mask_prefix) {
+                if name.starts_with(&thumb_prefix)
+                    || name.starts_with(&mask_prefix)
+                    || live_thumb_prefix
+                        .as_deref()
+                        .map(|p| name.starts_with(p))
+                        .unwrap_or(false)
+                {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -92,6 +137,17 @@ pub async fn purge_photo_app_data(
                 if name.to_string_lossy().starts_with(&mask_prefix) {
                     let _ = std::fs::remove_file(entry.path());
                 }
+            }
+        }
+        // Extracted motion clip & cached video proxies
+        if let Some((source_path, uuid_opt, _)) = meta_clone {
+            if let Some(u) = uuid_opt {
+                let motion_clip = dir.join("motion").join(format!("{}.mp4", u));
+                let _ = std::fs::remove_file(motion_clip);
+            }
+            for h in [480u32, 720, 1080, 1440, 2160] {
+                let proxy = crate::services::video_proxy::proxy_path_for(&source_path, h);
+                let _ = std::fs::remove_file(proxy);
             }
         }
     })

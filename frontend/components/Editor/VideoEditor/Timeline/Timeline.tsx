@@ -1,726 +1,863 @@
 /**
- * Timeline — bottom panel with tracks, clips, playhead, drag, trim, split, zoom.
- * Upgraded to match OpenCut's timeline aesthetic and frame-accurate tick ruler.
+ * Timeline — Fixed 3-lane linear timeline.
+ *
+ * Lanes (top to bottom): Text & Stickers (`overlays`), Main Video Spine
+ * (magnetic/gapless: drag reorders, edge trims ripple via repack), and
+ * Music & Audio (`audio`, free positioning). No add-track, no lock/solo.
  */
 import React, { useRef, useCallback, useState, useEffect, useMemo } from 'react';
 import { useNLEStore } from '@/store/nleStore';
-import type { Clip } from '@/types/nle';
-import { Ruler } from './components/Ruler';
-import { Playhead } from './components/Playhead';
-import { TrackLanes } from './components/TrackLanes';
-import { DEFAULT_EFFECTS, DEFAULT_TRANSFORM } from '@/types/nle';
 import { API_BASE } from '@/constants';
-import { formatRulerLabel, getRulerConfig } from './ruler';
-import { ClipElement } from './components/ClipElement';
+import { nextAudioId, nextClipId, nextOverlayId } from '@/store/nle/helpers';
+import type { SpineClip } from '@/types/nle';
+import { ClipElement, ThumbnailStrip, WaveformBar, type LaneKind } from './components/ClipElement';
 import { ToolButton } from './components/ToolButton';
+import { formatRulerLabel, getRulerConfig } from './ruler';
 import {
   Scissors,
+  Snowflake,
   Copy,
-  Clipboard,
-  Link,
-  Unlink,
   Trash2,
   Bookmark,
-  Download,
   Magnet,
-  Maximize2,
+  Download,
   Film,
   Music,
   Type,
-  Lock,
-  Unlock,
-  Eye,
-  EyeOff,
-  Pencil,
   Plus,
+  Shuffle,
+  VolumeX,
+  Volume2,
 } from 'lucide-react';
 
-const PIXELS_PER_SECOND = 100;
-const TRACK_HEIGHT = 48;
-const HEADER_WIDTH = 140;
-const TRIM_HANDLE_WIDTH = 6;
+const HEADER_WIDTH = 150;
+const RULER_HEIGHT = 24;
+const LANE_HEIGHTS: Record<LaneKind, number> = {
+  overlays: 36,
+  spine: 58,
+  audio: 46,
+};
+
+type DragState =
+  | { kind: 'spine-move'; clipId: string; startMouseX: number; lastTargetIndex: number }
+  | {
+      kind: 'spine-trim';
+      clipId: string;
+      side: 'in' | 'out';
+      startMouseX: number;
+      initialInPoint: number;
+      initialOutPoint: number;
+      speed: number;
+    }
+  | {
+      kind: 'free';
+      lane: 'overlays' | 'audio';
+      id: string;
+      mode: 'move' | 'trim-in' | 'trim-out';
+      startMouseX: number;
+      initialStartFrame: number;
+      initialDurationFrames: number;
+      initialInPoint: number;
+      initialOutPoint: number;
+      sourceDuration: number;
+    };
+
+const basename = (p: string) => p.split('/').pop() || p;
+
+/**
+ * TimelinePlayhead - Isolated subscription so playback re-renders one line.
+ */
+const TimelinePlayhead: React.FC<{ pixelsPerSec: number }> = ({ pixelsPerSec }) => {
+  const playheadPosition = useNLEStore((s) => s.playheadPosition);
+  const left = playheadPosition * pixelsPerSec;
+  return (
+    <div
+      className="absolute top-0 bottom-0 w-px bg-red-500 z-40 pointer-events-none"
+      style={{ left }}
+    >
+      <div className="absolute -left-[5px] top-0 w-0 h-0 border-l-[5px] border-r-[5px] border-t-[7px] border-l-transparent border-r-transparent border-t-red-500" />
+    </div>
+  );
+};
 
 /**
  * Timeline - Renders timeline.
  */
 export const Timeline: React.FC = () => {
-  const {
-    tracks, zoomLevel, selectedClipId, duration,
-    projectFps, isPlaying, bookmarks, snapEnabled, clipboardClip,
-    seek, selectClip, setZoomLevel, moveClip, trimClip, splitClip,
-    toggleTrackMute, toggleTrackSolo, toggleTrackVisibility, toggleTrackLocked,
-    selectTrack, addTrack, selectedTrackId, addFreezeFrame, addClip,
-    addBookmark, removeBookmark, linkClips, unlinkClip, toggleSnap,
-    setClipboardClip, reorderTrack, pushHistory,
-  } = useNLEStore();
+  const spine = useNLEStore((s) => s.spine);
+  const overlays = useNLEStore((s) => s.overlays);
+  const audio = useNLEStore((s) => s.audio);
+  const duration = useNLEStore((s) => s.duration);
+  const projectFps = useNLEStore((s) => s.projectFps);
+  const zoomLevel = useNLEStore((s) => s.zoomLevel);
+  const snapEnabled = useNLEStore((s) => s.snapEnabled);
+  const selectedItem = useNLEStore((s) => s.selectedItem);
+  const bookmarks = useNLEStore((s) => s.bookmarks);
 
-  const containerRef = useRef<HTMLDivElement>(null);
+  const seek = useNLEStore((s) => s.seek);
+  const selectItem = useNLEStore((s) => s.selectItem);
+  const setZoomLevel = useNLEStore((s) => s.setZoomLevel);
+  const toggleSnap = useNLEStore((s) => s.toggleSnap);
+  const pushHistory = useNLEStore((s) => s.pushHistory);
+  const addBookmark = useNLEStore((s) => s.addBookmark);
+  const removeBookmark = useNLEStore((s) => s.removeBookmark);
+  const setExportDialogOpen = useNLEStore((s) => s.setExportDialogOpen);
+  const addOverlayItem = useNLEStore((s) => s.addOverlayItem);
+  const addMediaFromLibrary = useNLEStore((s) => s.addMediaFromLibrary);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingLaneRef = useRef<'spine' | 'audio'>('spine');
   const [containerWidth, setContainerWidth] = useState(800);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const dragStateRef = useRef<DragState | null>(null);
+  useEffect(() => {
+    dragStateRef.current = dragState;
+  }, [dragState]);
 
   useEffect(() => {
-    if (!containerRef.current) return;
-    const el = containerRef.current;
+    const el = scrollRef.current;
+    if (!el) return;
     setContainerWidth(el.clientWidth);
-
-    /**
-     * observer - Performs observer.
-     */
+    el.scrollLeft = useNLEStore.getState().scrollOffset;
     const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setContainerWidth(entry.contentRect.width);
-      }
+      for (const entry of entries) setContainerWidth(entry.contentRect.width);
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
 
-  const pixelsPerSec = PIXELS_PER_SECOND * (zoomLevel / 100);
-  const totalWidth = Math.max(duration * pixelsPerSec + 200, containerWidth);
+  const pixelsPerSec = zoomLevel;
+  const totalWidth = Math.max(duration * pixelsPerSec + 320, containerWidth);
+  const rulerConfig = useMemo(
+    () => getRulerConfig(pixelsPerSec, projectFps),
+    [pixelsPerSec, projectFps],
+  );
 
-  // ---- Clipboard for copy/paste ----
-  const nextClipIdRef = useRef(0);
+  const timeAtClientX = useCallback(
+    (clientX: number): number => {
+      const rect = contentRef.current?.getBoundingClientRect();
+      if (!rect) return 0;
+      return Math.max(0, (clientX - rect.left) / pixelsPerSec);
+    },
+    [pixelsPerSec],
+  );
 
-  // ---- Drag state ----
-  const [dragState, setDragState] = useState<{
-    type: 'move' | 'trim-in' | 'trim-out';
-    clipId: string;
-    startMouseX: number;
-    startFrame: number;
-    sourceTrackId: string;
-  } | null>(null);
-  const [dragOverTrackId, setDragOverTrackId] = useState<string | null>(null);
-  const [expandedTracks, setExpandedTracks] = useState<Set<string>>(new Set());
-  const [dragTrackId, setDragTrackId] = useState<string | null>(null);
-  const [dragTrackOverId, setDragTrackOverId] = useState<string | null>(null);
+  const frameAtClientX = useCallback(
+    (clientX: number): number => Math.round(timeAtClientX(clientX) * projectFps),
+    [timeAtClientX, projectFps],
+  );
 
-  // ---- Track reordering ----
-  /**
-   * handleTrackDragStart - Handles track drag start.
-   */
-  const handleTrackDragStart = useCallback((e: React.DragEvent, trackId: string) => {
-    e.stopPropagation();
-    setDragTrackId(trackId);
-    
-    // Create a drag image
-    const dragImage = document.createElement('div');
-    dragImage.className = 'bg-[#3b82f6] text-white text-xs px-2 py-1 rounded shadow-lg';
-    dragImage.textContent = 'Move Track';
-    document.body.appendChild(dragImage);
-    
-    // Set drag image
-    if (e.currentTarget instanceof HTMLElement) {
-      e.currentTarget.style.opacity = '0.4';
-      e.dataTransfer.setDragImage(dragImage, 0, 0);
-    }
-  }, []);
-
-  /**
-   * handleTrackDragOver - Handles track drag over.
-   */
-  const handleTrackDragOver = useCallback((e: React.DragEvent, trackId: string) => {
-    e.preventDefault();
-    if (dragTrackId && dragTrackId !== trackId) {
-      setDragTrackOverId(trackId);
-    }
-  }, [dragTrackId]);
-
-  /**
-   * handleTrackDragLeave - Handles track drag leave.
-   */
-  const handleTrackDragLeave = useCallback(() => {
-    setDragTrackOverId(null);
-  }, []);
-
-  /**
-   * handleTrackDrop - Handles track drop.
-   */
-  const handleTrackDrop = useCallback((e: React.DragEvent, targetTrackId: string) => {
-    e.preventDefault();
-    if (!dragTrackId || dragTrackId === targetTrackId) return;
-
-    reorderTrack(dragTrackId, targetTrackId);
-
-    setDragTrackId(null);
-    setDragTrackOverId(null);
-
-    // Clean up drag image
-    const dragImage = document.querySelector('.bg-[#3b82f6].text-white.text-xs.px-2.py-1.rounded.shadow-lg');
-    if (dragImage) document.body.removeChild(dragImage);
-  }, [dragTrackId, reorderTrack]);
-
-  // ---- Scroll-wheel zoom ----
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    /**
-     * handleWheel - Handles wheel.
-     */
-    const handleWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        const delta = e.deltaY > 0 ? -10 : 10;
-        setZoomLevel(zoomLevel + delta);
-      }
-    };
-    el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
-  }, [zoomLevel, setZoomLevel]);
-
-  // ---- Handle global mouse events for drag ----
+  // ---- Drag handling (window-level, initials captured once at dragstart) ----
   useEffect(() => {
     if (!dragState) return;
 
-    /**
-     * handleMouseMove - Handles mouse move.
-     */
-    const handleMouseMove = (e: MouseEvent) => {
-      const dx = e.clientX - dragState.startMouseX;
-      const dFrames = Math.round((dx / pixelsPerSec) * projectFps);
+    const onMove = (e: MouseEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const state = useNLEStore.getState();
+      const fps = state.projectFps || 30;
+      const dx = e.clientX - drag.startMouseX;
+      const dFrames = Math.round((dx / pixelsPerSec) * fps);
 
-      if (dragState.type === 'move') {
-        let newFrame = Math.max(0, dragState.startFrame + dFrames);
-
-        // Snap logic: snap to playhead and other clip edges when snapEnabled
-        if (snapEnabled) {
-          const SNAP_THRESHOLD = 5; // frames
-          const snapPlayhead = useNLEStore.getState().playheadPosition;
-          const snapTargets: number[] = [0, Math.round(snapPlayhead * projectFps)];
-          for (const t of tracks) {
-            for (const c of t.clips) {
-              if (c.id === dragState.clipId) continue;
-              snapTargets.push(c.startFrame);
-              snapTargets.push(c.startFrame + c.durationFrames);
-            }
+      if (drag.kind === 'spine-move') {
+        const clip = state.spine.find((c) => c.id === drag.clipId);
+        if (!clip) return;
+        const pointerFrame = frameAtClientX(e.clientX);
+        const remaining = state.spine.filter((c) => c.id !== drag.clipId);
+        let cursor = 0;
+        let insertionIndex = remaining.length;
+        for (let i = 0; i < remaining.length; i++) {
+          const mid = cursor + remaining[i].durationFrames / 2;
+          if (pointerFrame < mid) {
+            insertionIndex = i;
+            break;
           }
-          const clip = findClip(dragState.clipId);
-          if (clip) {
-            for (const target of snapTargets) {
-              const diff = Math.abs(newFrame - target);
-              if (diff <= SNAP_THRESHOLD) {
-                newFrame = target;
-                break;
-              }
-              // Snap the end of the clip
-              const endDiff = Math.abs((newFrame + clip.durationFrames) - target);
-              if (endDiff <= SNAP_THRESHOLD) {
-                newFrame = target - clip.durationFrames;
-                break;
-              }
-            }
-          }
+          cursor += remaining[i].durationFrames;
         }
-        const trackContentEl = containerRef.current?.querySelector('[data-track-area]');
-        if (trackContentEl) {
-          const rect = trackContentEl.getBoundingClientRect();
-          const mouseY = e.clientY - rect.top + (containerRef.current?.scrollTop ?? 0);
-          const targetTrackIdx = Math.floor(mouseY / TRACK_HEIGHT);
-          if (targetTrackIdx >= 0 && targetTrackIdx < tracks.length) {
-            const targetTrackId = tracks[targetTrackIdx].id;
-            setDragOverTrackId(targetTrackId);
-            moveClip(dragState.clipId, newFrame, targetTrackId !== dragState.sourceTrackId ? targetTrackId : undefined);
-          } else {
-            setDragOverTrackId(null);
-            moveClip(dragState.clipId, newFrame);
-          }
+        if (insertionIndex !== drag.lastTargetIndex) {
+          dragStateRef.current = { ...drag, lastTargetIndex: insertionIndex };
+          state.reorderSpineClip(drag.clipId, insertionIndex);
+        }
+        return;
+      }
+
+      if (drag.kind === 'spine-trim') {
+        const clip = state.spine.find((c) => c.id === drag.clipId);
+        if (!clip || clip.speed === 0) return;
+        const deltaSec = (dFrames / fps) * Math.abs(drag.speed || 1);
+        if (drag.side === 'in') {
+          state.trimSpineClip(drag.clipId, 'in', drag.initialInPoint + deltaSec);
         } else {
-          moveClip(dragState.clipId, newFrame);
+          state.trimSpineClip(drag.clipId, 'out', drag.initialOutPoint + deltaSec);
         }
-      } else if (dragState.type === 'trim-in') {
-        const clip = findClip(dragState.clipId);
-        if (clip) {
-          const newInFrame = dragState.startFrame + dFrames;
-          const minFrame = 0;
-          const maxFrame = clip.startFrame + clip.durationFrames - Math.round(0.5 * projectFps);
-          const clamped = Math.max(minFrame, Math.min(maxFrame, newInFrame));
-          trimClip(dragState.clipId, 'in', clip.startFrame + (clamped - dragState.startFrame));
+        return;
+      }
+
+      // Free-position lanes (overlays / audio)
+      if (drag.mode === 'move') {
+        const newStart = Math.max(0, drag.initialStartFrame + dFrames);
+        if (drag.lane === 'overlays') state.moveOverlayItem(drag.id, newStart);
+        else state.moveAudioClip(drag.id, newStart);
+        return;
+      }
+      if (drag.lane === 'overlays') {
+        if (drag.mode === 'trim-in') {
+          const newStart = Math.min(
+            drag.initialStartFrame + drag.initialDurationFrames - 1,
+            Math.max(0, drag.initialStartFrame + dFrames),
+          );
+          state.trimOverlayItem(drag.id, 'in', newStart);
+        } else {
+          const end = Math.max(
+            drag.initialStartFrame + 1,
+            drag.initialStartFrame + drag.initialDurationFrames + dFrames,
+          );
+          state.trimOverlayItem(drag.id, 'out', end);
         }
-      } else if (dragState.type === 'trim-out') {
-        const clip = findClip(dragState.clipId);
-        if (clip) {
-          const newDuration = clip.durationFrames + dFrames;
-          const minDuration = Math.round(0.5 * projectFps);
-          trimClip(dragState.clipId, 'out', clip.startFrame + Math.max(minDuration, newDuration));
-        }
+        return;
+      }
+      // audio trim
+      const minFrames = Math.max(1, Math.round(0.1 * fps));
+      if (drag.mode === 'trim-in') {
+        const newStart = Math.min(
+          drag.initialStartFrame + drag.initialDurationFrames - minFrames,
+          Math.max(0, drag.initialStartFrame + dFrames),
+        );
+        const delta = newStart - drag.initialStartFrame;
+        const newIn = Math.min(drag.sourceDuration, Math.max(0, drag.initialInPoint + delta / fps));
+        const newOut = Math.max(newIn + minFrames / fps, drag.initialOutPoint);
+        state.trimAudioClip(
+          drag.id,
+          'in',
+          newStart,
+          Math.max(minFrames, drag.initialDurationFrames - delta),
+          newIn,
+          newOut,
+        );
+      } else {
+        const newOut = Math.min(
+          drag.sourceDuration,
+          Math.max(drag.initialInPoint + minFrames / fps, drag.initialOutPoint + dFrames / fps),
+        );
+        state.trimAudioClip(
+          drag.id,
+          'out',
+          drag.initialStartFrame,
+          Math.max(minFrames, Math.round((newOut - drag.initialInPoint) * fps)),
+          drag.initialInPoint,
+          newOut,
+        );
       }
     };
 
-    /**
-     * handleMouseUp - Handles mouse up.
-     */
-    const handleMouseUp = () => {
-      setDragState(null);
-      setDragOverTrackId(null);
-    };
-
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+    const onUp = () => setDragState(null);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
     };
-  }, [dragState, pixelsPerSec, projectFps, moveClip, trimClip, tracks, snapEnabled]);
+  }, [dragState, pixelsPerSec, frameAtClientX]);
 
-  /**
-   * findClip - Performs find clip.
-   */
-  function findClip(clipId: string): Clip | undefined {
-    for (const track of tracks) {
-      /**
-       * clip - Performs clip.
-       */
-      const clip = track.clips.find((c) => c.id === clipId);
-      if (clip) return clip;
+  const startSpineDrag = (
+    clip: SpineClip,
+    mode: 'move' | 'trim-in' | 'trim-out',
+    mouseX: number,
+  ) => {
+    if (mode === 'move') {
+      const idx = spine.findIndex((c) => c.id === clip.id);
+      setDragState({
+        kind: 'spine-move',
+        clipId: clip.id,
+        startMouseX: mouseX,
+        lastTargetIndex: idx,
+      });
+    } else {
+      pushHistory();
+      setDragState({
+        kind: 'spine-trim',
+        clipId: clip.id,
+        side: mode === 'trim-in' ? 'in' : 'out',
+        startMouseX: mouseX,
+        initialInPoint: clip.inPoint,
+        initialOutPoint: clip.outPoint,
+        speed: clip.speed,
+      });
     }
-    return undefined;
-  }
+  };
 
-  /**
-   * handleRulerClick - Handles ruler click.
-   */
-  const handleRulerClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left + (containerRef.current?.scrollLeft ?? 0);
-    seek(Math.max(0, x / pixelsPerSec));
-  }, [pixelsPerSec, seek]);
+  const startFreeDrag = (
+    lane: 'overlays' | 'audio',
+    id: string,
+    mode: 'move' | 'trim-in' | 'trim-out',
+    mouseX: number,
+  ) => {
+    const state = useNLEStore.getState();
+    const item =
+      lane === 'overlays'
+        ? state.overlays.find((o) => o.id === id)
+        : state.audio.find((a) => a.id === id);
+    if (!item) return;
+    if (mode !== 'move') pushHistory();
+    const audioItem = lane === 'audio' ? (item as Extract<typeof item, { inPoint: number }>) : null;
+    setDragState({
+      kind: 'free',
+      lane,
+      id,
+      mode,
+      startMouseX: mouseX,
+      initialStartFrame: item.startFrame,
+      initialDurationFrames: item.durationFrames,
+      initialInPoint: audioItem?.inPoint ?? 0,
+      initialOutPoint: audioItem?.outPoint ?? 0,
+      sourceDuration: audioItem?.sourceDuration ?? 0,
+    });
+  };
 
-  /**
-   * handleTrackAreaClick - Handles track area click.
-   */
-  const handleTrackAreaClick = useCallback((e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) {
-      selectClip(null);
+  // ---- Toolbar actions ----
+  const selectedSpine =
+    selectedItem?.lane === 'spine' ? (spine.find((c) => c.id === selectedItem.id) ?? null) : null;
+
+  const handleSplit = () => {
+    if (!selectedSpine) return;
+    useNLEStore
+      .getState()
+      .splitSpineClip(selectedSpine.id, useNLEStore.getState().playheadPosition);
+  };
+
+  const handleFreeze = () => {
+    if (!selectedSpine) return;
+    useNLEStore
+      .getState()
+      .addFreezeFrame(selectedSpine.id, useNLEStore.getState().playheadPosition);
+  };
+
+  const handleDetach = () => {
+    if (!selectedSpine) return;
+    useNLEStore.getState().detachAudio(selectedSpine.id);
+  };
+
+  const handleDelete = () => {
+    const state = useNLEStore.getState();
+    if (!state.selectedItem) return;
+    if (state.selectedItem.lane === 'spine') state.removeSpineClip(state.selectedItem.id);
+    else if (state.selectedItem.lane === 'overlays') state.removeOverlayItem(state.selectedItem.id);
+    else state.removeAudioClip(state.selectedItem.id);
+  };
+
+  const handleDuplicate = () => {
+    const state = useNLEStore.getState();
+    if (!state.selectedItem) return;
+    if (state.selectedItem.lane === 'spine') {
+      const idx = state.spine.findIndex((c) => c.id === state.selectedItem!.id);
+      const clip = state.spine[idx];
+      if (!clip) return;
+      const clone: SpineClip = { ...clip, id: nextClipId(), transition: undefined };
+      state.addSpineClip(clone, idx + 1);
+      selectItem({ lane: 'spine', id: clone.id });
+    } else if (state.selectedItem.lane === 'overlays') {
+      const item = state.overlays.find((o) => o.id === state.selectedItem!.id);
+      if (!item) return;
+      const clone = {
+        ...item,
+        id: nextOverlayId(),
+        startFrame: Math.round(state.playheadPosition * state.projectFps),
+      };
+      state.addOverlayItem(clone);
+      selectItem({ lane: 'overlays', id: clone.id });
+    } else {
+      const clip = state.audio.find((a) => a.id === state.selectedItem!.id);
+      if (!clip) return;
+      const clone = {
+        ...clip,
+        id: nextAudioId(),
+        startFrame: Math.round(state.playheadPosition * state.projectFps),
+      };
+      state.addAudioClip(clone);
+      selectItem({ lane: 'audio', id: clone.id });
     }
-  }, [selectClip]);
+  };
 
-  /**
-   * handleTrackDoubleClick - Handles track double click.
-   */
-  const handleTrackDoubleClick = useCallback(() => {
-    if (selectedClipId) {
-      splitClip(selectedClipId, useNLEStore.getState().playheadPosition);
-    }
-  }, [selectedClipId, splitClip]);
+  const handleBookmark = () => {
+    const now = useNLEStore.getState().playheadPosition;
+    const existing = bookmarks.find((b) => Math.abs(b.time - now) < 0.5);
+    if (existing) removeBookmark(existing.id);
+    else addBookmark();
+  };
 
-  /**
-   * handleCopy - Handles copy.
-   */
-  const handleCopy = useCallback(() => {
-    if (!selectedClipId) return;
-    for (const track of tracks) {
-      /**
-       * clip - Performs clip.
-       */
-      const clip = track.clips.find((c) => c.id === selectedClipId);
-      if (clip) {
-        setClipboardClip(JSON.parse(JSON.stringify(clip)));
-        break;
+  const handleAddText = () => {
+    const id = nextOverlayId();
+    addOverlayItem({
+      id,
+      kind: 'text',
+      startFrame: Math.round(useNLEStore.getState().playheadPosition * projectFps),
+      durationFrames: 5 * projectFps,
+      text: 'Text',
+      fontSize: 36,
+      fontFamily: 'Arial',
+      fontColor: '#ffffff',
+      x: 0,
+      y: 0,
+      scale: 1,
+      rotation: 0,
+      opacity: 1,
+    });
+    selectItem({ lane: 'overlays', id });
+  };
+
+  const openFilePicker = (lane: 'spine' | 'audio') => {
+    pendingLaneRef.current = lane;
+    fileInputRef.current?.click();
+  };
+
+  const handleFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    for (const file of Array.from(files)) {
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await fetch(`${API_BASE}/api/v1/photos/upload`, {
+          method: 'POST',
+          body: formData,
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const photo = data.photo ?? data;
+        const type = file.type.startsWith('image/')
+          ? 'image'
+          : file.type.startsWith('audio/')
+            ? 'audio'
+            : 'video';
+        await addMediaFromLibrary(
+          {
+            id: photo.id ?? photo.uuid,
+            path: photo.path,
+            filename: photo.filename ?? file.name,
+            duration: photo.duration,
+            width: photo.width,
+            height: photo.height,
+            fps: photo.fps,
+            type,
+          },
+          pendingLaneRef.current,
+        );
+      } catch (err) {
+        console.error('Failed to import file:', err);
       }
     }
-  }, [selectedClipId, tracks, setClipboardClip]);
+  };
 
-  /**
-   * handlePaste - Handles paste.
-   */
-  const handlePaste = useCallback(() => {
-    const clipData = clipboardClip;
-    if (!clipData) return;
-    // Find the first video track, or the selected track
-    const targetTrackId = selectedTrackId ?? tracks[0]?.id;
-    if (!targetTrackId) return;
-    /**
-     * targetTrack - Performs target track.
-     */
-    const targetTrack = tracks.find((t) => t.id === targetTrackId);
-    if (!targetTrack) return;
+  const isSelected = (lane: LaneKind, id: string) =>
+    selectedItem?.lane === lane && selectedItem.id === id;
 
-    // Generate a new unique id
-    nextClipIdRef.current++;
-    const newClip: Clip = {
-      ...clipData,
-      id: `clip_paste_${Date.now()}_${nextClipIdRef.current}`,
-      startFrame: Math.round(useNLEStore.getState().playheadPosition * projectFps),
-    };
-    addClip(targetTrackId, newClip);
-  }, [selectedTrackId, tracks, projectFps, addClip, clipboardClip]);
-
-  return (
-    <div className="h-[220px] bg-[#151312] border-t border-white/10 flex flex-col shrink-0">
-      {/* ── Toolbar row ── */}
-      <div className="h-10 bg-[#171615] flex items-center px-3 border-b border-white/10 gap-1.5 shrink-0">
-        {/* Left tools */}
-        <ToolButton
-          title="Split at playhead"
-          onClick={() => selectedClipId && splitClip(selectedClipId, useNLEStore.getState().playheadPosition)}
-          active={false}
-        >
-          <Scissors className="w-3.5 h-3.5" />
-        </ToolButton>
-        <ToolButton title="Copy" onClick={handleCopy} active={false}>
-          <Copy className="w-3.5 h-3.5" />
-        </ToolButton>
-        <ToolButton title="Paste" onClick={handlePaste} active={false}>
-          <Clipboard className="w-3.5 h-3.5" />
-        </ToolButton>
-        <ToolButton title="Link clips" onClick={() => {
-          if (!selectedClipId) return;
-          for (const track of tracks) {
-            const idx = track.clips.findIndex((c) => c.id === selectedClipId);
-            if (idx !== -1 && idx < track.clips.length - 1) {
-              linkClips(track.clips[idx].id, track.clips[idx + 1].id);
-              break;
-            }
-          }
-        }} active={false}>
-          <Link className="w-3.5 h-3.5" />
-        </ToolButton>
-        <ToolButton title="Unlink clips" onClick={() => {
-          if (!selectedClipId) return;
-          unlinkClip(selectedClipId);
-        }} active={false}>
-          <Unlink className="w-3.5 h-3.5" />
-        </ToolButton>
-        <ToolButton
-          title="Delete selected"
-          onClick={() => selectedClipId && useNLEStore.getState().removeClip(selectedClipId)}
-          active={false}
-        >
-          <Trash2 className="w-3.5 h-3.5 hover:text-red-400" />
-        </ToolButton>
-        <ToolButton title="Add bookmark at playhead" onClick={() => addBookmark()} active={false}>
-          <Bookmark className="w-3.5 h-3.5" />
-        </ToolButton>
-        <ToolButton title="Export / Download" onClick={() => useNLEStore.getState().setExportDialogOpen(true)} active={false}>
-          <Download className="w-3.5 h-3.5 text-[#e5a93c]" />
-        </ToolButton>
-
-        {/* Spacer */}
-        <div className="flex-1" />
-
-        {/* Center — Main scene pill */}
-        <button className="flex items-center gap-2 px-3 py-1 rounded-full bg-[#1d1b1a] hover:bg-white/5 text-zinc-300 text-xs font-medium transition-colors border border-white/10 cursor-pointer shadow-sm">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#e5a93c] shadow-[0_0_6px_rgba(229,169,60,0.8)]" />
-          <span>Main Sequence</span>
-        </button>
-
-        <div className="flex-1" />
-
-        {/* Right tools */}
-        <ToolButton title="Snap to grid / clips" onClick={toggleSnap} active={snapEnabled}>
-          <Magnet className="w-3.5 h-3.5" />
-        </ToolButton>
-        <ToolButton title="Expand selected track" onClick={() => {
-          const trackId = selectedTrackId ?? tracks[0]?.id;
-          if (!trackId) return;
-          setExpandedTracks((prev) => {
-            const next = new Set(prev);
-            if (next.has(trackId)) next.delete(trackId);
-            else next.add(trackId);
-            return next;
-          });
-        }} active={selectedTrackId ? expandedTracks.has(selectedTrackId) : false}>
-          <Maximize2 className="w-3.5 h-3.5" />
-        </ToolButton>
-
-        {/* Zoom slider */}
-        <div className="flex items-center gap-1.5 ml-2">
-          <button
-            onClick={() => setZoomLevel(zoomLevel - 20)}
-            className="text-zinc-400 hover:text-white text-xs w-4 h-4 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            −
-          </button>
-          <div className="relative w-20 h-1.5 bg-white/10 border border-white/10 rounded-full cursor-pointer group"
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const pct = ((e.clientX - rect.left) / rect.width) * 100;
-              setZoomLevel(Math.round(pct * 5));
-            }}
-          >
-            <div
-              className="absolute top-0 left-0 h-full bg-[#e5a93c] rounded-full"
-              style={{ width: `${Math.min(100, (zoomLevel / 500) * 100)}%` }}
-            />
-            <div
-              className="absolute top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-[#f5f0ed] rounded-full shadow-sm opacity-0 group-hover:opacity-100 transition-opacity"
-              style={{ left: `${Math.min(100, (zoomLevel / 500) * 100)}%`, transform: 'translate(-50%, -50%)' }}
-            />
-          </div>
-          <button
-            onClick={() => setZoomLevel(zoomLevel + 20)}
-            className="text-zinc-400 hover:text-white text-xs w-4 h-4 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            +
-          </button>
-          <span className="text-zinc-400 text-[10px] w-8 text-right tabular-nums select-none font-mono">{zoomLevel}%</span>
+  const laneHeader = (
+    lane: LaneKind,
+    icon: React.ReactNode,
+    label: string,
+    count: number,
+    onAdd?: () => void,
+  ) => (
+    <div
+      className="flex items-center gap-2 px-3 border-r border-white/10 bg-[#171615] shrink-0"
+      style={{ height: LANE_HEIGHTS[lane], width: HEADER_WIDTH }}
+    >
+      <span className="text-zinc-400">{icon}</span>
+      <div className="flex-1 min-w-0">
+        <div className="text-zinc-200 text-[11px] font-medium truncate leading-tight">{label}</div>
+        <div className="text-zinc-500 text-[9px] leading-tight">
+          {count} item{count === 1 ? '' : 's'}
         </div>
       </div>
+      {onAdd && (
+        <button
+          onClick={onAdd}
+          title={
+            lane === 'audio'
+              ? 'Add music'
+              : lane === 'overlays'
+                ? 'Add text at playhead'
+                : 'Add clip'
+          }
+          className="text-zinc-400 hover:text-[#e5a93c] p-1 rounded-md hover:bg-white/5 transition-colors cursor-pointer"
+        >
+          <Plus size={14} />
+        </button>
+      )}
+    </div>
+  );
 
-      {/* ── Main timeline area ── */}
-      <div className="flex flex-1 min-h-0">
-        {/* Track headers */}
-        <div className="shrink-0 bg-[#171615] border-r border-white/10 flex flex-col" style={{ width: HEADER_WIDTH }}>
-          {/* Ruler spacer */}
-          <div className="h-6 border-b border-white/10 flex items-center px-3 bg-[#151312]">
-            <span className="text-zinc-500 text-[10px] uppercase font-bold tracking-wider select-none">Tracks</span>
+  const badge = (text: string, classes: string) => (
+    <div className={`text-[8px] px-1 rounded-[2px] leading-tight select-none border ${classes}`}>
+      {text}
+    </div>
+  );
+
+  return (
+    <div className="bg-[#151312] border-t border-white/10 shrink-0 select-none flex flex-col">
+      {/* Toolbar */}
+      <div className="h-10 flex items-center gap-1 px-3 border-b border-white/10 shrink-0">
+        <ToolButton title="Split clip at playhead (S)" onClick={handleSplit} active={false}>
+          <Scissors size={14} />
+        </ToolButton>
+        <ToolButton title="Freeze frame (F)" onClick={handleFreeze} active={false}>
+          <Snowflake size={14} />
+        </ToolButton>
+        <ToolButton title="Duplicate selected" onClick={handleDuplicate} active={false}>
+          <Copy size={14} />
+        </ToolButton>
+        <ToolButton title="Detach audio from selected clip" onClick={handleDetach} active={false}>
+          <Volume2 size={14} />
+        </ToolButton>
+        <ToolButton title="Delete selected (Del)" onClick={handleDelete} active={false}>
+          <Trash2 size={14} />
+        </ToolButton>
+
+        <div className="w-px h-4 bg-white/10 mx-1.5" />
+
+        <ToolButton
+          title="Bookmark at playhead"
+          onClick={handleBookmark}
+          active={bookmarks.some(
+            (b) => Math.abs(b.time - useNLEStore.getState().playheadPosition) < 0.5,
+          )}
+        >
+          <Bookmark size={14} />
+        </ToolButton>
+        <ToolButton title="Toggle snapping" onClick={toggleSnap} active={snapEnabled}>
+          <Magnet size={14} />
+        </ToolButton>
+
+        <div className="flex-1" />
+
+        <span className="text-zinc-500 text-[10px] font-medium mr-1">Zoom</span>
+        <input
+          type="range"
+          min={10}
+          max={400}
+          step={1}
+          value={zoomLevel}
+          onChange={(e) => setZoomLevel(parseInt(e.target.value))}
+          className="w-28 accent-[#e5a93c] cursor-pointer"
+          title="Timeline zoom (Ctrl+scroll)"
+        />
+        <span className="text-zinc-500 text-[10px] font-mono tabular-nums w-10">{zoomLevel}%</span>
+
+        <div className="w-px h-4 bg-white/10 mx-1.5" />
+
+        <ToolButton title="Export video" onClick={() => setExportDialogOpen(true)} active={false}>
+          <Download size={14} />
+        </ToolButton>
+      </div>
+
+      <div className="flex min-h-0">
+        {/* Lane headers */}
+        <div className="flex flex-col shrink-0 z-30 bg-[#171615]">
+          <div
+            style={{ height: RULER_HEIGHT }}
+            className="border-b border-r border-white/10 flex items-center px-3"
+          >
+            <span className="text-zinc-600 text-[9px] font-mono tabular-nums">
+              {duration.toFixed(1)}s
+            </span>
           </div>
-          {tracks.map((track) => {
-            const isExpanded = expandedTracks.has(track.id);
-            const headerH = isExpanded ? TRACK_HEIGHT * 2 : TRACK_HEIGHT;
-            return (
-              <div
-                key={track.id}
-                className={`flex items-center px-3 border-b border-white/10 justify-between gap-1.5 group transition-colors select-none ${
-                  selectedTrackId === track.id
-                    ? 'bg-white/[0.04] border-l-2 border-[#e5a93c]'
-                    : 'hover:bg-white/[0.02]'
-                } ${dragTrackOverId === track.id ? 'bg-[#e5a93c]/10' : ''}`}
-                style={{ height: headerH, cursor: dragTrackId ? 'grabbing' : 'grab' }}
-                onClick={() => selectTrack(track.id)}
-                draggable
-                onDragStart={(e) => handleTrackDragStart(e, track.id)}
-                onDragOver={(e) => handleTrackDragOver(e, track.id)}
-                onDragLeave={handleTrackDragLeave}
-                onDrop={(e) => handleTrackDrop(e, track.id)}
-              >
-                {/* Left side: Track Icon + Name */}
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-zinc-500 w-3.5 h-3.5 flex items-center justify-center shrink-0">
-                    {track.type === 'video' ? (
-                      <Film className="w-3.5 h-3.5 text-zinc-400" />
-                    ) : track.type === 'audio' ? (
-                      <Music className="w-3.5 h-3.5 text-zinc-400" />
-                    ) : (
-                      <Type className="w-3.5 h-3.5 text-zinc-400" />
-                    )}
-                  </span>
-                  <span className="text-zinc-300 text-[11px] font-medium truncate">{track.name}</span>
-                </div>
-
-                {/* Right side: Mute / Visibility / Lock / Edit */}
-                <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
-                  {/* Lock Toggle */}
-                  <button
-                    onClick={(e) => { e.stopPropagation(); toggleTrackLocked(track.id); }}
-                    className={`w-4 h-4 flex items-center justify-center transition-colors cursor-pointer rounded ${
-                      track.locked ? 'text-amber-400 bg-amber-500/10' : 'text-zinc-500 hover:text-zinc-300'
-                    }`}
-                    title={track.locked ? 'Unlock track' : 'Lock track'}
-                  >
-                    {track.locked ? (
-                      <Lock className="w-3 h-3" />
-                    ) : (
-                      <Unlock className="w-3 h-3" />
-                    )}
-                  </button>
-
-                  {/* Visibility (Eye) Toggle */}
-                  <button
-                    onClick={(e) => { e.stopPropagation(); toggleTrackVisibility(track.id); }}
-                    className={`w-4 h-4 flex items-center justify-center transition-colors cursor-pointer rounded ${
-                      track.visible ? 'text-zinc-400 hover:text-zinc-200' : 'text-zinc-600 hover:text-zinc-400'
-                    }`}
-                    title={track.visible ? 'Hide track' : 'Show track'}
-                  >
-                    {track.visible ? (
-                      <Eye className="w-3 h-3" />
-                    ) : (
-                      <EyeOff className="w-3 h-3" />
-                    )}
-                  </button>
-
-                  {/* Rename button (Pen) */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const newName = prompt('Track name:', track.name);
-                      if (newName !== null && newName.trim()) {
-                        useNLEStore.getState().renameTrack(track.id, newName.trim());
-                      }
-                    }}
-                    className="w-4 h-4 flex items-center justify-center text-zinc-500 hover:text-zinc-300 transition-colors cursor-pointer rounded"
-                    title="Rename track"
-                  >
-                    <Pencil className="w-3 h-3" />
-                  </button>
-
-                  {/* Solo (S) */}
-                  <button
-                    onClick={(e) => { e.stopPropagation(); toggleTrackSolo(track.id); }}
-                    className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[7px] font-bold transition-colors cursor-pointer ${
-                      track.solo ? 'text-[#151312] bg-[#e5a93c] font-black' : 'text-zinc-500 hover:text-zinc-300 border border-white/10 hover:border-white/20'
-                    }`}
-                    title="Solo"
-                  >
-                    S
-                  </button>
-
-                  {/* Mute (M) */}
-                  <button
-                    onClick={(e) => { e.stopPropagation(); toggleTrackMute(track.id); }}
-                    className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[7px] font-bold transition-colors cursor-pointer ${
-                      track.muted ? 'text-white bg-red-600/80 font-black' : 'text-zinc-500 hover:text-zinc-300 border border-white/10 hover:border-white/20'
-                    }`}
-                    title="Mute"
-                  >
-                    M
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {/* Add track button */}
-          <div className="flex-1 flex items-center justify-center py-2">
-            <button
-              onClick={() => addTrack('video')}
-              className="text-zinc-400 hover:text-[#e5a93c] p-1.5 rounded hover:bg-white/5 transition-colors cursor-pointer flex items-center gap-1 text-[11px]"
-              title="Add video track"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
+          {laneHeader(
+            'overlays',
+            <Type size={14} />,
+            'Text & Stickers',
+            overlays.length,
+            handleAddText,
+          )}
+          {laneHeader('spine', <Film size={14} />, 'Video Spine', spine.length, () =>
+            openFilePicker('spine'),
+          )}
+          {laneHeader('audio', <Music size={14} />, 'Music & Audio', audio.length, () =>
+            openFilePicker('audio'),
+          )}
         </div>
 
-        {/* Scrollable track area */}
+        {/* Scrollable lanes */}
         <div
-          ref={containerRef}
-          className="flex-1 overflow-x-auto overflow-y-hidden relative"
-          onScroll={(e) => useNLEStore.setState({ scrollOffset: e.currentTarget.scrollLeft })}
+          ref={scrollRef}
+          className="flex-1 overflow-x-auto overflow-y-hidden"
+          onScroll={(e) => {
+            useNLEStore.setState({ scrollOffset: e.currentTarget.scrollLeft });
+          }}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              const factor = e.deltaY < 0 ? 1.1 : 0.9;
+              setZoomLevel(Math.round(zoomLevel * factor));
+            }
+          }}
         >
-          {/* Time ruler */}
-          <div
-            className="h-6 bg-[#151312] border-b border-white/10 relative cursor-pointer select-none"
-            style={{ width: totalWidth }}
-            onClick={handleRulerClick}
-          >
-            {useMemo(() => {
-              const { labelIntervalSeconds, tickIntervalSeconds } = getRulerConfig(pixelsPerSec, projectFps);
-              const rulerDuration = totalWidth / pixelsPerSec;
-              const tickCount = Math.ceil(rulerDuration / tickIntervalSeconds) + 1;
-              const ticks = [];
-              for (let i = 0; i < tickCount; i++) {
-                const time = i * tickIntervalSeconds;
-                if (time > rulerDuration) break;
-                const showLabel = i * tickIntervalSeconds % labelIntervalSeconds < 0.0001 || (i * tickIntervalSeconds % labelIntervalSeconds > labelIntervalSeconds - 0.0001);
-                
-                ticks.push(
-                  <div
-                    key={i}
-                    className="absolute top-0 h-full flex flex-col items-center pointer-events-none"
-                    style={{ left: time * pixelsPerSec }}
-                  >
-                    {showLabel ? (
-                      <span className="text-zinc-500 text-[9px] font-mono leading-none mt-1 select-none whitespace-nowrap">
-                        {formatRulerLabel(time, projectFps)}
+          <div ref={contentRef} className="relative" style={{ width: totalWidth }}>
+            {/* Ruler */}
+            <div
+              className="relative border-b border-white/10 bg-[#1a1918] cursor-pointer"
+              style={{ height: RULER_HEIGHT }}
+              onMouseDown={(e) => {
+                seek(timeAtClientX(e.clientX));
+              }}
+            >
+              {Array.from({
+                length: Math.floor(totalWidth / pixelsPerSec / rulerConfig.tickIntervalSeconds) + 1,
+              }).map((_, i) => {
+                const t = i * rulerConfig.tickIntervalSeconds;
+                const isLabel =
+                  Math.abs(
+                    t / rulerConfig.labelIntervalSeconds -
+                      Math.round(t / rulerConfig.labelIntervalSeconds),
+                  ) < 0.001;
+                return (
+                  <React.Fragment key={i}>
+                    <div
+                      className={`absolute bottom-0 w-px ${isLabel ? 'h-2.5 bg-white/30' : 'h-1.5 bg-white/15'}`}
+                      style={{ left: t * pixelsPerSec }}
+                    />
+                    {isLabel && (
+                      <span
+                        className="absolute top-0.5 text-[9px] text-zinc-500 font-mono tabular-nums select-none"
+                        style={{ left: t * pixelsPerSec + 3 }}
+                      >
+                        {formatRulerLabel(t, projectFps)}
                       </span>
-                    ) : (
-                      <div className="w-px h-1.5 bg-white/15 mt-[14px]" />
                     )}
-                  </div>
+                  </React.Fragment>
                 );
-              }
-              return ticks;
-            }, [totalWidth, pixelsPerSec, projectFps])}
-
-            {/* Bookmark markers */}
-            {bookmarks.map((bm) => (
-              <div
-                key={bm.id}
-                className="absolute bottom-0 flex flex-col items-center cursor-pointer group"
-                style={{ left: bm.time * pixelsPerSec }}
-                title={`${bm.label} — ${bm.time.toFixed(1)}s (right-click to remove)`}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  removeBookmark(bm.id);
-                }}
-              >
-                <div
-                  className="w-2 h-2 rounded-full -mb-0.5 ring-1 ring-black/50"
-                  style={{ backgroundColor: bm.color }}
-                />
-                <div className="absolute top-0 text-[8px] text-white/70 bg-black/60 rounded px-0.5 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                  {bm.label}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Track content area */}
-          <div
-            className="relative bg-[#151312]"
-            style={{ width: totalWidth, minHeight: tracks.length * TRACK_HEIGHT }}
-            onClick={handleTrackAreaClick}
-            onDoubleClick={handleTrackDoubleClick}
-            data-track-area
-          >
-            {tracks.map((track, trackIdx) => {
-              const trackTop = tracks.slice(0, trackIdx).reduce(
-                (sum, t) => sum + (expandedTracks.has(t.id) ? TRACK_HEIGHT * 2 : TRACK_HEIGHT), 0
-              );
-              const isExpanded = expandedTracks.has(track.id);
-              const trackH = isExpanded ? TRACK_HEIGHT * 2 : TRACK_HEIGHT;
-              return (
-                <div
-                  key={track.id}
-                  className={`absolute left-0 right-0 border-b border-white/10 transition-colors ${
-                    dragOverTrackId === track.id ? 'bg-[#e5a93c]/10' : ''
-                  } ${!track.visible ? 'opacity-20' : ''}`}
-                  style={{ top: trackTop, height: trackH }}
+              })}
+              {bookmarks.map((bookmark) => (
+                <button
+                  key={bookmark.id}
+                  title={`${bookmark.label} — right-click to remove`}
+                  className="absolute top-0 z-20 cursor-pointer"
+                  style={{ left: bookmark.time * pixelsPerSec - 5, color: bookmark.color }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    seek(bookmark.time);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    removeBookmark(bookmark.id);
+                  }}
                 >
-                  {track.clips.map((clip) => (
+                  <Bookmark size={11} fill="currentColor" />
+                </button>
+              ))}
+            </div>
+
+            {/* Overlays lane */}
+            <div
+              className="relative border-b border-white/[0.06] bg-[#191817]"
+              style={{ height: LANE_HEIGHTS.overlays }}
+              onMouseDown={() => selectItem(null)}
+            >
+              {overlays.map((item) => (
+                <ClipElement
+                  key={item.id}
+                  lane="overlays"
+                  label={
+                    item.kind === 'sticker'
+                      ? `✦ ${item.stickerId ?? 'sticker'}`
+                      : item.text || 'Text'
+                  }
+                  startFrame={item.startFrame}
+                  durationFrames={item.durationFrames}
+                  pixelsPerSec={pixelsPerSec}
+                  fps={projectFps}
+                  isSelected={isSelected('overlays', item.id)}
+                  isDragging={
+                    dragState?.kind === 'free' &&
+                    dragState.lane === 'overlays' &&
+                    dragState.id === item.id
+                  }
+                  onSelect={() => selectItem({ lane: 'overlays', id: item.id })}
+                  onDragStart={(mode, mouseX) => startFreeDrag('overlays', item.id, mode, mouseX)}
+                />
+              ))}
+              {overlays.length === 0 && (
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600 text-[10px] pointer-events-none">
+                  Add titles, captions &amp; stickers
+                </span>
+              )}
+            </div>
+
+            {/* Spine lane */}
+            <div
+              className="relative border-b border-white/[0.06] bg-[#171615]"
+              style={{ height: LANE_HEIGHTS.spine }}
+              onMouseDown={() => selectItem(null)}
+            >
+              {spine.map((clip, idx) => {
+                const widthPx = (clip.durationFrames / projectFps) * pixelsPerSec;
+                return (
+                  <React.Fragment key={clip.id}>
                     <ClipElement
-                      key={clip.id}
-                      clip={clip}
-                      trackId={track.id}
-                      trackType={track.type}
+                      lane="spine"
+                      label={basename(clip.proxyPath || clip.sourcePath)}
+                      startFrame={clip.startFrame}
+                      durationFrames={clip.durationFrames}
                       pixelsPerSec={pixelsPerSec}
                       fps={projectFps}
-                      isSelected={clip.id === selectedClipId}
-                      isDragging={dragState?.clipId === clip.id}
-                      onSelect={() => selectClip(clip.id)}
-                      onDragStart={(type, mouseX) => {
-                        // Push one history snapshot per drag gesture, at gesture start —
-                        // moveClip/trimClip deliberately don't push per-mousemove.
-                        pushHistory();
-                        setDragState({
-                          type,
-                          clipId: clip.id,
-                          startMouseX: mouseX,
-                          startFrame: clip.startFrame,
-                          sourceTrackId: track.id,
-                        });
-                      }}
-                    />
-                  ))}
-                </div>
-              );
-            })}
+                      isSelected={isSelected('spine', clip.id)}
+                      isDragging={dragState?.kind === 'spine-move' && dragState.clipId === clip.id}
+                      badges={
+                        <>
+                          {clip.speed === 0 &&
+                            badge('❄ Freeze', 'bg-cyan-950/80 text-cyan-300 border-cyan-800/40')}
+                          {clip.speed > 0 &&
+                            clip.speed !== 1 &&
+                            badge(
+                              `${clip.speed}x`,
+                              'bg-yellow-950/80 text-yellow-300 border-yellow-800/40',
+                            )}
+                          {clip.keyer?.enabled &&
+                            badge(
+                              'Key',
+                              'bg-emerald-950/80 text-emerald-300 border-emerald-800/40',
+                            )}
+                          {clip.muted &&
+                            clip.speed !== 0 &&
+                            badge('Muted', 'bg-red-950/80 text-red-300 border-red-800/40')}
+                        </>
+                      }
+                      onSelect={() => selectItem({ lane: 'spine', id: clip.id })}
+                      onDragStart={(mode, mouseX) => startSpineDrag(clip, mode, mouseX)}
+                      onDetachAudio={() => useNLEStore.getState().detachAudio(clip.id)}
+                    >
+                      {clip.mediaType === 'video' && clip.speed !== 0 && (
+                        <ThumbnailStrip
+                          sourcePath={clip.proxyPath || clip.sourcePath}
+                          width={widthPx}
+                          height={LANE_HEIGHTS.spine - 8}
+                          inPoint={clip.inPoint}
+                          outPoint={clip.outPoint}
+                        />
+                      )}
+                      {clip.fadeIn > 0 && (
+                        <div className="absolute left-2 top-0 bottom-0 w-2 bg-gradient-to-r from-green-400/40 to-transparent pointer-events-none" />
+                      )}
+                      {clip.fadeOut > 0 && (
+                        <div className="absolute right-2 top-0 bottom-0 w-2 bg-gradient-to-l from-red-400/40 to-transparent pointer-events-none" />
+                      )}
+                    </ClipElement>
 
-            {/* Playhead — isolated so 60fps playback doesn't re-render the timeline */}
+                    {/* Seam transition badge */}
+                    {idx < spine.length - 1 && (
+                      <button
+                        title={
+                          clip.transition
+                            ? `Transition: ${clip.transition.type} — click to select clip`
+                            : 'Add transition to next clip'
+                        }
+                        className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-30 w-[18px] h-[18px] rounded-full flex items-center justify-center border transition-colors cursor-pointer ${
+                          clip.transition
+                            ? 'bg-[#e5a93c] text-[#151312] border-[#e5a93c] shadow-[0_0_8px_rgba(229,169,60,0.5)]'
+                            : 'bg-[#1d1b1a] text-zinc-400 border-white/20 hover:text-[#e5a93c] hover:border-[#e5a93c]/60 opacity-60 hover:opacity-100'
+                        }`}
+                        style={{
+                          left:
+                            ((clip.startFrame + clip.durationFrames) / projectFps) * pixelsPerSec,
+                        }}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          selectItem({ lane: 'spine', id: clip.id });
+                        }}
+                      >
+                        {clip.transition ? <Shuffle size={10} /> : <Plus size={11} />}
+                      </button>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+              {spine.length === 0 && (
+                <button
+                  onClick={() => openFilePicker('spine')}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 text-zinc-500 hover:text-[#e5a93c] text-[11px] transition-colors cursor-pointer"
+                >
+                  <Plus size={13} /> Add your first clip
+                </button>
+              )}
+            </div>
+
+            {/* Audio lane */}
+            <div
+              className="relative bg-[#191817]"
+              style={{ height: LANE_HEIGHTS.audio }}
+              onMouseDown={() => selectItem(null)}
+            >
+              {audio.map((clip) => {
+                const widthPx = (clip.durationFrames / projectFps) * pixelsPerSec;
+                return (
+                  <ClipElement
+                    key={clip.id}
+                    lane="audio"
+                    label={clip.filename ?? basename(clip.sourcePath)}
+                    startFrame={clip.startFrame}
+                    durationFrames={clip.durationFrames}
+                    pixelsPerSec={pixelsPerSec}
+                    fps={projectFps}
+                    isSelected={isSelected('audio', clip.id)}
+                    isDragging={
+                      dragState?.kind === 'free' &&
+                      dragState.lane === 'audio' &&
+                      dragState.id === clip.id
+                    }
+                    badges={
+                      clip.muted
+                        ? badge('Muted', 'bg-red-950/80 text-red-300 border-red-800/40')
+                        : clip.volume < 1
+                          ? badge(
+                              `${Math.round(clip.volume * 100)}%`,
+                              'bg-emerald-950/80 text-emerald-300 border-emerald-800/40',
+                            )
+                          : undefined
+                    }
+                    onSelect={() => selectItem({ lane: 'audio', id: clip.id })}
+                    onDragStart={(mode, mouseX) => startFreeDrag('audio', clip.id, mode, mouseX)}
+                  >
+                    <WaveformBar
+                      sourcePath={clip.proxyPath || clip.sourcePath}
+                      width={widthPx}
+                      height={LANE_HEIGHTS.audio - 8}
+                      inPoint={clip.inPoint}
+                      outPoint={clip.outPoint}
+                    />
+                    {clip.muted && (
+                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-red-400/80 pointer-events-none">
+                        <VolumeX size={12} />
+                      </span>
+                    )}
+                  </ClipElement>
+                );
+              })}
+              {audio.length === 0 && (
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600 text-[10px] pointer-events-none">
+                  Add background music or a voiceover
+                </span>
+              )}
+            </div>
+
             <TimelinePlayhead pixelsPerSec={pixelsPerSec} />
           </div>
         </div>
       </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,image/*,audio/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          void handleFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
     </div>
   );
 };
-
-/**
- * TimelinePlayhead - Subscribes to the playhead alone, so 60fps playback
- * re-renders one 1px element instead of the entire timeline tree.
- */
-const TimelinePlayhead: React.FC<{ pixelsPerSec: number }> = ({ pixelsPerSec }) => {
-  const playheadPosition = useNLEStore((s) => s.playheadPosition);
-  return (
-    <div
-      className="absolute top-0 bottom-0 w-px bg-[#e5a93c] z-10 pointer-events-none shadow-[0_0_8px_rgba(229,169,60,0.6)]"
-      style={{ left: playheadPosition * pixelsPerSec }}
-    >
-      <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-[#e5a93c] rotate-45 rounded-[2px]" />
-    </div>
-  );
-};
-
-// Sub-components moved to separate files under Timeline/components/
-
-export default Timeline;

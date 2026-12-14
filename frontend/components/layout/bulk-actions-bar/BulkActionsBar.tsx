@@ -23,7 +23,6 @@ export interface BulkActionsBarProps {
   onFavorite: () => void;
   onDelete: (skipConfirm?: boolean) => void;
   onRestore?: () => void;
-  onCollage?: () => void;
   onPhotoBook?: () => void;
   onToolbox?: () => void;
   isFavorited?: boolean;
@@ -46,7 +45,6 @@ export const BulkActionsBar: React.FC<BulkActionsBarProps> = ({
   onFavorite,
   onDelete,
   onRestore,
-  onCollage,
   onPhotoBook,
   onToolbox,
   isFavorited,

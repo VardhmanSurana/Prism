@@ -90,6 +90,11 @@ function formatRelativeTime(isoString: string): string {
 // ---------------------------------------------------------------------------
 
 interface ProjectJsonShape {
+  // v2 linear lanes
+  spine?: unknown[];
+  overlays?: unknown[];
+  audio?: unknown[];
+  // legacy v1 fallback
   tracks?: Array<{ type?: string; clips?: unknown[] }>;
   duration?: number;
   playheadPosition?: number;
@@ -152,13 +157,16 @@ const categoryFromStatus = (status?: string | null): ProjectViewModel['category'
  */
 const buildProjectViewModel = (project: VideoProject): ProjectViewModel => {
   const json = parseProjectJson(project.project_json);
+  const spine = Array.isArray(json.spine) ? json.spine : [];
+  const overlayItems = Array.isArray(json.overlays) ? json.overlays : [];
+  const audioItems = Array.isArray(json.audio) ? json.audio : [];
   const tracks = Array.isArray(json.tracks) ? json.tracks : [];
-  const clipCount = tracks.reduce(
+  const legacyClipCount = tracks.reduce(
     (sum, track) => sum + (Array.isArray(track.clips) ? track.clips.length : 0),
     0
   );
-  const videoTracks = tracks.filter((track) => track.type === 'video').length;
-  const audioTracks = tracks.filter((track) => track.type === 'audio').length;
+  const clipCount = spine.length + overlayItems.length + audioItems.length || legacyClipCount;
+  const hasLanes = spine.length + overlayItems.length + audioItems.length > 0 || tracks.length > 0;
   const durationSeconds = Number(json.duration) || 0;
   const playhead = Number(json.playheadPosition) || 0;
   const playheadProgress =
@@ -183,15 +191,13 @@ const buildProjectViewModel = (project: VideoProject): ProjectViewModel => {
     width: project.width,
     height: project.height,
     fps: project.fps,
-    trackSummary:
-      tracks.length > 0
-        ? `${tracks.length} ${tracks.length === 1 ? 'Track' : 'Tracks'} (${videoTracks}V / ${audioTracks}A)`
-        : 'Empty timeline',
+    trackSummary: hasLanes
+      ? `${spine.length} clips · ${audioItems.length} audio`
+      : 'Empty timeline',
     clipCount,
-    footerStatus:
-      tracks.length > 0
-        ? `${clipCount} ${clipCount === 1 ? 'clip' : 'clips'} across ${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`
-        : 'Timeline has no tracks yet',
+    footerStatus: hasLanes
+      ? `${clipCount} ${clipCount === 1 ? 'item' : 'items'} on the timeline`
+      : 'Timeline is empty yet',
     footerIcon: category === 'final' ? 'verified' : category === 'in-progress' ? 'progress' : 'eq',
     updatedAt: project.updated_at,
   };

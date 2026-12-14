@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react';
 import { getApiBase } from '../../constants';
 import { useAuthStore } from '../../store/authStore';
+import { PrismLogo } from '../ui/PrismLogo';
 import { AuthShell, FIELD_CLASS, LABEL_CLASS, LINK_CLASS, SUBMIT_CLASS } from './AuthShell';
 import { useCountdown } from './useCountdown';
 
@@ -59,7 +60,7 @@ export const LoginView = () => {
 
   return (
     <AuthShell
-      icon={recovering ? <KeyRound size={28} /> : <Lock size={28} />}
+      icon={recovering ? <KeyRound size={28} /> : <PrismLogo className="w-10 h-10" />}
       title={recovering ? 'Set An Admin Password' : 'Sign In'}
       subtitle={
         recovering ? (
@@ -86,7 +87,7 @@ export const LoginView = () => {
             Back to sign in
           </button>
         ) : (
-          <p className="text-center text-[10px] text-gray-600 leading-relaxed">
+          <p className="text-center text-[10px] text-blue-100/50 leading-relaxed">
             Sessions last 30 days and are revoked the moment you sign out or change your password.
           </p>
         )
@@ -99,7 +100,7 @@ export const LoginView = () => {
               type="button"
               onClick={() => void bootstrap()}
               disabled={submitting}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-xl text-xs font-semibold uppercase tracking-wider transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-blue-500/20 hover:bg-blue-500/30 text-blue-200 border border-blue-400/30 rounded-xl text-xs font-semibold uppercase tracking-wider transition-colors cursor-pointer"
             >
               <RefreshCw size={13} className={submitting ? 'animate-spin' : ''} />
               Retry Connection

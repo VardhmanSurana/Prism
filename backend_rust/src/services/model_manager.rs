@@ -104,6 +104,67 @@ impl ModelManager {
     fn default_model_registry() -> Vec<ModelDefinition> {
         vec![
             ModelDefinition {
+                id: "embeddinggemma2".to_string(),
+                name: "Google EmbeddingGemma 2 (Multimodal)".to_string(),
+                category: "Vision & Natural Language Search".to_string(),
+                description: "Unified 768-dim multimodal embeddings for text, images, multi-frame video, audio, and composed queries.".to_string(),
+                total_size_bytes: 515_000_000,
+                desktop_only: false,
+                license: Some("Apache-2.0".to_string()),
+                gated: false,
+                ack_required: false,
+                files: vec![
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/model_q4.onnx".to_string(),
+                        rel_path: "llm/embeddinggemma2/model_q4.onnx".to_string(),
+                        expected_size_bytes: 490_742,
+                        sha256: None,
+                    },
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/model_q4.onnx_data".to_string(),
+                        rel_path: "llm/embeddinggemma2/model_q4.onnx_data".to_string(),
+                        expected_size_bytes: 174_030_000,
+                        sha256: None,
+                    },
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/vision_encoder_q4.onnx".to_string(),
+                        rel_path: "llm/embeddinggemma2/vision_encoder_q4.onnx".to_string(),
+                        expected_size_bytes: 159_400,
+                        sha256: None,
+                    },
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/vision_encoder_q4.onnx_data".to_string(),
+                        rel_path: "llm/embeddinggemma2/vision_encoder_q4.onnx_data".to_string(),
+                        expected_size_bytes: 108_950_000,
+                        sha256: None,
+                    },
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/audio_encoder_q4.onnx".to_string(),
+                        rel_path: "llm/embeddinggemma2/audio_encoder_q4.onnx".to_string(),
+                        expected_size_bytes: 245_543,
+                        sha256: None,
+                    },
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/audio_encoder_q4.onnx_data".to_string(),
+                        rel_path: "llm/embeddinggemma2/audio_encoder_q4.onnx_data".to_string(),
+                        expected_size_bytes: 189_080_000,
+                        sha256: None,
+                    },
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/tokenizer.json".to_string(),
+                        rel_path: "llm/embeddinggemma2/tokenizer.json".to_string(),
+                        expected_size_bytes: 33_000_000,
+                        sha256: None,
+                    },
+                    ModelFileDef {
+                        url: "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/config.json".to_string(),
+                        rel_path: "llm/embeddinggemma2/config.json".to_string(),
+                        expected_size_bytes: 5_000,
+                        sha256: None,
+                    },
+                ],
+            },
+            ModelDefinition {
                 id: "siglip2".to_string(),
                 name: "SigLIP 2 Vision & Text".to_string(),
                 category: "Vision & Natural Language Search".to_string(),
@@ -453,8 +514,6 @@ impl ModelManager {
                 .models_dir
                 .join("packs/background-removal")
                 .join(file_name);
-            let plugin_path =
-                std::path::Path::new("plugins/ai-vision-studio/models").join(file_name);
 
             let effective_path = if primary_path.exists() {
                 primary_path
@@ -462,8 +521,6 @@ impl ModelManager {
                 alt_matting_path
             } else if alt_pack_path.exists() {
                 alt_pack_path
-            } else if plugin_path.exists() {
-                plugin_path
             } else {
                 primary_path
             };

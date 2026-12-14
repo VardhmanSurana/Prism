@@ -3,7 +3,7 @@
  * Fetches the detected face bboxes for a photo on mount/photoId change.
  */
 import { useEffect, useState } from 'react';
-import type { FaceBBox } from '@plugins/retouch-metadata-studio/FaceBoundingBoxOverlay';
+import type { FaceBBox } from '@plugins/retouch-metadata/FaceBoundingBoxOverlay';
 import { API_BASE } from '@/constants';
 
 export function useFacesLoader(photoId?: number | string) {

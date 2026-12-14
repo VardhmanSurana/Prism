@@ -4,6 +4,8 @@ const CORE_SHELL_ASSETS = [
   '/index.html',
   '/manifest.json',
   '/favicon.svg',
+  '/prism-logo.svg',
+  '/prism-logo.png',
 ];
 
 const STATIC_ASSET_EXTENSIONS = ['.js', '.css', '.svg', '.png', '.woff2'];
@@ -46,6 +48,13 @@ self.addEventListener('fetch', (event) => {
   }
 
   const url = new URL(request.url);
+
+  // Never intercept requests injected by browser extensions or other
+  // origins (chrome-extension://, moz-extension://, …) — Cache.put only
+  // accepts same-origin http(s) requests and throws otherwise.
+  if (url.origin !== self.location.origin) {
+    return;
+  }
 
   // Bypass live API endpoints
   if (url.pathname.startsWith('/api/')) {

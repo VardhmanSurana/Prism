@@ -6,5 +6,5 @@ export {
   MagicEraserCanvas,
   InpaintPanel,
   InpaintCanvas,
-} from '@plugins/ai-vision-studio';
+} from '@plugins/ai-vision';
 export { HistoryPanel } from './HistoryPanel';

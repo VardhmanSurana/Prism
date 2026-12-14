@@ -21,6 +21,7 @@ export interface PhotoGridProps {
   onToggleGroupSelection: (ids: string[]) => void;
   scrollParentRef?: RefObject<HTMLDivElement | null>;
   onSearch?: (filters: SearchFilters | null) => void;
+  activeQuery?: string;
   onUpdatePhotos?: Dispatch<SetStateAction<Photo[]>>;
   onBulkFavorite?: (selectedIds: Set<string>) => Promise<void>;
   onBulkDelete?: (selectedIds: Set<string>) => Promise<void>;

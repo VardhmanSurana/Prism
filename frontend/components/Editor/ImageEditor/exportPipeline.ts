@@ -1,10 +1,9 @@
 import { Adjustments } from './filterEngine';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import { applyHslToCanvas } from './hslEngine';
 import { applyNonLinearHighlightsAndShadows, applyTemperatureAndTintToImageData } from './filterFallback';
-import { applyLutToImageData, getBuiltinLutData } from '@plugins/creative-color-studio/lutEngine';
+import { applyLutToImageData, getBuiltinLutData } from '@plugins/creative-color/lutEngine';
 import { canvasToBlob } from './exportPipeline/canvas';
-import { applyRawProcessingToImageData } from './rawEngine';
 import {
   clamp,
   getPreviewBaseFilter,
@@ -12,10 +11,8 @@ import {
   cloneCanvas,
   compositeCanvasLayer,
 } from './exportPipeline/helpers';
-import { applyColorWheelsToImageData } from './colorWheelsEngine';
 import { applySpecializedCurvesToImageData } from './hslEngine';
 import { applyPortraitToImageData, loadMaskBuffer } from './portraitEngine';
-import { compositeLayersToCanvas, isLayerStackEmpty } from './layersEngine';
 import {
   applyBlur,
   applyUnsharpMask,
@@ -112,12 +109,6 @@ export const exportEditedCanvas = async ({
     preparedCanvas = renderCanvasWithFilter(preparedCanvas, getPreviewBaseFilter(effectiveAdj), effectiveAdj);
   }
 
-  // Non-destructive layer stack (fill + adjustment layers over the base render)
-  if (!isLayerStackEmpty(adjustments.layers)) {
-    report('Compositing layer stack', 2.2, TOTAL_STEPS);
-    preparedCanvas = compositeLayersToCanvas(adjustments.layers, preparedCanvas, preparedCanvas);
-  }
-
   // Color Temperature & Tint (Chromatic Balance)
   if ((adjustments.temperature ?? 0) !== 0 || (adjustments.tint ?? 0) !== 0) {
     report('Applying color temperature & tint', 2.3, TOTAL_STEPS);
@@ -125,17 +116,6 @@ export const exportEditedCanvas = async ({
     if (ctx) {
       const imgData = ctx.getImageData(0, 0, preparedCanvas.width, preparedCanvas.height);
       applyTemperatureAndTintToImageData(imgData, adjustments.temperature, adjustments.tint);
-      ctx.putImageData(imgData, 0, 0);
-    }
-  }
-
-  // Camera RAW Development Stage
-  if (adjustments.raw) {
-    report('Developing Camera RAW parameters', 2.5, TOTAL_STEPS);
-    const ctx = preparedCanvas.getContext('2d', { willReadFrequently: true });
-    if (ctx) {
-      const imgData = ctx.getImageData(0, 0, preparedCanvas.width, preparedCanvas.height);
-      applyRawProcessingToImageData(imgData, adjustments.raw);
       ctx.putImageData(imgData, 0, 0);
     }
   }
@@ -239,15 +219,6 @@ export const exportEditedCanvas = async ({
     if (ctx) {
       const imgData = ctx.getImageData(0, 0, preparedCanvas.width, preparedCanvas.height);
       applySpecializedCurvesToImageData(imgData, adjustments.specializedCurves);
-      ctx.putImageData(imgData, 0, 0);
-    }
-  }
-
-  if (adjustments.colorWheels) {
-    const ctx = preparedCanvas.getContext('2d', { willReadFrequently: true });
-    if (ctx) {
-      const imgData = ctx.getImageData(0, 0, preparedCanvas.width, preparedCanvas.height);
-      applyColorWheelsToImageData(imgData, adjustments.colorWheels);
       ctx.putImageData(imgData, 0, 0);
     }
   }

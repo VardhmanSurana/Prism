@@ -7,6 +7,8 @@ export interface ImageBounds {
   top: number;
   width: number;
   height: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
 }
 
 /**
@@ -66,8 +68,8 @@ export function useImageBounds(
       const imgRect = imgEl.getBoundingClientRect();
 
       if (rootRect.width > 0 && rootRect.height > 0 && imgRect.width > 0 && imgRect.height > 0) {
-        const iWidth = naturalSize.width || imgEl.naturalWidth || imgRect.width;
-        const iHeight = naturalSize.height || imgEl.naturalHeight || imgRect.height;
+        const iWidth = imgEl.naturalWidth || naturalSize.width || imgRect.width;
+        const iHeight = imgEl.naturalHeight || naturalSize.height || imgRect.height;
         const imageRatio = iWidth / iHeight;
         const elementRatio = imgRect.width / imgRect.height;
 
@@ -94,6 +96,8 @@ export function useImageBounds(
           top: (imgRect.top - rootRect.top) + renderedTop,
           width: renderedWidth,
           height: renderedHeight,
+          naturalWidth: iWidth,
+          naturalHeight: iHeight,
         };
       }
     }

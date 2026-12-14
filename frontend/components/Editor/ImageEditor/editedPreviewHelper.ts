@@ -5,7 +5,7 @@
  * and remaps annotations when an image is cropped.
  */
 
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 import { applyAnnotations } from './exportPipeline/stages/annotationsStages';
 
 export async function getEditedPreviewUrl(

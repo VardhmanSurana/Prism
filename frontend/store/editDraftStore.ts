@@ -5,7 +5,7 @@
  */
 
 import { Adjustments } from '@/components/Editor/ImageEditor/filterEngine';
-import type { Annotation } from '@plugins/retouch-metadata-studio/AnnotationsPanel/types';
+import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 
 export interface EditDraft {
   version: number;
