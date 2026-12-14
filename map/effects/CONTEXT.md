@@ -16,7 +16,7 @@ Catalog: **if you are changing X, open these cards.** No waterfalls copied here;
 | motion photo | `../objects/media/motion-photo.md`, `../objects/media/photo.md`, `../processes/thumbnail.md`. |
 | EXIF / `photos` metadata | `../objects/media/exif.md`, `../objects/media/photo.md`, `../objects/media/xmp.md`, `../objects/search/photos-fts.md`, `../objects/library/importer.md`, `../processes/import.md`, `../processes/thumbnail.md`. |
 | XMP | `../objects/media/xmp.md`, `../objects/media/exif.md`, `../objects/library/library-backup.md`, `../objects/editing/export.md`. |
-| cull / rating / burst | `../objects/media/cull.md`, `../objects/media/photo.md`, `../processes/serve.md`. **not `is_favorite`/`is_trash`/`is_locked`.** |
+| cull / rating / burst (**leftover** columns only; feature removed `f56fbc5`) | `../objects/media/cull.md`, `../objects/media/photo.md`. **not `is_favorite`/`is_trash`/`is_locked`.** |
 | `adjustments_json` / image editing | `../objects/editing/image-adjustment.md`, `../objects/media/photo.md`, `../objects/editing/lut.md`, `../objects/editing/export.md`, `../objects/search/photos-fts.md`. |
 | NLE `video_projects` | `../objects/editing/video-project.md`, `../objects/editing/nle-timeline.md`, `../objects/editing/keyframe.md`, `../objects/editing/export.md`, `../objects/media/video.md`, `../objects/editing/video-proxy.md`. **not `Photo`.** |
 | `Album` | `../objects/organization/album.md`, `../objects/organization/photo-album.md`, `../objects/media/photo.md`, `../processes/serve.md`. |

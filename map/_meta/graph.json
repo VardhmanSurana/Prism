@@ -175,7 +175,6 @@
 {"edge": ["processes/edit.md", "objects/editing/video-project.md"]}
 {"edge": ["processes/edit.md", "objects/editing/nle-timeline.md"]}
 {"edge": ["processes/edit.md", "objects/editing/keyframe.md"]}
-{"edge": ["processes/edit.md", "objects/media/cull.md"]}
 {"edge": ["processes/edit.md", "objects/ai/onnx-model.md"]}
 {"edge": ["processes/edit.md", "objects/editing/export.md"]}
 {"edge": ["processes/hydrate.md", "objects/media/photo.md"]}

@@ -3,17 +3,17 @@ type: process
 status: verified
 checked: 2026-12-06
 branch: main @ 96e6d92
-consumes: [../objects/media/photo.md, ../objects/editing/image-adjustment.md, ../objects/editing/lut.md, ../objects/editing/video-project.md, ../objects/editing/nle-timeline.md, ../objects/editing/keyframe.md, ../objects/media/cull.md, ../objects/ai/onnx-model.md]
+consumes: [../objects/media/photo.md, ../objects/editing/image-adjustment.md, ../objects/editing/lut.md, ../objects/editing/video-project.md, ../objects/editing/nle-timeline.md, ../objects/editing/keyframe.md, ../objects/ai/onnx-model.md]
 produces: [../objects/editing/image-adjustment.md, ../objects/editing/video-project.md, ../objects/editing/nle-timeline.md, ../objects/editing/keyframe.md, ../objects/editing/export.md]
 ---
 
 # edit
 
-Movement: non-destructive edit → write `adjustments_json`/`project_json` → render/export separate. **Original not overwritten.** Image editor 19 tools + NLE. **not `import`,not `cull` only,not `XMP`.** 
+Movement: non-destructive edit → write `adjustments_json`/`project_json` → render/export separate. **Original not overwritten.** Image editor 19 tools + NLE. **not `import`,not `XMP`.** 
 
 ## Input → Movement → Output
 
-**Input** `Photo`,`adjustments_json`,`LUT`,`masks`,`history`,`Photo`,`video_projects`,`project_json`,`nle`,`keyframe`. **Movement** `frontend/components/Editor`,`ImageEditor`,`editStore`,`editDraftStore`,`history`,`masks`,`AiSegmentation`,`LaMa`,`inpaint`,`routes/nle`,`nleStore`,`LUT`,`cull`,`AI editing`. **Output** edited state `adjustments_json`/`project_json`,`editing/export`. 
+**Input** `Photo`,`adjustments_json`,`LUT`,`masks`,`history`,`Photo`,`video_projects`,`project_json`,`nle`,`keyframe`. **Movement** `frontend/components/Editor`,`ImageEditor`,`editStore`,`editDraftStore`,`history`,`masks`,`AiSegmentation`,`LaMa`,`inpaint`,`routes/nle`,`nleStore`,`LUT`,`AI editing`. **Output** edited state `adjustments_json`/`project_json`,`editing/export`. 
 
 ## Why this shape
 
