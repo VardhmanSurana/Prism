@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, memo, type FC } from 'react';
 import { ImageOff } from 'lucide-react';
 import { resolveUrl } from '../../constants';
+import { putMedia, touchCachedMedia } from '../../services/offlineMediaCache';
+import { useMobileStore } from '../../store/mobileStore';
 
 interface LazyImageProps {
   src: string;
@@ -18,6 +20,7 @@ export const LazyImage: FC<LazyImageProps> = memo(function LazyImage({ src, srcS
   const [currentSrc, setCurrentSrc] = useState(src);
   const [isUsingFallback, setIsUsingFallback] = useState(false);
   const [isVisible, setIsVisible] = useState(false);
+  const [offlineSrc, setOfflineSrc] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
 
@@ -56,6 +59,15 @@ export const LazyImage: FC<LazyImageProps> = memo(function LazyImage({ src, srcS
   }, [currentSrc, isVisible]);
 
   /**
+   * Offline fallback: when the network request fails, serve the blob from the
+   * offline media cache (populated whenever an image loaded successfully).
+   */
+  useEffect(() => {
+    if (!offlineSrc) return;
+    return () => URL.revokeObjectURL(offlineSrc);
+  }, [offlineSrc]);
+
+  /**
    * handleError - Handles error.
    */
   const handleError = () => {
@@ -63,9 +75,17 @@ export const LazyImage: FC<LazyImageProps> = memo(function LazyImage({ src, srcS
       setIsUsingFallback(true);
       setCurrentSrc(fallbackSrc);
       setStatus('loading');
-    } else {
-      setStatus('error');
+      return;
     }
+    const attempted = resolveUrl(currentSrc);
+    void touchCachedMedia(attempted).then((blob) => {
+      if (!blob) {
+        setStatus('error');
+        return;
+      }
+      setOfflineSrc(URL.createObjectURL(blob));
+      setStatus('loading');
+    });
   };
 
   const displayUrl = resolveUrl(currentSrc);
@@ -75,9 +95,19 @@ export const LazyImage: FC<LazyImageProps> = memo(function LazyImage({ src, srcS
       {isVisible && status !== 'error' && (
         <img
           ref={imgRef}
-          src={displayUrl}
+          src={offlineSrc ?? displayUrl}
           srcSet={isUsingFallback ? undefined : srcSet}
-          onLoad={() => setStatus('loaded')}
+          onLoad={() => {
+            setStatus('loaded');
+            // Keep what loaded for the next offline session (bounded cache).
+            if (!useMobileStore.getState().offlineCacheEnabled) return;
+            void fetch(displayUrl, { credentials: 'include' })
+              .then((response) => (response.ok ? response.blob() : null))
+              .then((blob) => {
+                if (blob) void putMedia(displayUrl, blob, blob.type);
+              })
+              .catch(() => {});
+          }}
           onError={handleError}
           alt={alt}
           decoding="async"

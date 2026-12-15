@@ -1,5 +1,27 @@
 import { create } from 'zustand';
 import { getApiBase, setApiBase } from '../constants';
+import { clearMediaCache, cachedMediaCount } from '../services/offlineMediaCache';
+import { uploadWithProgress } from '../services/backupUpload';
+
+export { uploadWithProgress };
+
+const PEER_ID_KEY = 'prism_peer_id';
+
+/** Stable id for this device as a sync peer, so re-pairing updates the same row. */
+export function getOrCreatePeerId(): string {
+  try {
+    const existing = window.localStorage.getItem(PEER_ID_KEY);
+    if (existing) return existing;
+    const id =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    window.localStorage.setItem(PEER_ID_KEY, id);
+    return id;
+  } catch {
+    return 'mobile-client';
+  }
+}
 
 export interface BackupItem {
   id: string;
@@ -35,6 +57,7 @@ export interface MobileState extends PersistedMobileSettings {
 
   // Offline Cache
   cachedPhotoCount: number;
+  refreshCachedPhotoCount: () => Promise<void>;
 
   // Actions
   setServerUrl: (url: string) => void;
@@ -192,12 +215,23 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       return { backupVideos };
     }),
 
-  setOfflineCacheEnabled: (offlineCacheEnabled) =>
+  setOfflineCacheEnabled: (offlineCacheEnabled) => {
     set((state) => {
       const next = { ...state, offlineCacheEnabled };
       persistSettings(next);
       return { offlineCacheEnabled };
-    }),
+    });
+    // Disabling the cache also drops what it stored: keeping the blobs would
+    // contradict the switch (and the user's storage expectations).
+    if (!offlineCacheEnabled) {
+      void clearMediaCache().then(() => set({ cachedPhotoCount: 0 }));
+    }
+  },
+
+  refreshCachedPhotoCount: async () => {
+    const cachedPhotoCount = await cachedMediaCount();
+    set({ cachedPhotoCount });
+  },
 
   addToBackupQueue: (item) =>
     set((state) => ({
@@ -273,15 +307,13 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       get().updateBackupProgress(itemId, 0, 'uploading');
 
       try {
-        const formData = new FormData();
-        formData.append('file', file);
+        const status = await uploadWithProgress(
+          `${getApiBase()}/api/v1/photos/upload`,
+          file,
+          (percent) => get().updateBackupProgress(itemId, percent, 'uploading')
+        );
 
-        const response = await fetch(`${getApiBase()}/api/v1/photos/upload`, {
-          method: 'POST',
-          body: formData,
-        });
-
-        if (response.ok) {
+        if (status >= 200 && status < 300) {
           uploaded += 1;
           get().updateBackupProgress(itemId, 100, 'completed');
         } else {

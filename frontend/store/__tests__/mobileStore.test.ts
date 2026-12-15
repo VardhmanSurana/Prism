@@ -141,12 +141,37 @@ describe('getApiBase LAN auto-discovery & mobileStore', () => {
   });
 
   it('uploads files via backupFiles, updates progress/status/lastBackupAt, and filters videos when backupVideos is false', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ id: 'photo-1' }),
-    });
-    vi.stubGlobal('fetch', fetchMock);
+    const xhrMock = vi.fn();
+    interface FakeXhr {
+      open: ReturnType<typeof vi.fn>;
+      setRequestHeader: ReturnType<typeof vi.fn>;
+      send: ReturnType<typeof vi.fn>;
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null };
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+      onabort: (() => void) | null;
+      status: number;
+    }
+    const instances: FakeXhr[] = [];
+    const fakeXhr = function (): FakeXhr {
+      const instance: FakeXhr = {
+        open: vi.fn(),
+        setRequestHeader: vi.fn(),
+        send: vi.fn(() => {
+          instance.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
+          instance.onload?.();
+        }),
+        upload: { onprogress: null },
+        onload: null,
+        onerror: null,
+        onabort: null,
+        status: 200,
+      };
+      xhrMock();
+      instances.push(instance);
+      return instance;
+    };
+    vi.stubGlobal('XMLHttpRequest', fakeXhr);
 
     useMobileStore.getState().setServerUrl('http://192.168.1.50:8269');
     useMobileStore.getState().setBackupVideos(false);
@@ -158,15 +183,13 @@ describe('getApiBase LAN auto-discovery & mobileStore', () => {
     const result = await useMobileStore.getState().backupFiles([photo1, video1, photo2]);
 
     expect(result).toEqual({ uploaded: 2, failed: 0 });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      'http://192.168.1.50:8269/api/v1/photos/upload',
-      expect.objectContaining({
-        method: 'POST',
-        body: expect.any(FormData),
-      })
+    expect(xhrMock).toHaveBeenCalledTimes(2);
+    expect(instances[0].open).toHaveBeenCalledWith(
+      'POST',
+      'http://192.168.1.50:8269/api/v1/photos/upload'
     );
+
+    expect(instances[0].upload.onprogress).toBeTypeOf('function');
 
     const finalState = useMobileStore.getState();
     expect(finalState.backupStatus).toBe('completed');
@@ -174,17 +197,27 @@ describe('getApiBase LAN auto-discovery & mobileStore', () => {
     expect(finalState.pendingCount).toBe(0);
     expect(finalState.isBackingUp).toBe(false);
     expect(finalState.lastBackupAt).toBeTruthy();
+    expect(finalState.backupQueue.every((item) => item.status === 'completed')).toBe(true);
 
     const persisted = JSON.parse(localStorage.getItem(STORAGE_KEY)!);
     expect(persisted.lastBackupAt).toBe(finalState.lastBackupAt);
   });
 
   it('sets backupStatus to error when all file uploads fail', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: false,
-      status: 500,
+    vi.stubGlobal('XMLHttpRequest', () => {
+      const xhr = {
+        open: vi.fn(),
+        setRequestHeader: vi.fn(),
+        send: vi.fn(),
+        upload: { onprogress: null },
+        onload: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        onabort: null as (() => void) | null,
+        status: 500,
+      };
+      xhr.send.mockImplementation(() => xhr.onload?.());
+      return xhr;
     });
-    vi.stubGlobal('fetch', fetchMock);
 
     const photo = new File(['img'], 'broken.jpg', { type: 'image/jpeg' });
     const result = await useMobileStore.getState().backupFiles([photo]);
