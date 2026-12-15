@@ -15,11 +15,11 @@ Product scheduler; `services/scheduler.rs`,`JobScheduler`,`AppState.scheduler`. 
 
 ## Why this shape
 
-Schedule/order background jobs; `JobScheduler`,`worker`,`background_jobs`. `resolve_media_image_path`,`create_working_copy`,`check_system`,`get_pause_reason`,`get_system_state`,`plan`. 
+Schedule/order background jobs; `JobScheduler`,`worker`,`background_jobs`. `resolve_media_image_path`,`create_working_copy`,`check_system`,`get_pause_reason` (`worker.rs:528`),`get_system_state`,`plan` (`worker.rs:366`). `services/scheduler.rs` is only a re-export shim over `worker.rs`. 
 
 ## Shape
 
-- `services/scheduler`,`JobScheduler::new`,`resolve_media_image_path`,`create_working_copy`,`check_system`,`get_pause_reason`,`get_system_state`,`AppState.scheduler`,`routes/jobs`,`background_jobs`. 
+- `services/scheduler` (re-export shim),`JobScheduler::new` (`worker.rs:416`),`resolve_media_image_path`,`create_working_copy`,`check_system`,`get_pause_reason`,`get_system_state`,`AppState.scheduler`,`routes/jobs`,`background_jobs`. 
 
 ## Connected to
 

@@ -107,6 +107,24 @@ describe('useTransformControls native crop and transform', () => {
     expect(setStraightenAngle).toHaveBeenCalledWith(12);
   });
 
+  it('rotates an active crop selection with the image', () => {
+    const { hook } = setupHook();
+
+    act(() => {
+      hook.result.current.onCropChange({ x: 0.1, y: 0.2, width: 0.3, height: 0.4 });
+    });
+    act(() => {
+      hook.result.current.handleRotate(90);
+    });
+
+    expect(hook.result.current.cropRect).toEqual({
+      x: 0.4,
+      y: 0.1,
+      width: 0.4,
+      height: 0.3,
+    });
+  });
+
   it('resets crop and transform on handleResetCrop', () => {
     const { hook, setCurrentImageSrc, setTotalRotation, setStraightenAngle, setFlipH, setFlipV } = setupHook();
 

@@ -32,7 +32,10 @@ pub async fn explore_photos(
         crate::models::PHOTO_LIST_COLUMNS
     );
     if params.query.is_some() {
-        sql.push_str(" AND (caption LIKE ? OR location LIKE ? OR auto_tags LIKE ?)");
+        sql.push_str(&format!(
+            " AND (caption {l} ? OR location {l} ? OR auto_tags {l} ?)",
+            l = crate::db::like()
+        ));
     }
     if params.city.is_some() {
         sql.push_str(" AND city = ?");
@@ -299,9 +302,10 @@ pub async fn explore_rediscover_prompts(
     .await
     .unwrap_or_default();
 
-    let unnamed_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM people WHERE name IS NULL OR name LIKE 'Person %' OR name = ''",
-    )
+    let unnamed_count: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM people WHERE name IS NULL OR name {} 'Person %' OR name = ''",
+        crate::db::like()
+    ))
     .fetch_one(&state.db)
     .await
     .unwrap_or(0);
@@ -391,18 +395,28 @@ pub async fn explore_seasons(State(state): State<Arc<AppState>>) -> Json<Value> 
         }
     }
 
-    let seasons: Vec<Value> = buckets.into_iter().map(|(key, photos)| {
-        let parts: Vec<&str> = key.split('_').collect();
-        let season = parts.first().unwrap_or(&"unknown");
-        let year = parts.get(1).unwrap_or(&"0");
-        json!({
-            "label": format!("{} {}", season.chars().next().unwrap().to_uppercase().collect::<String>() + &season[1..], year),
-            "season": season,
-            "year": year.parse::<i32>().unwrap_or(0),
-            "photo_count": photos.len(),
-            "photos": photos.into_iter().take(6).collect::<Vec<_>>(),
+    let seasons: Vec<Value> = buckets
+        .into_iter()
+        .map(|(key, photos)| {
+            let parts: Vec<&str> = key.split('_').collect();
+            let season = parts.first().copied().unwrap_or("unknown");
+            let year = parts.get(1).copied().unwrap_or("0");
+            // Capitalise the first character without assuming the bucket key is
+            // non-empty (it is derived from user-facing dates, not validated).
+            let mut chars = season.chars();
+            let label = match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            };
+            json!({
+                "label": format!("{label} {year}"),
+                "season": season,
+                "year": year.parse::<i32>().unwrap_or(0),
+                "photo_count": photos.len(),
+                "photos": photos.into_iter().take(6).collect::<Vec<_>>(),
+            })
         })
-    }).collect();
+        .collect();
 
     Json(json!({ "seasons": seasons }))
 }

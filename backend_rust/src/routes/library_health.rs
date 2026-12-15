@@ -142,10 +142,11 @@ pub async fn get_health_status(
     .await
     .unwrap_or(None);
 
-    let integrity_status: String = sqlx::query_scalar("PRAGMA quick_check;")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or_else(|_| "error".to_string());
+    let integrity_status: String =
+        sqlx::query_scalar(crate::db::Dialect::current().quick_check_stmt())
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or_else(|_| "error".to_string());
 
     let is_healthy = integrity_status == "ok" && missing_count == 0;
 
@@ -175,9 +176,7 @@ pub async fn scan_missing(
     let mut missing_count = 0;
     let mut restored_count = 0;
 
-    let mut tx = state
-        .db
-        .begin()
+    let mut tx = crate::db::begin_write(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -186,32 +185,40 @@ pub async fn scan_missing(
         if !exists {
             missing_count += 1;
             if missing_since.is_none() {
-                let _ = sqlx::query(
-                    "UPDATE photos SET missing_since = CURRENT_TIMESTAMP, last_verified = CURRENT_TIMESTAMP WHERE id = ?"
-                )
+                let _ = sqlx::query(&format!(
+                    "UPDATE photos SET missing_since = {}, last_verified = {} WHERE id = ?",
+                    crate::db::now(),
+                    crate::db::now()
+                ))
                 .bind(id)
                 .execute(&mut *tx)
                 .await;
             } else {
-                let _ =
-                    sqlx::query("UPDATE photos SET last_verified = CURRENT_TIMESTAMP WHERE id = ?")
-                        .bind(id)
-                        .execute(&mut *tx)
-                        .await;
+                let _ = sqlx::query(&format!(
+                    "UPDATE photos SET last_verified = {} WHERE id = ?",
+                    crate::db::now()
+                ))
+                .bind(id)
+                .execute(&mut *tx)
+                .await;
             }
         } else if missing_since.is_some() {
             restored_count += 1;
-            let _ = sqlx::query(
-                "UPDATE photos SET missing_since = NULL, last_verified = CURRENT_TIMESTAMP WHERE id = ?"
-            )
+            let _ = sqlx::query(&format!(
+                "UPDATE photos SET missing_since = NULL, last_verified = {} WHERE id = ?",
+                crate::db::now()
+            ))
             .bind(id)
             .execute(&mut *tx)
             .await;
         } else {
-            let _ = sqlx::query("UPDATE photos SET last_verified = CURRENT_TIMESTAMP WHERE id = ?")
-                .bind(id)
-                .execute(&mut *tx)
-                .await;
+            let _ = sqlx::query(&format!(
+                "UPDATE photos SET last_verified = {} WHERE id = ?",
+                crate::db::now()
+            ))
+            .bind(id)
+            .execute(&mut *tx)
+            .await;
         }
     }
 
@@ -257,29 +264,30 @@ pub async fn relink_paths(
     }
 
     let pattern = format!("{}%", payload.old_prefix);
-    let candidate_rows: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, path FROM photos WHERE is_trash = 0 AND path LIKE ?")
-            .bind(&pattern)
-            .fetch_all(&state.db)
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let candidate_rows: Vec<(i64, String)> = sqlx::query_as(&format!(
+        "SELECT id, path FROM photos WHERE is_trash = 0 AND path {} ?",
+        crate::db::like()
+    ))
+    .bind(&pattern)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let matched_count = candidate_rows.len();
     let mut relinked_count = 0;
     let mut failed_count = 0;
 
-    let mut tx = state
-        .db
-        .begin()
+    let mut tx = crate::db::begin_write(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     for (id, path) in candidate_rows {
         let new_path = path.replacen(&payload.old_prefix, &payload.new_prefix, 1);
         if Path::new(&new_path).exists() {
-            let res = sqlx::query(
-                "UPDATE photos SET path = ?, missing_since = NULL, last_verified = CURRENT_TIMESTAMP WHERE id = ?"
-            )
+            let res = sqlx::query(&format!(
+                "UPDATE photos SET path = ?, missing_since = NULL, last_verified = {} WHERE id = ?",
+                crate::db::now()
+            ))
             .bind(&new_path)
             .bind(id)
             .execute(&mut *tx)
@@ -311,12 +319,13 @@ pub async fn relink_paths(
 pub async fn verify_checksums(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let integrity_result: String = sqlx::query_scalar("PRAGMA integrity_check;")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or_else(|_| "error".to_string());
+    let integrity_result: String =
+        sqlx::query_scalar(crate::db::Dialect::current().integrity_check_stmt())
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or_else(|_| "error".to_string());
 
-    let quick_check: String = sqlx::query_scalar("PRAGMA quick_check;")
+    let quick_check: String = sqlx::query_scalar(crate::db::Dialect::current().quick_check_stmt())
         .fetch_one(&state.db)
         .await
         .unwrap_or_else(|_| "error".to_string());

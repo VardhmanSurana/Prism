@@ -72,7 +72,7 @@ pub async fn list_people(
             COALESCE(
                 NULLIF(
                     CASE
-                        WHEN p.cover_face_thumbnail LIKE '%/thumbnail' THEN NULL
+                        WHEN p.cover_face_thumbnail {like} '%/thumbnail' THEN NULL
                         ELSE p.cover_face_thumbnail
                     END,
                     ''
@@ -104,13 +104,13 @@ pub async fn list_people(
                 SELECT COUNT(*) FROM photo_people pp
                 JOIN photos ph ON ph.id = pp.photo_id
                 WHERE pp.person_id = p.id AND ph.is_trash = 0
-                  AND ph.mime_type NOT LIKE 'video/%'
+                  AND ph.mime_type NOT {like} 'video/%'
             ) AS photo_count,
             (
                 SELECT COUNT(*) FROM photo_people pp
                 JOIN photos ph ON ph.id = pp.photo_id
                 WHERE pp.person_id = p.id AND ph.is_trash = 0
-                  AND ph.mime_type LIKE 'video/%'
+                  AND ph.mime_type {like} 'video/%'
             ) AS video_count,
             (
                 SELECT MIN(strftime('%Y', ph.date_taken)) FROM photo_people pp
@@ -132,7 +132,8 @@ pub async fn list_people(
             ) AS primary_location
         FROM people p
         ORDER BY photo_count DESC, p.name ASC
-        "#
+        "#,
+        like = crate::db::like()
     );
     let people = sqlx::query_as::<_, PersonSummary>(&query_sql)
         .fetch_all(&state.db)
@@ -250,9 +251,7 @@ pub async fn delete_person(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let person = find_person_by_id_or_uuid(&state.db, &id).await?;
 
-    let mut tx = state
-        .db
-        .begin()
+    let mut tx = crate::db::begin_write(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -829,9 +828,9 @@ pub async fn submit_pending_face_feedback(
 
         if let Some(pid) = target_pid {
             // Create PhotoPerson mapping
-            sqlx::query(
+            sqlx::query(&crate::db::insert_ignore(
                 "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence) VALUES (?, ?, 0.9)"
-            )
+            ))
             .bind(photo_id)
             .bind(pid)
             .execute(&state.db)
@@ -897,12 +896,12 @@ pub async fn submit_pending_face_feedback(
                 .execute(&state.db)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let new_person_id = result.last_insert_rowid();
+        let new_person_id = crate::db::last_insert_id(&result);
 
         // Link photo to new person
-        sqlx::query(
+        sqlx::query(&crate::db::insert_ignore(
             "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence) VALUES (?, ?, 0.9)"
-        )
+        ))
         .bind(photo_id)
         .bind(new_person_id)
         .execute(&state.db)
@@ -985,9 +984,7 @@ pub async fn merge_people(
         .and_then(crate::services::face_clustering::parse_embedding);
     let mut merged_weight = target_weight.max(1) as f32;
 
-    let mut tx = state
-        .db
-        .begin()
+    let mut tx = crate::db::begin_write(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -1029,10 +1026,10 @@ pub async fn merge_people(
         }
 
         // Move photo_people associations (avoiding duplicates)
-        sqlx::query(
+        sqlx::query(&crate::db::insert_ignore(
             "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence, face_box_json)
              SELECT photo_id, ?, confidence, face_box_json FROM photo_people WHERE person_id = ?",
-        )
+        ))
         .bind(payload.target_id)
         .bind(src_id)
         .execute(&mut *tx)
@@ -1116,9 +1113,7 @@ pub async fn rescan_all_faces(
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let mut tx = state
-        .db
-        .begin()
+    let mut tx = crate::db::begin_write(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 

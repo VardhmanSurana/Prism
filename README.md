@@ -10,7 +10,7 @@
 
 Privacy-first adaptive photo and video library application powered by Tauri v2, React, and a high-performance Rust backend.
 
-[Quick Start](#quick-start) | [Features](#desktop-features) | [Image Editor](#image-editor-19-tools) | [Video Editor](#video-editor-nle) | [Ecosystem Guide](docs/ECOSYSTEM.md) | [Documentation](#documentation)
+[Quick Start](#quick-start) | [Features](#desktop-features) | [Image Editor](#image-editor) | [Video Editor](#video-editor-nle) | [Ecosystem Guide](docs/ECOSYSTEM.md) | [Documentation](#documentation)
 
 </div>
 
@@ -26,7 +26,7 @@ Privacy-first adaptive photo and video library application powered by Tauri v2, 
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) (latest stable)
-- [Node.js](https://nodejs.org/) v18+ and [pnpm](https://pnpm.io/)
+- [Node.js](https://nodejs.org/) v22+ and [pnpm](https://pnpm.io/)
 - SQLite & `ffmpeg`/`ffprobe`
 
 ### Install and Run Desktop App
@@ -50,14 +50,14 @@ The Rust backend runs on port `8269`, and the Vite dev server on port `3005`. Op
 
 ### Photo & Gallery Management
 
-- **Smart Import & Folder Watching** — Automatically detects and indexes new photos from local media directories.
-- **EXIF Extraction** — Parses full camera, GPS, exposure, and time metadata.
-- **Virtualized Photo Grid** — High-performance grid powered by TanStack Virtual for fluid scrolling through 100k+ media assets.
-- **Full-Text Search** — SQLite FTS5 index for fast discovery by location, caption, camera model, or OCR text.
+- **Smart Import & Folder Watching** — Automatically detects and indexes new photos from local media directories (debounced near-real-time watcher).
+- **EXIF Extraction** — Parses camera, GPS, exposure, and time metadata.
+- **Virtualized Photo Grid** — High-performance grid powered by TanStack Virtual for fluid scrolling through large media libraries.
+- **Full-Text Search** — SQLite FTS5 index for fast discovery by filename, caption, AI summary, auto tags, OCR text, and location.
 - **In-Process Face Recognition** — Local SCRFD + ArcFace face detection with person grouping.
 - **Albums & Memories** — Smart albums (documents, screenshots, places) and automated highlights.
 
-### Image Editor (19 Tools)
+### Image Editor
 
 Non-destructive professional photo editor built directly into the desktop UI:
 
@@ -80,10 +80,9 @@ Full non-linear multi-track video editing engine:
 
 - Multi-track timeline supporting video, audio, and text overlays
 - Split, trim, copy, paste, and delete clip operations
-- Keyframe animation with bezier velocity curves
 - Per-clip color grading and transitions
-- Multi-cam editing and audio track mixing
-- Speed ramping with variable speed control
+- Audio track mixing
+- Per-clip speed control (0.25x-4x)
 - Background video proxy generation for smooth preview rendering
 - Multi-format MP4 export with configurable codecs and bitrates
 
@@ -94,7 +93,7 @@ Full non-linear multi-track video editing engine:
 
 ### Locked Folder Vault
 
-- Argon2id-encrypted storage area for private media.
+- Argon2id-derived keys over AES-256-GCM encrypted storage for private media (encrypted at rest once the vault is initialized).
 - Auto-locking session handling and hidden media state.
 
 ---
@@ -115,7 +114,7 @@ Full non-linear multi-track video editing engine:
 | [Product Coherence Roadmap](docs/PRODUCT_COHERENCE_ROADMAP.md) | Blueprint for turning the ecosystem into one unified, approachable product |
 | [Architecture](docs/ARCHITECTURE.md) | Technical architecture, component layout, and data flow |
 | [CLI Reference](docs/CLI.md) | Command-line interface and scripting |
-| [Image Editor Guide](docs/IMAGE_EDITOR.md) | In-depth breakdown of all 19 image editing tools |
+| [Image Editor Guide](docs/IMAGE_EDITOR.md) | In-depth breakdown of the image editing tools |
 | [Video Editor Guide](docs/VIDEO_EDITOR.md) | NLE timeline features and video pipeline |
 | [AI Features](docs/AI_FEATURES.md) | Local ONNX models and AI capability documentation |
 | [Setup Guide](docs/SETUP.md) | System dependency installation and troubleshooting |
@@ -131,17 +130,18 @@ Prism Desktop is configured via environment variables or runtime settings:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HOST` | `127.0.0.1` | Local backend bind address |
+| `HOST` | `0.0.0.0` | Backend bind address |
 | `PORT` | `8269` | Local backend port |
-| `DATABASE_URL` | `sqlite://prism.db` | SQLite database URL |
+| `DATABASE_URL` | `sqlite://<cwd>/prism.db` | SQLite database URL |
 | `UPLOAD_DIR` | `uploads` | Local directory for imported media |
-| `THUMBNAILS_DIR` | `thumbnails` | Directory for generated WebP thumbnails |
+| `THUMBNAILS_DIR` | `thumbnails` | Directory for generated thumbnails (JPEG by default, WebP optional) |
+| `MODELS_DIR` | `models` | ONNX/GGUF model files (not shipped with the repo) |
 | `WEB_STATIC_DIR` | `./frontend/dist` | Directory for standalone static web serving |
 | `API_KEY` | *(empty)* | Seeds the optional `X-API-Key` credential for scripts |
 | `PRISM_ADMIN_USERNAME` | *(empty)* | With the password below, creates the admin at boot instead of in the browser |
 | `PRISM_ADMIN_PASSWORD` | *(empty)* | Only honoured while the `users` table is empty |
 | `PRISM_RESET_ADMIN_PASSWORD` | *(empty)* | Forces the first admin's password and revokes its sessions |
-| `GPU_MODE` | `auto` | Inference mode (`auto`, `cpu`, `cuda`, `rocm`, `sycl`, `vulkan`, `metal`) |
+| `GPU_MODE` | `auto` | Inference mode: `auto` resolves to `cuda` when a usable NVIDIA GPU is detected, otherwise `cpu`; other values are passed through |
 | `RUST_LOG` | `info` | Logging verbosity level |
 
 ## Who Has To Sign In

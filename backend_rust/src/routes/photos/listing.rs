@@ -105,27 +105,42 @@ pub async fn list_photos(
         if use_fts {
             // Trigram FTS table: LIKE is served from the index instead of
             // scanning every photo row (same strategy as utilities::fused_search).
-            qb.push("(id IN (SELECT rowid FROM photos_fts WHERE photos_fts.filename LIKE ")
-                .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR photos_fts.caption LIKE ")
-                .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR photos_fts.ai_summary LIKE ")
-                .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR photos_fts.auto_tags LIKE ")
-                .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR photos_fts.ocr_text LIKE ")
-                .push_bind(escaped)
-                .push(" ESCAPE '\\'))");
+            qb.push(format!(
+                "(id IN (SELECT rowid FROM photos_fts WHERE photos_fts.filename {} ",
+                crate::db::like()
+            ))
+            .push_bind(escaped.clone())
+            .push(format!(
+                " ESCAPE '\\' OR photos_fts.caption {} ",
+                crate::db::like()
+            ))
+            .push_bind(escaped.clone())
+            .push(format!(
+                " ESCAPE '\\' OR photos_fts.ai_summary {} ",
+                crate::db::like()
+            ))
+            .push_bind(escaped.clone())
+            .push(format!(
+                " ESCAPE '\\' OR photos_fts.auto_tags {} ",
+                crate::db::like()
+            ))
+            .push_bind(escaped.clone())
+            .push(format!(
+                " ESCAPE '\\' OR photos_fts.ocr_text {} ",
+                crate::db::like()
+            ))
+            .push_bind(escaped)
+            .push(" ESCAPE '\\'))");
         } else {
-            qb.push("(filename LIKE ")
+            qb.push(format!("(filename {} ", crate::db::like()))
                 .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR caption LIKE ")
+                .push(format!(" ESCAPE '\\' OR caption {} ", crate::db::like()))
                 .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR ai_summary LIKE ")
+                .push(format!(" ESCAPE '\\' OR ai_summary {} ", crate::db::like()))
                 .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR auto_tags LIKE ")
+                .push(format!(" ESCAPE '\\' OR auto_tags {} ", crate::db::like()))
                 .push_bind(escaped.clone())
-                .push(" ESCAPE '\\' OR ocr_text LIKE ")
+                .push(format!(" ESCAPE '\\' OR ocr_text {} ", crate::db::like()))
                 .push_bind(escaped)
                 .push(" ESCAPE '\\')");
         }
@@ -585,7 +600,7 @@ pub async fn get_photo_file(
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .header(header::CONTENT_LENGTH, bytes.len())
             .body(axum::body::Body::from(bytes))
-            .unwrap()),
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?),
     }
 }
 
@@ -665,7 +680,7 @@ async fn serve_cached_thumbnail(
                 )
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(axum::body::Body::empty())
-                .unwrap());
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?);
         }
     }
 
@@ -682,7 +697,7 @@ async fn serve_cached_thumbnail(
         )
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(axum::body::Body::from_stream(ReaderStream::new(file)))
-        .unwrap())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
 }
 
 /// Decrypts a cached encrypted thumbnail and serves it from memory.
@@ -709,7 +724,7 @@ async fn serve_vault_thumbnail(
         .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(axum::body::Body::from(plain))
-        .unwrap())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
 }
 
 /// get_photo_thumbnail - Retrieves photo thumbnail.
@@ -884,7 +899,7 @@ pub async fn get_photo_thumbnail(
             .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(axum::body::Body::from(bytes))
-            .unwrap())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
     } else {
         let content_type = if target_path.extension().and_then(|e| e.to_str()) == Some("webp") {
             "image/webp"
@@ -910,7 +925,7 @@ pub async fn get_photo_thumbnail(
             )
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(axum::body::Body::from_stream(ReaderStream::new(file)))
-            .unwrap())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
     }
 }
 
@@ -982,7 +997,7 @@ pub async fn get_photo_face_crop(
             )
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(axum::body::Body::from_stream(ReaderStream::new(file)))
-            .unwrap());
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?);
     }
 
     let source_path = match resolve_photo_content(&meta.path, false).await {
@@ -1045,7 +1060,7 @@ pub async fn get_photo_face_crop(
             )
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(axum::body::Body::from(bytes))
-            .unwrap()),
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?),
         Err(_) => {
             get_photo_thumbnail(
                 State(state),
@@ -1101,7 +1116,7 @@ pub async fn get_photo_animated(
         .header(header::CACHE_CONTROL, "private, max-age=86400")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(axum::body::Body::from_stream(ReaderStream::new(file)))
-        .unwrap())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
 }
 
 /// get_photo_motion - Streams the embedded or paired motion video for a Motion/Live Photo.
@@ -1152,7 +1167,7 @@ pub async fn get_photo_motion(
         .header(header::CACHE_CONTROL, "private, max-age=86400")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(axum::body::Body::from_stream(ReaderStream::new(file)))
-        .unwrap())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
 }
 
 #[derive(Deserialize)]

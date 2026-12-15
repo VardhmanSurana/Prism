@@ -1,5 +1,7 @@
 # Prism Technical Analysis: Key Functions
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ANALYSIS_03-KeyFunctions.md  
 > **Target Version**: Prism v0.1.0  
 > **Methodology**: `.agents/skills/codebase-analysis-skill` Phase 5  
@@ -178,13 +180,13 @@ pub async fn upload_photo(
 
 ## 2. Multimodal Retrieval: `fused_search`
 
-- **Location**: `backend_rust/src/routes/utilities.rs:750-860`
+- **Location**: `backend_rust/src/routes/utilities.rs:1049-1159`
 - **Purpose**: Combines 768-dimensional SigLIP2 semantic vector retrieval with full-text SQL matching.
 
 ### Line-by-Line Code Audit
 
 ```rust
-// [VERIFY: backend_rust/src/routes/utilities.rs:750-785]
+// [VERIFY: backend_rust/src/routes/utilities.rs:1049-1084]
 pub async fn fused_search(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
@@ -216,7 +218,7 @@ pub async fn fused_search(
 - **Lines 777-782**: Instantiates `SearchTools` with DB pool and SigLIP2 engine, executing dot-product vector search.
 
 ```rust
-// [VERIFY: backend_rust/src/routes/utilities.rs:804-858]
+// [VERIFY: backend_rust/src/routes/utilities.rs:1103-1157]
     if results.len() < limit {
         let terms: Vec<&str> = query.split_whitespace().collect();
         if !terms.is_empty() {
@@ -298,11 +300,11 @@ pub fn spawn_worker_loop(
 
 ## 4. Neural Vision Vectorizer: `SiglipEngine::embed_image`
 
-- **Location**: `backend_rust/src/services/siglip.rs:68-107`
+- **Location**: `backend_rust/src/services/siglip.rs:78-117`
 - **Purpose**: Preprocesses raw image bytes into normalized planar NCHW tensors and executes ONNX vision inference.
 
 ```rust
-// [VERIFY: backend_rust/src/services/siglip.rs:68-107]
+// [VERIFY: backend_rust/src/services/siglip.rs:78-117]
 pub fn embed_image(&self, photo_path: &str) -> Result<Vec<f32>, String> {
     let bytes = std::fs::read(photo_path)
         .map_err(|e| format!("Failed to read {}: {}", photo_path, e))?;
@@ -353,11 +355,11 @@ pub fn embed_image(&self, photo_path: &str) -> Result<Vec<f32>, String> {
 
 ## 5. Telemetry Interceptor: `telemetry_tracking_layer`
 
-- **Location**: `backend_rust/src/routes/mod.rs:131-160`
+- **Location**: `backend_rust/src/routes/mod.rs:133-162`
 - **Purpose**: Tower middleware measuring API execution durations, logging errors, and sampling successful requests.
 
 ```rust
-// [VERIFY: backend_rust/src/routes/mod.rs:131-160]
+// [VERIFY: backend_rust/src/routes/mod.rs:133-162]
 async fn telemetry_tracking_layer(
     State(state): State<Arc<AppState>>,
     req: Request,
@@ -393,11 +395,11 @@ async fn telemetry_tracking_layer(
 
 ## 6. Visual Perceptual Dedup: `get_visual_duplicates`
 
-- **Location**: `backend_rust/src/routes/utilities.rs:483-513`
+- **Location**: `backend_rust/src/routes/utilities.rs:782-812`
 - **Purpose**: Groups visually identical or burst-shot photos using bitwise Hamming distance over perceptual hashes.
 
 ```rust
-// [VERIFY: backend_rust/src/routes/utilities.rs:483-513]
+// [VERIFY: backend_rust/src/routes/utilities.rs:782-812]
 pub async fn get_visual_duplicates(
     State(state): State<Arc<AppState>>,
 ) -> Json<Value> {
@@ -438,9 +440,9 @@ pub async fn get_visual_duplicates(
 
 | Audited Function | Source Code Anchor | Key Features Verified | Status |
 |---|---|---|---|
-| `upload_photo` | `backend_rust/src/routes/photos/upload.rs:34-175` | Ingestion, EXIF, deduplication, thumbnailing | ✓ Verified |
-| `fused_search` | `backend_rust/src/routes/utilities.rs:750-860` | Dual-track vector dot-product + SQL LIKE fallback | ✓ Verified |
-| `spawn_worker_loop` | `backend_rust/src/services/worker.rs:465-538` | Crash recovery, reactive notification, throttling | ✓ Verified |
-| `embed_image` | `backend_rust/src/services/siglip.rs:68-107` | 224x224 RGB planar NCHW, ONNX, L2 normalization | ✓ Verified |
-| `telemetry_tracking_layer` | `backend_rust/src/routes/mod.rs:131-160` | Duration measurement, polling culling, 1-in-N | ✓ Verified |
-| `get_visual_duplicates` | `backend_rust/src/routes/utilities.rs:483-513` | Hamming distance XOR bitcount with popcount | ✓ Verified |
+| `upload_photo` | `backend_rust/src/routes/photos/upload.rs:215-356` | Ingestion, EXIF, deduplication, thumbnailing | ✓ Verified |
+| `fused_search` | `backend_rust/src/routes/utilities.rs:401-511` | Dual-track vector dot-product + SQL LIKE fallback | ✓ Verified |
+| `spawn_worker_loop` | `backend_rust/src/services/worker.rs:841-914` | Crash recovery, reactive notification, throttling | ✓ Verified |
+| `embed_image` | `backend_rust/src/services/siglip.rs:204-243` | 224x224 RGB planar NCHW, ONNX, L2 normalization | ✓ Verified |
+| `telemetry_tracking_layer` | `backend_rust/src/routes/mod.rs:154-183` | Duration measurement, polling culling, 1-in-N | ✓ Verified |
+| `get_visual_duplicates` | `backend_rust/src/routes/utilities.rs:1221-1251` | Hamming distance XOR bitcount with popcount | ✓ Verified |

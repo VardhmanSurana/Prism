@@ -246,7 +246,7 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
         .unwrap_or_else(|| now_str.clone());
     let effective_date = effective_date.as_str();
 
-    let id = sqlx::query(
+    let insert_result = sqlx::query(
         r#"
         INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size, latitude, longitude)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -272,8 +272,8 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     .bind(exif.longitude)
     .execute(&state.db)
     .await
-    .map_err(|e| e.to_string())?
-    .last_insert_rowid();
+    .map_err(|e| e.to_string())?;
+    let id = crate::db::last_insert_id(&insert_result);
 
     crate::services::motion_photo::process_motion_and_live_photo(
         &state.db,

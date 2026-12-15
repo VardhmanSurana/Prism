@@ -371,9 +371,9 @@ pub async fn cluster_unassigned_faces(pool: &DbPool) -> Result<ClusterResult, St
                 clusters[idx].modified = true;
 
                 // Insert photo_people association
-                sqlx::query(
+                sqlx::query(&crate::db::insert_ignore(
                     "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence, face_box_json) VALUES (?, ?, ?, ?)"
-                )
+                ))
                 .bind(face.photo_id)
                 .bind(target_person_id)
                 .bind(conf)
@@ -530,13 +530,13 @@ pub async fn cluster_unassigned_faces(pool: &DbPool) -> Result<ClusterResult, St
 
         match insert_res {
             Ok(res) => {
-                let new_person_id = res.last_insert_rowid();
+                let new_person_id = crate::db::last_insert_id(&res);
 
                 for member in &group.members {
                     // Link photo to new person
-                    if let Err(e) = sqlx::query(
+                    if let Err(e) = sqlx::query(&crate::db::insert_ignore(
                         "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence, face_box_json) VALUES (?, ?, ?, ?)"
-                    )
+                    ))
                     .bind(member.photo_id)
                     .bind(new_person_id)
                     .bind(member.confidence)

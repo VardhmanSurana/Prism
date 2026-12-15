@@ -117,14 +117,6 @@ Browse and apply transitions between clips:
 - **Duration** — Set text display duration
 - **Animation** — Fade in/out options
 
-## Multi-cam Editing
-
-### Multi-cam Features
-- **Angle Switching** — Switch between camera angles
-- **Grid View** — See all angles simultaneously
-- **Sync Points** — Synchronize multiple cameras
-- **Cut on Angle** — Automatically cut to selected angle
-
 ## Audio
 
 ### Audio Controls
@@ -153,11 +145,11 @@ Browse and apply transitions between clips:
 ## Export
 
 ### Export Options
-- **Format** — MP4 (H.264/H.265)
-- **Resolution** — 720p, 1080p, 4K, or custom
-- **Frame Rate** — 24, 30, 60 fps
-- **Bitrate** — Quality-based or fixed bitrate
-- **Audio** — AAC, MP3, or passthrough
+- **Format** — MP4 (H.264 video, hardware-accelerated via VideoToolbox / NVENC / VAAPI where available, `libx264` otherwise)
+- **Resolution** — 720p, 1080p, 4K, vertical 1080×1920, square 1080×1080, or custom
+- **Frame Rate** — 24, 30, or 60 fps (clamped to 15–60)
+- **Quality** — Low, Medium, or High, mapped to CRF 28 / 23 / 18 (or a matching target bitrate on the VideoToolbox encoder); there is no user-set fixed bitrate
+- **Audio** — Always AAC at 192 kbps
 
 ### Export Process
 

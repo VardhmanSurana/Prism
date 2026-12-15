@@ -8,8 +8,13 @@ import { MutableRefObject, useCallback, useEffect, useRef, useState } from 'reac
 import { HistoryActionType } from '../../history';
 import { useEditingHistory } from '../useEditingHistory';
 import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
-import { remapAnnotationToCrop } from '../../editedPreviewHelper';
-import { renderTransformedCanvas } from '../../utils/transformUtils';
+import { remapAnnotationToCrop, rotateAnnotationToFrame } from '../../editedPreviewHelper';
+import {
+  isQuarterTurn,
+  renderTransformedCanvas,
+  rotateNormalizedRect,
+  rotatedDimensions,
+} from '../../utils/transformUtils';
 import type { CropNormalizedRect } from '../../CanvasArea/overlays/CropOverlay';
 
 export interface UseTransformControlsParams {
@@ -81,8 +86,11 @@ export function useTransformControls(p: UseTransformControlsParams) {
         if (!canvas) return;
         const sw = canvas.width;
         const sh = canvas.height;
-        const sx = Math.max(0, Math.round(cropRect.x * natW));
-        const sy = Math.max(0, Math.round(cropRect.y * natH));
+        // The crop is normalized against the displayed frame, which swaps for
+        // quarter turns; the unrotated natural size would cut the wrong region.
+        const frame = rotatedDimensions(natW, natH, p.totalRotation);
+        const sx = Math.max(0, Math.round(cropRect.x * frame.width));
+        const sy = Math.max(0, Math.round(cropRect.y * frame.height));
 
         canvas.toBlob((blob) => {
           if (!blob) return;
@@ -91,9 +99,17 @@ export function useTransformControls(p: UseTransformControlsParams) {
           p.history.createdUrlRef.current = newUrl;
 
           // Remap annotations if present
-          if (p.annotations && p.onAnnotationsChange && sw > 0 && sh > 0 && natW > 0) {
+          if (p.annotations && p.onAnnotationsChange && sw > 0 && sh > 0 && frame.width > 0) {
             const nextAnns = p.annotations.map(a =>
-              remapAnnotationToCrop(a, sx, sy, sw, sh, natW, natH)
+              remapAnnotationToCrop(
+                rotateAnnotationToFrame(a, p.totalRotation),
+                sx,
+                sy,
+                sw,
+                sh,
+                frame.width,
+                frame.height,
+              )
             );
             p.onAnnotationsChange(nextAnns);
           }
@@ -135,7 +151,10 @@ export function useTransformControls(p: UseTransformControlsParams) {
     const newTotal = ((p.totalRotation + degree) % 360 + 360) % 360;
     p.setTotalRotation(newTotal);
 
-    if (!isNaN(currentRatio) && currentRatio > 0) {
+    // Rotate the selection with the image so it keeps covering the same
+    // content, and keep a locked aspect ratio consistent with the new frame.
+    setCropRect(prev => rotateNormalizedRect(prev, degree));
+    if (isQuarterTurn(degree) && !isNaN(currentRatio) && currentRatio > 0) {
       setCurrentRatio(1 / currentRatio);
     }
   }, [p, currentRatio]);

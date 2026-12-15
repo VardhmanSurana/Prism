@@ -1,9 +1,11 @@
-# Structural Review — `docs/intent/media-graph.md`
+# Structural Review — `docs/intent/media-graph.md (removed)`
+
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
 
 Scope: structural conformance only (section coverage, ordering, heading hierarchy, content-under-heading fidelity, open-question quality, cross-reference consistency). Design quality is not assessed.
 
-Template: `.commandcode/skills/egm-draft/references/design_doc.md`
-Target: `docs/intent/media-graph.md` (lines 1–205, whole file)
+Template: `.commandcode/skills/egm-draft/references/design_doc.md (removed)`
+Target: `docs/intent/media-graph.md (removed)` (lines 1–205, whole file)
 
 ## Summary
 
@@ -157,7 +159,7 @@ The four journeys that the interaction model actually implies are all present on
 
 **Lines:** 32–46, 81–101, 110–117 (§2) versus 126–149 (§3).
 
-**Issue:** §2 opens by asserting that a mode distinction "is **already present in the backend contract**" and cites `routes/agent.rs:482-488`; §2.5 cites `services/vector_index.rs:338-355`; §2.7 cites `SessionSidebar` and `agent_messages.photos_json`. The reader meets three file-and-line claims about the existing system before §3, the inventory that establishes what the existing system contains, arrives.
+**Issue:** §2 opens by asserting that a mode distinction "is **already present in the backend contract**" and cites `routes/agent.rs (removed)`; §2.5 cites `backend_rust/src/services/vector_index.rs:343-360`; §2.7 cites `SessionSidebar` and `agent_messages.photos_json`. The reader meets three file-and-line claims about the existing system before §3, the inventory that establishes what the existing system contains, arrives.
 
 **What would close it:** move §3 "What Already Exists" above §2, or add a forward pointer at the top of §2 ("existing capabilities are inventoried in §3").
 

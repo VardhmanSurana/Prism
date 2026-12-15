@@ -78,7 +78,7 @@ impl Analyzer for OcrBboxAnalyzer {
             let bboxes_json = serde_json::to_string(&result.lines).unwrap_or_default();
 
             if let Err(e) = sqlx::query(
-                "UPDATE photos SET ocr_text = ?, ocr_bboxes = ?, ocr_attempted_at = datetime('now') WHERE id = ?",
+                &format!("UPDATE photos SET ocr_text = ?, ocr_bboxes = ?, ocr_attempted_at = {} WHERE id = ?", crate::db::now()),
             )
             .bind(&result.full_text)
             .bind(&bboxes_json)
@@ -100,11 +100,13 @@ impl Analyzer for OcrBboxAnalyzer {
                 result.full_text.len(),
                 result.lines.len()
             );
-        } else if let Err(e) =
-            sqlx::query("UPDATE photos SET ocr_attempted_at = datetime('now') WHERE id = ?")
-                .bind(photo_id)
-                .execute(db)
-                .await
+        } else if let Err(e) = sqlx::query(&format!(
+            "UPDATE photos SET ocr_attempted_at = {} WHERE id = ?",
+            crate::db::now()
+        ))
+        .bind(photo_id)
+        .execute(db)
+        .await
         {
             // A genuine "no text found" result is final, but only once the
             // stamp actually lands.

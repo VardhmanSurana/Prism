@@ -15,9 +15,9 @@ Locked Folder provides a protected, access-restricted enclave for your most priv
 
 - **Isolated from Queries** — Excluded from general photo queries, FTS5 search indexes, face recognition, and explore views (`is_locked = 0` enforcement).
 - **Hidden from UI** — Not visible in the gallery, albums, map, or timeline without active authentication.
-- **Passcode Protected** — Verified using memory-hard **Argon2id** key derivation function (KDF) with session-based expiration and rate-limiting against brute force.
-- **Dedicated Sessions** — Authenticated viewing tokens automatically expire after 15 minutes of inactivity.
-- **Encrypted at Rest** — Locking a photo while the vault is initialized encrypts the original with **AES-256-GCM** (unique 96-bit nonce per file) into a `.prism_enc` sidecar and shreds the plaintext original. Cached plaintext thumbnails are removed as well.
+- **Passcode Protected** — Verified using memory-hard **Argon2id** key derivation function (KDF). The Locked Folder passcode check locks out for 15 minutes after 5 failed attempts; `POST /vault/unlock` itself is not rate-limited.
+- **Dedicated Sessions** — Unlocking the vault keeps the master key in memory for the life of the process. There is **no inactivity timeout**: the key is cleared only by an explicit lock (`POST /api/v1/vault/lock`) or a restart. The 15-minute windows elsewhere are the passcode brute-force lockout and the sign-in/setup rate limit, not a vault session expiry.
+- **Encrypted at Rest** — Locking a photo while the vault is initialized encrypts the original with **AES-256-GCM** (unique 96-bit nonce per file) into a `.prism_enc` sidecar and deletes the plaintext original. That deletion is a plain file unlink, not a secure erase. Cached plaintext thumbnails are removed as well.
 - **Zero-Knowledge Serving** — Vaulted photos are decrypted in memory when served (`GET /photos/:id/file`, `GET /photos/:id/thumbnail`); decrypted data is never written back to disk. Thumbnails for locked photos are generated from decrypted bytes on the fly.
 - **Dual-Mode Recovery** — Vault setup produces a downloadable Emergency Recovery Kit (armored recovery token that unwraps the master key and resets the password) and, optionally, an OS keyring escrow token for biometric/system-login unlock.
 
@@ -35,6 +35,9 @@ Locked Folder provides a protected, access-restricted enclave for your most priv
 | `POST /api/v1/vault/lock` | Lock the vault session |
 | `GET /api/v1/vault/status` | Initialization, unlock state, escrow flag, locked photo count |
 
+> [!NOTE]
+> **Two independent passcode mechanisms.** The vault (`/api/v1/vault/*`) stores an Argon2id-derived `vault_salt` and a wrapped master key (`vault_wrapped_key`), and gates decryption. The Locked Folder passcode (`/api/v1/settings/locked-folder/{setup,verify,lock-session}`) stores a separate `locked_folder_passcode_hash` and a session flag (`locked_folder_session_active`). They are configured and verified separately: a Locked Folder session does not unlock the vault, and unlocking the vault does not verify the Locked Folder passcode.
+
 ## Sign-in
 
 Any device that is not the machine running the server has to sign in before it can read the
@@ -42,12 +45,14 @@ library. The machine running the server does not.
 
 | You connect from | What you need |
 |---|---|
-| The server itself (`127.0.0.1`, `::1`, `tauri://localhost`) | nothing — loopback is trusted |
+| The server itself (`127.0.0.1`, `::1`, `tauri://localhost`) | nothing — loopback is trusted while *Trust this machine* (`auth_trust_loopback`) is on |
 | Another device on the LAN, a phone, a browser over a domain | username and password |
 | A script or integration | username and password, or `X-API-Key` if key protection is on |
 
 The desktop app and `./run-web.sh` on the server machine behave exactly as they did before:
 same URLs, same cache keys, no login screen.
+
+Trust is decided from the socket peer address (demoted by `X-Forwarded-For`, see *Forwarded headers*), never from the `Origin` header. Loopback trust is conditional on the `auth_trust_loopback` setting, which can be turned off in *Utilities → Security*.
 
 ### First account
 
@@ -133,11 +138,11 @@ Built-in rate limiting for expensive endpoints:
 
 - **Video endpoints** — 20 requests per minute
 - **Inpainting** — 20 requests per minute
-- **Per-IP tracking** — Separate limits per client
+- **Per-IP tracking** — Separate limits per client, keyed on the first `X-Forwarded-For` value with a literal `unknown` fallback. The peer/socket address is never used, so clients that send no header share one bucket, and the header itself is client-controlled (see *Forwarded headers*).
 - **Login** — 5 failures per IP+username and 20 per IP per 15 minutes, answered with
   `429 too_many_attempts` and a `Retry-After` header; the client shows a countdown rather than
   letting you hammer the hash
-- **Setup** — 5 claims per IP per 15 minutes
+- **Setup** — 5 attempts per IP per 15 minutes; the attempt is recorded before the credentials are validated, and the limit is skipped entirely for loopback peers
 
 Password verification is Argon2id at crate defaults, run in `spawn_blocking` so a login attempt
 cannot block the async runtime.
@@ -152,28 +157,23 @@ Behind a proxy, set `X-Forwarded-For` and do not strip it, or you have published
 
 ### CORS Policy
 
-Strict CORS configuration:
+There is no fixed allow-list. The policy is chosen at startup from `ALLOWED_ORIGINS`:
 
-```rust
-// Allowed origins
-- tauri://localhost
-- http://tauri.localhost
-- http://localhost:3005
-- http://127.0.0.1:3005
-```
+- **Unset (default)** — The origin predicate accepts Tauri (`tauri://localhost`, `http://tauri.localhost`), loopback hosts (`localhost`, `127.0.0.1`, `::1`), and any loopback, private (RFC 1918) or link-local IPv4 address, on any port. Public origins are rejected.
+- **Comma-separated origins** (e.g. `https://photos.example.com`) — Only those exact origins are allowed.
+- **`*`** — `CorsLayer::very_permissive()`, which allows any origin.
+
+In every case the layer allows any method and any header.
 
 ### Content Security Policy (CSP)
 
-Tauri enforces strict CSP:
+Tauri enforces the CSP declared in `frontend/src-tauri/tauri.conf.json`:
 
 ```
-default-src 'self';
-img-src 'self' http://127.0.0.1:8269 data: blob:;
-media-src 'self' http://127.0.0.1:8269 data: blob:;
-style-src 'self' 'unsafe-inline';
-script-src 'self';
-connect-src 'self' http://127.0.0.1:8269;
+default-src 'self'; img-src 'self' http: https: data: blob:; media-src 'self' http: https: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' http: https: ws: wss;
 ```
+
+It does not pin a single API origin: images, media and connections may use any `http:`/`https:` origin (`ws:`/`wss:` for live updates), so a LAN address or a configured server URL works without changing the policy. Scripts remain restricted to `'self'`, and inline styles are allowed (`'unsafe-inline'`).
 
 ## Data Storage
 
@@ -198,10 +198,11 @@ connect-src 'self' http://127.0.0.1:8269;
 
 ## Privacy Features
 
-### No Telemetry by Default
-- **Opt-in Only** — Telemetry is disabled by default
-- **No Tracking** — No user identification
-- **No Analytics** — No usage statistics collected
+### Telemetry (Local, On by Default, Opt-Out)
+- **Opt-Out, Not Opt-In** — Telemetry is enabled by default (`TELEM_ENABLED` starts `true`) and samples 1 in 10 requests; it can be turned off at runtime in the telemetry settings (`telemetry_enabled`)
+- **What Is Recorded** — For every error (4xx/5xx) and every sampled request: method, path, status and duration, optionally with a response summary
+- **Local Only** — Events go to the local `telemetry_events` table and are pruned after 7 days; nothing is sent off the machine
+- **No User Identification** — No account, device, or fingerprint is attached to an event
 - **Transparent** — All telemetry code is open source
 
 ### Data Export
@@ -244,7 +245,7 @@ left for someone to discover:
   recipient must be able to open a QR code without an account — so a share URL is a bearer
   capability. Expiry, download caps, and EXIF/GPS stripping are the controls.
 - **Telemetry beacons are uncredentialed.** `navigator.sendBeacon` cannot set headers, so the
-  fire-and-forget events it drops do not carry a session. They are local-only and opt-in.
+  fire-and-forget events it drops do not carry a session. They are local-only, and telemetry is on by default with an opt-out.
 
 ## Best Practices
 
@@ -257,7 +258,7 @@ left for someone to discover:
 5. **Encrypt Backups** — When backing up your library
 6. **Keep Software Updated** — For security patches
 7. **Review Permissions** — Check what Prism can access
-8. **Enable Telemetry Only If Needed** — It's off by default
+8. **Turn Telemetry Off If You Don't Want It** — It is on by default; the switch is in the telemetry settings
 
 ### For Developers
 1. **Never Commit Secrets** — Use environment variables
@@ -316,7 +317,7 @@ We will:
 - [x] Revocable server-side sessions (30 d sliding, 90 d cap)
 - [x] Rate limiting
 - [x] Strict CSP
-- [x] No telemetry by default
+- [x] Telemetry stored locally only (on by default, opt-out)
 - [x] Data export capability
 - [x] Secure deletion
 - [x] Open source

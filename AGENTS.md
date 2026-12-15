@@ -7,12 +7,12 @@ Privacy-first local-first photo/video library. No shared JS workspace; **pnpm** 
 - `pnpm dev` / `./run-web.sh`: backend `cargo run` **8269** + Vite **3005**, kills anything on those ports; `pnpm stop`. `./run-desktop.sh`: Tauri. `pnpm server`: prism-server docker compose.
 - Root `pnpm test` = `frontend:typecheck` + `cargo test`, **not** frontend vitest.
 - Frontend (`cd frontend`): `pnpm tsc` (`tsc --noEmit`), `pnpm lint`, `pnpm test` (`vitest run --environment jsdom`, setup `test/setupEnv.ts`; `@`→`frontend/`, `@plugins`→`frontend/components/plugins`), `pnpm build`. Single test: `pnpm exec vitest run <path>`. Package name is `prism`.
-- Backend (`cd backend_rust`): `cargo test`, `cargo clippy`, `cargo fmt`, `cargo run`. Single test: `cargo test <name>`. Linux uses `lld`. `PORT=8269`, `DATABASE_URL`, `UPLOAD_DIR`, `THUMBNAILS_DIR`, `RUST_LOG`, `GPU_MODE`.
+- Backend (`cd backend_rust`): `cargo test`, `cargo clippy`, `cargo fmt`, `cargo run`. Single test: `cargo test <name>`. Linux links with `mold` (`backend_rust/.cargo/config.toml`). `PORT=8269`, `DATABASE_URL`, `UPLOAD_DIR`, `THUMBNAILS_DIR`, `RUST_LOG`, `GPU_MODE`.
 - `pnpm cli` / `pnpm cli:build`: separate `cli/` crate, `prism` bin; env `PRISM_API_URL`, `PRISM_API_KEY`, `PRISM_AUTH_TOKEN`.
 
 ## Things easy to miss
 
-- **Frontend source is at `frontend/` root, not `frontend/src`.** Entry `index.tsx`, `App.tsx`. No codegen step; generated output `frontend/dist`, `frontend/src-tauri/{target,gen}`, `backend_rust/target`, `.agent/`, `*.log`, `backend.pid` — don't edit. `frontend/bun.lock` exists but pnpm is used; install in `frontend/` separately.
+- **Frontend source is at `frontend/` root, not `frontend/src`.** Entry `index.tsx`, `App.tsx`. No codegen step; generated output `frontend/dist`, `frontend/src-tauri/{target,gen}`, `backend_rust/target`, `.agent/`, `*.log`, `backend.pid` — don't edit. `frontend/` has `pnpm-lock.yaml`; install in `frontend/` separately.
 - Backend REST `/api/v1`; frontend API base `http://127.0.0.1:8269` (`getApiBase`, `VITE_API_BASE`, `localStorage prism_server_url`); raw fetch goes through `frontend/services/apiFetch.ts` which attaches session/media token only to own server. `run-web.sh`/`run-desktop.sh` export `PORT`, log `backend_rust/backend.log`, pid `backend_rust/backend.pid`, need `lsof`/`ss` + `curl`.
 - SQLite WAL `prism.db`; **schema created in `backend_rust/src/db.rs` `create_tables`, bump `CURRENT_SCHEMA_VERSION`, no migration files**; tests use `sqlite::memory:`. `*.db`, `*-wal`, `*-shm`, `*.key` (`.prism-vault.key`), `backend_rust/models/*`, `models/`, `uploads/`, `thumbnails/`, `backend_rust/luts/*` gitignored — local state, never commit.
 - Local AI in-process ONNX (`ort`); AI features flagged off by default; **models not in repo**, download to `backend_rust/models/`; `GPU_MODE`.

@@ -95,17 +95,18 @@ pub async fn pair_with_peer(
         }
     }
 
-    sqlx::query(
+    sqlx::query(&format!(
         r#"
         INSERT INTO sync_peers (peer_id, hostname, device_type, paired_at, status)
-        VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'paired')
+        VALUES (?, ?, ?, {now}, 'paired')
         ON CONFLICT(peer_id) DO UPDATE SET
             hostname = excluded.hostname,
             device_type = excluded.device_type,
-            paired_at = CURRENT_TIMESTAMP,
+            paired_at = {now},
             status = 'paired'
         "#,
-    )
+        now = crate::db::now()
+    ))
     .bind(&peer_id)
     .bind(&hostname)
     .bind(&device_type)
@@ -161,17 +162,18 @@ pub async fn handle_pair_request(
         payload.device_type.clone()
     };
 
-    sqlx::query(
+    sqlx::query(&format!(
         r#"
         INSERT INTO sync_peers (peer_id, hostname, device_type, paired_at, status)
-        VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'paired')
+        VALUES (?, ?, ?, {now}, 'paired')
         ON CONFLICT(peer_id) DO UPDATE SET
             hostname = excluded.hostname,
             device_type = excluded.device_type,
-            paired_at = CURRENT_TIMESTAMP,
+            paired_at = {now},
             status = 'paired'
         "#,
-    )
+        now = crate::db::now()
+    ))
     .bind(&payload.peer_id)
     .bind(&payload.hostname)
     .bind(&device_type)

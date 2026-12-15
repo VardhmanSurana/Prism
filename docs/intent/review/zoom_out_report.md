@@ -1,13 +1,15 @@
-# Zoom-Out Review: `docs/intent/media-graph.md`
+# Zoom-Out Review: `docs/intent/media-graph.md (removed)`
+
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
 
 Reviewed: lines 1–205 (full file). Altitude: architectural shape only.
 
-Sources checked: `backend_rust/src/routes/agent.rs`, `backend_rust/src/routes/utilities.rs`,
-`backend_rust/src/services/vector_index.rs`, `backend_rust/src/services/agent_search.rs`,
+Sources checked: `backend_rust/src/routes/agent.rs (removed)`, `backend_rust/src/routes/utilities.rs`,
+`backend_rust/src/services/vector_index.rs`, `backend_rust/src/services/agent_search.rs (removed)`,
 `backend_rust/src/services/llm_client.rs`, `backend_rust/src/db.rs`,
 `backend_rust/src/routes/explore.rs`, `backend_rust/src/routes/stories.rs`,
 `backend_rust/src/routes/mod.rs`, `frontend/App.tsx`,
-`frontend/components/layout/MainContent.tsx`, `frontend/components/AgentView/*`,
+`frontend/components/layout/MainContent.tsx`, `frontend/components/AgentView/*` (removed),
 `frontend/hooks/useBulkActions.ts`, `frontend/hooks/useSlideshow.ts`,
 `frontend/components/viewers/Lightbox.tsx`, `frontend/package.json`.
 
@@ -16,7 +18,7 @@ Sources checked: `backend_rust/src/routes/agent.rs`, `backend_rust/src/routes/ut
 The document has a clear shape — a view over existing data, with a legibility constraint, a
 focus/cluster model, and a stated non-goal list — and it is internally readable. But its
 foundation is wrong in a way that undermines most of what follows: the "agent" it builds on
-does not exist in the code. `routes/agent.rs` contains no tool-calling loop and no LLM call in
+does not exist in the code. `routes/agent.rs (removed)` contains no tool-calling loop and no LLM call in
 the retrieval path; the nine "search tools" named in §1 and §3 are a hardcoded literal array
 inside a progress chunk that reports them as `"executed"` regardless of what happened, while
 the actual retrieval is a `LIKE`-based SQL scan capped at 30 rows. On top of that, the
@@ -33,8 +35,8 @@ settled ground.
 **1. The "nine search tools" do not exist; the agent is a rule-based dispatcher, not an LLM
 agent. Lines 16–19, 132, 42.**
 §1 claims "the agent's nine search tools" as a reason no new inference is needed, and §3 lists
-"Agent + nine search tools | `routes/agent.rs` | Reuse. Tools are already graph traversals."
-In `routes/agent.rs` the nine tool names appear only inside a hardcoded progress chunk
+"Agent + nine search tools | `routes/agent.rs (removed)` | Reuse. Tools are already graph traversals."
+In `routes/agent.rs (removed)` the nine tool names appear only inside a hardcoded progress chunk
 (`agent.rs:396–407`), each emitted with `"status": "executed"`. No tool is dispatched, no
 tool-calling loop exists, and `llm_client.rs` exposes only `vision()` and an internal
 `chat_completions()` used for tagging and image interrogation — neither is reachable from the
@@ -63,7 +65,7 @@ never describes. This is a scope boundary that the two sections draw differently
 **3. The entity hubs the success criterion depends on are not in the database. Lines 16–19,
 21–22, 60–66, 182–184.**
 §1 says "Every input a graph needs is already computed and stored" and promises "photos plus
-the people/places/events connecting them". The `events` table exists (`db.rs:188`) but nothing
+the people/places/events connecting them". The `events` table exists (`backend_rust/src/db.rs:452`) but nothing
 in the backend ever inserts into it — there is no `INSERT INTO events` anywhere in
 `backend_rust/src`. The photo↔event join table does not exist: `explore.rs:444` and `:507`
 both carry the comment "event_photos table doesn't exist yet", while `stories.rs:36` queries
@@ -179,7 +181,7 @@ the same query.
 ### 🟢 Nit
 
 **12. A cited line range points at the wrong construct. Line 42.**
-"Populated photo set (retrieval path, `routes/agent.rs:482-488`)" — lines 482–488 are the
+"Populated photo set (retrieval path, `routes/agent.rs (removed)`)" — lines 482–488 are the
 `INSERT INTO agent_messages … photos_json` block. The populated-photo result chunk is at
 `agent.rs:474–479`. The citation range was not checked against the file it names, which is
 worth knowing given how much else in §3 rests on line-level claims.

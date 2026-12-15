@@ -1,6 +1,12 @@
+// Request handlers must not panic on user input: poisoned locks are
+// recovered and fallible response construction becomes a 500. Test code is
+// exempt via clippy.toml (`allow-unwrap-in-tests`).
+#![warn(clippy::unwrap_used)]
+
 pub mod admin;
 pub mod albums;
 pub mod auth;
+pub mod backups;
 pub mod capabilities;
 pub mod explore;
 pub mod google_import;
@@ -357,7 +363,7 @@ struct RateLimiter {
 impl RateLimiter {
     /// check - Performs sliding-window check with bounded bucket eviction.
     fn check(&self, key: &str, max_requests: usize, window: Duration) -> bool {
-        let mut buckets = self.buckets.lock().unwrap();
+        let mut buckets = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         if buckets.len() > 512 {
             buckets.retain(|_, deque| {
@@ -388,7 +394,7 @@ impl RateLimiter {
     /// Deliberately does not insert: a login that succeeds must not consume a
     /// failure slot.
     fn would_block(&self, key: &str, max_requests: usize, window: Duration) -> Option<Duration> {
-        let buckets = self.buckets.lock().unwrap();
+        let buckets = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         let deque = buckets.get(key)?;
         let live: usize = deque
@@ -404,7 +410,7 @@ impl RateLimiter {
 
     /// Note one failure/attempt, evicting stale buckets past 512 keys.
     fn record(&self, key: &str, window: Duration) {
-        let mut buckets = self.buckets.lock().unwrap();
+        let mut buckets = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         if buckets.len() > 512 {
             buckets.retain(|_, deque| {
@@ -1132,10 +1138,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/albums/smart/photos",
             get(albums::get_smart_album_photos_by_id),
         )
-        .route(
-            "/albums/smart/refresh",
-            post(albums::refresh_auto_albums),
-        )
+        .route("/albums/smart/refresh", post(albums::refresh_auto_albums))
         .route(
             "/albums/smart/reclassify",
             post(albums::reclassify_all_photos),
@@ -1190,6 +1193,8 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/explore/on-this-day", get(explore::explore_on_this_day))
         .route("/memories/today", get(memories::today))
         .route("/memories/hide", post(memories::hide))
+        .route("/memories/hidden", get(memories::hidden))
+        .route("/memories/restore", post(memories::restore))
         .route(
             "/explore/capture-activity",
             get(explore::explore_capture_activity),
@@ -1329,12 +1334,31 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             post(settings::generate_api_key),
         )
         .route("/settings/security/reveal", get(settings::reveal_api_key))
+        .route("/settings/embedding", get(settings::get_embedding_engine))
+        .route(
+            "/settings/embedding/reindex",
+            post(settings::reembed_library),
+        )
         .route(
             "/settings/webhooks",
             get(settings::list_webhooks).post(settings::create_webhook),
         )
         .route("/settings/webhooks/:id", delete(settings::delete_webhook))
         .route("/settings/webhooks/test", post(settings::test_webhooks))
+        .route(
+            "/backups/telegram",
+            get(backups::get_telegram_backup).put(backups::save_telegram_backup),
+        )
+        .route(
+            "/backups/telegram/test",
+            post(backups::test_telegram_backup),
+        )
+        .route("/backups/telegram/run", post(backups::run_telegram_backup))
+        .route(
+            "/backups/telegram/retry",
+            post(backups::retry_telegram_backup),
+        )
+        .route("/backups/telegram/status", get(backups::get_backup_status))
         .route("/utilities/duplicates", get(utilities::get_duplicates))
         .route("/utilities/blurry", get(utilities::get_blurry_photos))
         .route("/utilities/documents", get(utilities::get_document_photos))

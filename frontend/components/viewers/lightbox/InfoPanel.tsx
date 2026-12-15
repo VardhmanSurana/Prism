@@ -35,8 +35,9 @@ const formatFileSize = (bytes?: number | null): string => {
 };
 
 /**
- * Renders a 24x24 circular avatar cropped strictly to a person's face bbox
- * (falling back to the full thumbnail when no face box is available).
+ * Renders a square avatar for a person: if `src` is a full-photo `/thumbnail`
+ * fallback and `faceBoxJson` is provided, crops strictly to the face bbox;
+ * otherwise `src` is already a padded face crop and is rendered directly.
  */
 const FaceCropAvatar: React.FC<{
   src: string;
@@ -48,10 +49,11 @@ const FaceCropAvatar: React.FC<{
 }> = ({ src, alt, faceBoxJson, photoWidth, photoHeight, className = 'w-20 h-20 rounded-xl' }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [croppedReady, setCroppedReady] = useState(false);
+  const needsCanvasCrop = Boolean(faceBoxJson && src && /\/thumbnail(?:$|\?)/.test(src));
 
   useEffect(() => {
     setCroppedReady(false);
-    if (!faceBoxJson || !src) return;
+    if (!needsCanvasCrop || !faceBoxJson || !src) return;
     let parsed: { x: number; y: number; w: number; h: number } | null = null;
     try {
       const raw = JSON.parse(faceBoxJson);
@@ -116,18 +118,20 @@ const FaceCropAvatar: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [src, faceBoxJson, photoWidth, photoHeight]);
+  }, [src, faceBoxJson, photoWidth, photoHeight, needsCanvasCrop]);
 
   return (
     <div className={`relative overflow-hidden bg-black/30 shrink-0 ${className}`}>
-      <canvas
-        ref={canvasRef}
-        width={160}
-        height={160}
-        aria-label={alt}
-        className={`w-full h-full block ${croppedReady ? 'opacity-100' : 'opacity-0'}`}
-      />
-      {!croppedReady && (
+      {needsCanvasCrop && (
+        <canvas
+          ref={canvasRef}
+          width={160}
+          height={160}
+          aria-label={alt}
+          className={`w-full h-full block ${croppedReady ? 'opacity-100' : 'opacity-0'}`}
+        />
+      )}
+      {(!needsCanvasCrop || !croppedReady) && (
         <img
           src={src}
           alt={alt}

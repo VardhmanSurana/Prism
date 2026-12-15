@@ -266,7 +266,7 @@ pub async fn reset_library(
 
     // All DELETEs run in one transaction: a partial reset would leave dangling
     // rows (e.g. albums whose photos are already gone).
-    let mut tx = state.db.begin().await.map_err(|e| {
+    let mut tx = crate::db::begin_write(&state.db).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to begin reset transaction: {}", e),
@@ -463,9 +463,10 @@ pub async fn purge_folder(
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
-    let photos: Vec<(i64, String, Option<bool>)> = sqlx::query_as(
-        "SELECT id, path, is_locked FROM photos WHERE path = ? OR path LIKE ? ESCAPE '\\'",
-    )
+    let photos: Vec<(i64, String, Option<bool>)> = sqlx::query_as(&format!(
+        "SELECT id, path, is_locked FROM photos WHERE path = ? OR path {} ? ESCAPE '\\'",
+        crate::db::like()
+    ))
     .bind(&folder_prefix)
     .bind(format!("{}{}%", escaped, std::path::MAIN_SEPARATOR))
     .fetch_all(&state.db)
@@ -872,19 +873,31 @@ impl VaultRateLimiter {
 static VAULT_RATE_LIMITER: Mutex<VaultRateLimiter> = Mutex::new(VaultRateLimiter::new());
 
 pub fn check_vault_lockout() -> Result<(), Duration> {
-    VAULT_RATE_LIMITER.lock().unwrap().check_lockout()
+    VAULT_RATE_LIMITER
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .check_lockout()
 }
 
 pub fn record_vault_failure() {
-    VAULT_RATE_LIMITER.lock().unwrap().record_failure();
+    VAULT_RATE_LIMITER
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .record_failure();
 }
 
 pub fn record_vault_success() {
-    VAULT_RATE_LIMITER.lock().unwrap().record_success();
+    VAULT_RATE_LIMITER
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .record_success();
 }
 
 pub fn reset_vault_rate_limiter() {
-    VAULT_RATE_LIMITER.lock().unwrap().reset();
+    VAULT_RATE_LIMITER
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .reset();
 }
 
 /// POST /api/v1/settings/locked-folder/setup — Set up locked folder with passcode.
@@ -1020,13 +1033,17 @@ pub async fn lock_session(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     match payload.action.as_str() {
         "start" => {
-            sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('locked_folder_session_active', '1')")
+            sqlx::query(&crate::db::insert_replace(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('locked_folder_session_active', '1')",
+            ))
                 .execute(&state.db).await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(Json(json!({ "status": "success", "session_active": true })))
         }
         "end" | "stop" => {
-            sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('locked_folder_session_active', '0')")
+            sqlx::query(&crate::db::insert_replace(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('locked_folder_session_active', '0')",
+            ))
                 .execute(&state.db).await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(Json(
@@ -1204,7 +1221,7 @@ pub async fn create_webhook(
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let id = res.last_insert_rowid();
+    let id = crate::db::last_insert_id(&res);
 
     Ok(Json(json!({
         "status": "success",
@@ -1245,4 +1262,118 @@ pub async fn test_webhooks(State(state): State<Arc<AppState>>) -> Json<Value> {
         "status": "success",
         "message": "Test event dispatched to all configured webhooks."
     }))
+}
+
+// ─── Embedding engine ─────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct ReembedRequest {
+    /// Explicit opt-in: re-embedding discards every stored vector.
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+async fn embedding_counts(db: &crate::db::DbPool) -> (i64, i64) {
+    let embedded = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM photos WHERE embedding_blob IS NOT NULL",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+    let queued = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM background_jobs \
+         WHERE job_type = 'sequential_analysis' AND status IN ('pending', 'processing')",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+    (embedded, queued)
+}
+
+/// GET /api/v1/settings/embedding
+///
+/// Reports which embedding engine is active and whether each engine's weights
+/// are installed. The engine is chosen from what is on disk, so this is the
+/// place to see why SigLIP 2 might be running instead of EmbeddingGemma 2.
+pub async fn get_embedding_engine(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let (embedded, queued) = embedding_counts(&state.db).await;
+    Json(json!({
+        "engine": crate::services::embeddings::active_engine().as_str(),
+        "embeddinggemma2_installed": crate::services::embedding_gemma2::is_installed(),
+        "siglip2_installed": crate::services::siglip::is_installed(),
+        "embedded_photos": embedded,
+        "queued_jobs": queued,
+    }))
+}
+
+/// POST /api/v1/settings/embedding/reindex
+///
+/// Drops every stored embedding (vectors from different engines are not
+/// comparable), rebuilds the vector index, and re-queues analysis so the
+/// active engine regenerates them. Requires `{"confirm": true}`.
+pub async fn reembed_library(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ReembedRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    if !payload.confirm {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Pass confirm=true: existing embeddings will be discarded and regenerated.".to_string(),
+        ));
+    }
+
+    let engine = crate::services::embeddings::active_engine()
+        .as_str()
+        .to_string();
+
+    // Clearing and re-queueing happen in one transaction: a crash cannot leave
+    // photos without vectors and without a job to rebuild them.
+    let mut tx = crate::db::begin_write(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let cleared =
+        sqlx::query("UPDATE photos SET embedding_blob = NULL WHERE embedding_blob IS NOT NULL")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let queued = sqlx::query(
+        r#"
+        INSERT INTO background_jobs (photo_id, job_type, status)
+        SELECT p.id, 'sequential_analysis', 'pending'
+        FROM photos p
+        WHERE p.is_trash = 0
+          AND p.is_locked = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM background_jobs j
+              WHERE j.photo_id = p.id
+                AND j.job_type = 'sequential_analysis'
+                AND j.status IN ('pending', 'processing')
+          )
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Drop the persisted graph and rebuild the in-memory index from the now
+    // empty column, otherwise stale vectors keep answering semantic search.
+    crate::services::vector_index::clear_persisted_index(&state.config.models_dir);
+    if let Some(index) = crate::services::vector_index::get_vector_index() {
+        index.rebuild_from_db().await;
+    }
+
+    // Release both engines so the next job loads the active one cleanly.
+    crate::services::embeddings::unload();
+
+    Ok(Json(json!({
+        "engine": engine,
+        "cleared": cleared.rows_affected(),
+        "queued": queued.rows_affected(),
+    })))
 }

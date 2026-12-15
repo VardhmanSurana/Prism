@@ -34,4 +34,6 @@ export interface VideoPlayerProps {
   onEnded?: () => void;
   /** Hide player chrome for distraction-free slideshow viewing. */
   hideControls?: boolean;
+  /** Reports play/pause transitions so the parent can route arrow keys. */
+  onPlayingChange?: (playing: boolean) => void;
 }

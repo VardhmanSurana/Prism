@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { getApiBase, setApiBase } from '@/constants';
 import { clearCredentials } from '@/services/authTokens';
-import { useMobileStore } from '@/store/mobileStore';
+import { getOrCreatePeerId, useMobileStore } from '@/store/mobileStore';
 import { openWebFileObjectsDialog } from '@/platform';
 
 interface DiscoveredPeer {
@@ -45,7 +45,19 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
   const [isScanning, setIsScanning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  /** Human-readable name for this device in the server's peer list. */
+  const deviceHostname = () => {
+    if (typeof navigator === 'undefined') return 'mobile';
+    const platform = /Android/i.test(navigator.userAgent)
+      ? 'Android'
+      : /iPhone|iPad/i.test(navigator.userAgent)
+        ? 'iOS'
+        : 'device';
+    return `Prism ${platform}`;
+  };
+
   const {
+    pairingPin,
     autoBackupEnabled,
     backupOnWifiOnly,
     backupVideos,
@@ -96,17 +108,54 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
     }, 600);
   };
 
-  const handleApplyRemote = (targetUrl: string) => {
+  /**
+   * Pair with a remote Prism server, then connect to it.
+   *
+   * The backend records this device as a peer in `POST /api/v1/lan/pair/request`
+   * (and checks the PIN against its `lan_sync_pin` setting), so "paired" is only
+   * set once the server accepted the request. Merely typing a URL used to mark
+   * the device paired, which made the backup screen look ready against a server
+   * that had never heard of it.
+   */
+  const handleApplyRemote = async (targetUrl: string) => {
     const clean = targetUrl.trim().replace(/\/+$/, '');
     if (!clean) return;
+    setStatusMessage(`Pairing with ${clean}...`);
+    try {
+      const res = await fetch(`${clean}/api/v1/lan/pair/request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          peer_id: getOrCreatePeerId(),
+          hostname: deviceHostname(),
+          pin: pairingPin,
+          device_type: 'mobile',
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data?.accepted === false) {
+        setStatusMessage(`Pairing refused: ${data.error || 'check the PIN on the server'}`);
+        return;
+      }
+    } catch (e) {
+      setStatusMessage(
+        `Could not pair with ${clean} (${e instanceof Error ? e.message : String(e)}). Check the address and PIN.`
+      );
+      return;
+    }
     setApiBase(clean);
     if (clean !== currentUrl) clearCredentials();
     useMobileStore.getState().setServerUrl(clean);
     useMobileStore.getState().setPaired(true);
-    setStatusMessage(`Connecting to ${clean}... Reloading...`);
+    setStatusMessage(`Paired with ${clean}. Reloading...`);
     setTimeout(() => {
       window.location.reload();
     }, 600);
+  };
+
+  const handlePairClick = () => {
+    void handleApplyRemote(remoteUrl);
   };
 
   const handleBackupNow = async () => {
@@ -312,11 +361,21 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
                     className="flex-1 px-3.5 py-2 rounded-xl bg-black/40 border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-primary"
                   />
                   <button
-                    onClick={() => handleApplyRemote(remoteUrl)}
+                    onClick={handlePairClick}
                     className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
                   >
-                    Save
+                    Pair
                   </button>
+                </div>
+                <div className="flex gap-2 mt-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={pairingPin}
+                    onChange={(e) => useMobileStore.setState({ pairingPin: e.target.value })}
+                    placeholder="Pairing PIN shown on the server"
+                    className="flex-1 px-3.5 py-2 rounded-xl bg-black/40 border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-primary"
+                  />
                 </div>
               </div>
 

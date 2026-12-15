@@ -100,54 +100,56 @@ pub async fn setup_vault(
     };
 
     // Save configuration in settings
-    let mut tx = state
-        .db
-        .begin()
+    let mut tx = crate::db::begin_write(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    sqlx::query(
+    sqlx::query(&crate::db::insert_replace(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_initialized', 'true')",
-    )
+    ))
     .execute(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_salt', ?)")
-        .bind(&salt_b64)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_wrapped_key', ?)")
-        .bind(&wrapped_with_pw)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sqlx::query(
+    sqlx::query(&crate::db::insert_replace(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_salt', ?)",
+    ))
+    .bind(&salt_b64)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sqlx::query(&crate::db::insert_replace(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_wrapped_key', ?)",
+    ))
+    .bind(&wrapped_with_pw)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sqlx::query(&crate::db::insert_replace(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_recovery_wrapped_key', ?)",
-    )
+    ))
     .bind(&wrapped_recovery)
     .execute(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     if let Some(wrp) = &wrapped_escrow {
-        sqlx::query(
+        sqlx::query(&crate::db::insert_replace(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_enabled', 'true')",
-        )
+        ))
         .execute(&mut *tx)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sqlx::query(
+        sqlx::query(&crate::db::insert_replace(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_wrapped_key', ?)",
-        )
+        ))
         .bind(wrp)
         .execute(&mut *tx)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     } else {
-        sqlx::query(
+        sqlx::query(&crate::db::insert_replace(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('vault_escrow_enabled', 'false')",
-        )
+        ))
         .execute(&mut *tx)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

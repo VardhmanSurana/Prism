@@ -299,7 +299,7 @@ pub async fn download_shared_file(
             .header(header::CONTENT_TYPE, mime)
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(body)
-            .unwrap())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
     } else {
         // ponytail: Re-encode to WebP format in memory to produce a stripped, privacy-sanitized image payload.
         let (bytes, mime) = tokio::task::spawn_blocking(move || {
@@ -332,7 +332,7 @@ pub async fn download_shared_file(
             .header(header::CONTENT_TYPE, mime)
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(axum::body::Body::from(bytes))
-            .unwrap())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?)
     }
 }
 

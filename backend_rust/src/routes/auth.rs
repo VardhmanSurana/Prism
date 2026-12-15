@@ -325,7 +325,7 @@ pub async fn setup(
     let username = request.username.trim().to_string();
     let email = email_for(&username, request.email);
 
-    let mut tx = match state.db.begin().await {
+    let mut tx = match crate::db::begin_write(&state.db).await {
         Ok(tx) => tx,
         Err(e) => return server_error("setup_failed", &e.to_string()),
     };

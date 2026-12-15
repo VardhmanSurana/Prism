@@ -6,7 +6,7 @@ status: verified
 entity: `Photo.cull_status`/`rating`/`burst_group_id` columns only; culling feature removed
 checked: 2026-12-14
 branch: simplify @ f56fbc5
-cites: [backend_rust/src/models.rs:19, backend_rust/src/models.rs:79, backend_rust/src/models.rs:82, backend_rust/src/models.rs:85, backend_rust/src/db.rs:410, frontend/types.ts:53, frontend/types.ts:54]
+cites: [backend_rust/src/models.rs:19, backend_rust/src/models.rs:79, backend_rust/src/models.rs:82, backend_rust/src/models.rs:85, backend_rust/src/db.rs:650, backend_rust/src/db.rs:654, backend_rust/src/db.rs:658, frontend/types.ts:53, frontend/types.ts:54]
 ---
 
 # Cull
@@ -19,7 +19,7 @@ Columns kept on purpose: schema lives in `db.rs create_tables` with **no migrati
 
 ## Shape
 
-- `cull_status?` `models.rs:79`; `rating?` `:82`; `burst_group_id?` `:85`; `PHOTO_LIST_COLUMNS` `models.rs:19`; `ALTER TABLE` `db.rs:410` + indexes `idx_photos_cull_status`,`idx_photos_burst_group`; `frontend` `types.ts:53-54`. No route, no UI.
+- `cull_status?` `models.rs:79`; `rating?` `:82`; `burst_group_id?` `:85`; `PHOTO_LIST_COLUMNS` `models.rs:19`; `ALTER TABLE` `db.rs:650`,`:654`,`:658` + indexes `idx_photos_cull_status`,`idx_photos_burst_group`; `frontend` `types.ts:53-54`. No route, no UI.
 
 ## Connected to
 
@@ -42,4 +42,4 @@ Columns kept on purpose: schema lives in `db.rs create_tables` with **no migrati
 
 ## See
 
-- Source: `backend_rust/src/models.rs:79`, `backend_rust/src/db.rs:410`. Removal: commit `f56fbc5`.
+- Source: `backend_rust/src/models.rs:79`, `backend_rust/src/db.rs:650`. Removal: commit `f56fbc5`.

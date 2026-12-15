@@ -36,7 +36,7 @@ Required: one sentence (movement not nouns) · **Input → Movement → Output**
 
 ## `_index.md`
 
-**Generated** by `python -I _tools/index.py objects/<cluster>`. `_meta/graph.json` generated `python -I _tools/links.py --graph _meta/graph.json`.; one line per card + status; never hand-edit; rebuild after batch. `python -I _tools/links.py` verifies links + contract inputs; after restructure shows inside-tree refs resolve; outside consumers = owner's list.
+**Generated** by `python -I _tools/index.py objects/<cluster>`. `_meta/graph.json` generated `python -I _tools/links.py --graph _meta/graph.json`.; **it is JSONL, not one JSON document: one JSON object per line** (root, then each file and link); one line per card + status; never hand-edit; rebuild after batch. Known limitation: `links.py --graph` without a FILE argument raises `IndexError`, so always pass the output path. `python -I _tools/links.py` verifies links + contract inputs; after restructure shows inside-tree refs resolve; outside consumers = owner's list.
 
 ## Universes
 

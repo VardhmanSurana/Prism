@@ -1,6 +1,7 @@
 pub mod analyzers;
 pub mod auto_albums;
 pub mod auto_enhance;
+pub mod backup;
 pub mod capture_dates;
 pub mod denoise;
 pub mod depth;
@@ -15,9 +16,9 @@ pub mod hardware;
 pub mod image_decode;
 pub mod inference_slot;
 pub mod inpaint;
-pub mod memories;
 pub mod llm_client;
 pub mod llm_server;
+pub mod memories;
 pub mod ml_client;
 pub mod model_cache;
 pub mod model_manager;

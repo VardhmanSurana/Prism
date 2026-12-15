@@ -16,133 +16,184 @@ untouched suites (`mobileStore.test.ts`, `TransformPanel.test.tsx`).
 ## P0 — Security / data loss
 
 - [x] `A1` **Arbitrary file write in `upload_blob`** ✅
-  - `save_as_path` / `original_path` now go through `resolve_blob_target_path()` →
-    `safe_resolve_library_path`; rejects `..`/absolute escapes, sanitizes stems, allows only
-    media extensions. Tests cover traversal + extension rejection.
+  - `save_as_path` / `original_path` now go through `resolve_blob_target_path()`
+    (`backend_rust/src/routes/photos/upload.rs:80`) → `safe_resolve_library_path`
+    (`backend_rust/src/routes/photos/listing.rs:271`); rejects `..`/absolute escapes,
+    sanitizes stems, allows only media extensions. Tests cover traversal + extension rejection.
 - [x] `A1` **Arbitrary local file read via JSON upload** ✅
   - JSON uploads use `importer::import_file_checked()` /
-    `ensure_importable_media_path()`, which requires an allowed library root and an
-    importable media extension before indexing.
+    `ensure_importable_media_path()` (`backend_rust/src/services/importer.rs:99,130`), which
+    requires an allowed library root and an importable media extension before indexing.
 - [x] `A1` **Quick Look reads any path on disk** ✅
-  - Both `quicklook_info` and `quicklook_stream` call
-    `media_stream::ensure_streamable_path`; stream handler gained `State`.
+  - Both `quicklook_info` and `quicklook_stream` (`backend_rust/src/routes/quicklook.rs:107,212`)
+    call `media_stream::ensure_streamable_path`; stream handler gained `State`.
 - [x] `A1` **`/admin` sat outside the API-key middleware** ✅
-  - Superseded: `api_key_auth_layer` is gone entirely. One `auth_gate_layer` on the outer router
-    now covers `/admin` along with `/api/v1`, `/local`, `/transcode`, `/hls/playlist`, and
-    `/thumbnails` — deny-by-prefix, so a new root is open until it is added to `GATED_PREFIXES`
+  - Superseded: `api_key_auth_layer` is gone entirely. One `auth_gate_layer`
+    (`backend_rust/src/routes/mod.rs:969`, mounted at `:1584`) on the outer router now covers
+    `/admin` along with `/api/v1`, `/local`, `/transcode`, `/hls/playlist`, and `/thumbnails` —
+    deny-by-prefix via `GATED_PREFIXES` (`:630`), so a new root is open until it is added there
     and a test proves a remote peer 401s on it.
   - Closed: the `/thumbnails` `ServeDir` LAN exposure was accepted risk while credentials were a
     per-subtree opt-in; media now needs a session or a `?auth_token=`.
   - Still true: `safe_resolve_library_path` / `ensure_streamable_path` remain the second line of
-    defence, and `HOST` still defaults to `0.0.0.0` (LAN sync is a feature).
-- [x] `A1` **`llama-server` bound `0.0.0.0`** ✅ — now binds `127.0.0.1`.
+    defence, and `HOST` still defaults to `0.0.0.0` (`backend_rust/src/config.rs:27`; LAN sync is
+    a feature).
+- [x] `A1` **`llama-server` bound `0.0.0.0`** ✅ — now binds `127.0.0.1`
+  (`backend_rust/src/services/llm_server.rs:197-198`).
 - [x] `A3` **`restore_backup` could overwrite the live DB from an arbitrary path** ✅
-  - Restricts to canonical `backups/*.db`, runs `PRAGMA integrity_check`, refuses while jobs
-    are processing, checkpoints WAL, pauses the worker, returns `restart_required`.
-- [x] `A3` **`reset_library` ran 11 DELETEs with no transaction** ✅
-  - Single transaction, errors propagated, `VACUUM` after commit.
+  - `validate_backup_for_restore` (`backend_rust/src/routes/utilities.rs:1456`) restricts to a
+    canonical file directly inside `backups/`, runs `PRAGMA integrity_check`, refuses while jobs
+    are processing, checkpoints WAL, pauses the worker; handler (`:1548`) returns
+    `restart_required`.
+- [x] `A3` **`reset_library` ran its DELETEs with no transaction** ✅
+  - Single transaction over 13 DELETEs (`backend_rust/src/routes/settings.rs:258`), errors
+    propagated, `VACUUM` after commit.
 
 ## P1 — Broken features
 
-- [x] `A3` **Export contained zero albums/faces** ✅ — queries use real columns
-  (`albums.name/type/smart_type/cover_url/photo_count/metadata_json`, `faces.box_json`);
-  query errors propagate instead of `unwrap_or_default()`.
+- [x] `A3` **Export contained zero albums/faces** ✅ — `backend_rust/src/routes/library_export.rs`
+  queries use real columns (`albums.name/type/smart_type/cover_url/photo_count/metadata_json`,
+  `faces.box_json`); query errors propagate instead of `unwrap_or_default()`. (The
+  `/photos/export` handler in `routes/photos_ai.rs:779` is a separate path-listing endpoint.)
 - [x] `A4` **Favorite button targeted the selection, not the clicked photo** ✅
-  - `handleBulkFavorite(ids?: Set<string>)` defaults to `selectedIds`; prop types updated.
-- [x] `A4` **Photo stats froze after first load** ✅ — `isLoading` cleared in `finally`.
+  - `handleBulkFavorite(ids?: Set<string>)` (`frontend/hooks/useBulkActions.ts:169`) defaults to
+    `selectedIds`; prop types updated.
+- [x] `A4` **Photo stats froze after first load** ✅ — `isLoading` cleared in `finally`
+  (`frontend/hooks/useStats.ts:58`).
 - [x] `A4` **Import progress permanently idle** ✅
-  - `normalizeSyncStatus` maps `is_running/queue_size/processed_count` →
-    `is_scanning/total_files/processed_files/progress`.
+  - `normalizeSyncStatus` (`frontend/store/syncStore.ts:43`) maps `is_running/queue_size/processed_count`
+    → `is_scanning/total_files/processed_files/progress`.
 - [x] `A5` **Utilities maintenance buttons were placebo** ✅
   - Wired to `POST /settings/vacuum`, `POST /settings/clear-cache`, and
-    `GET/POST /settings/general` (GPU mode + proxy quality) with confirm + error surfaces.
-- [x] `A5` **Keyboard selection toggled twice** ✅ — `stopPropagation` on Space/Enter.
-- [x] `A5` **Grid rows ignored favorite/thumbnail changes** ✅ — memo comparator includes
-  `isFavorite`, `url`/hash, `isLocked`, caption.
+    `GET/POST /settings/general` (GPU mode + proxy quality) with confirm + error surfaces
+    (`frontend/components/utilities/UtilitiesView.tsx:161,183,208`).
+- [x] `A5` **Keyboard selection toggled twice** ✅ — `stopPropagation` on Space/Enter
+  (`frontend/components/PhotoGrid/PhotoItem.tsx:110-124`; `PhotoListItem.tsx` still lacks the
+  stopPropagation but is not a child of the grid's keydown handler).
+- [x] `A5` **Grid rows ignored favorite/thumbnail changes** ✅ — `PhotoGridRow` memo comparator
+  (`frontend/components/PhotoGrid/PhotoGridRow.tsx:67`) includes `isFavorite`, `url`/`hash`,
+  `isLocked`, caption.
 - [x] `A5` **Map date-range start thumb unreachable** ✅ — stacked inputs get
-  `pointer-events-none` (thumbs remain interactive).
+  `pointer-events-none` (`frontend/components/MapView/components/MapTemporalSlider.tsx:126,135`;
+  thumbs remain interactive).
 - [x] `A5` **Lightbox hotkeys fought focused controls** ✅ — ignores BUTTON,
-  `contentEditable`, and `role` widgets; `alert()` replaced with `ToastService`.
-- [x] `A5` **AISettings had no error state** ✅ — renders error + Retry.
-- [x] `A2` **UTF-8 panic in the worker task** ✅ — `chars().take(120)`.
-- [x] `A3` **UTF-8 panic in agent search** ✅ — `chars().take(30)`.
-- [x] `A3` **`is_favorite=false` ignored; `search` never bound** ✅ — both bound;
-  `search` routes through FTS trigram with LIKE fallback.
-- [>] **Realtime events are fake** — `/settings/events` emits a hardcoded status every 5 s;
-  `new_photo`, `photo_trashed`, `job_completed`, `reconnected` never fire.
+  `isContentEditable`, and `role` widgets (`frontend/components/viewers/Lightbox.tsx:491-493`);
+  `alert()` replaced with `ToastService`.
+- [x] `A5` **AISettings had no error state** ✅ — renders error + Retry
+  (`frontend/components/utilities/AISettings.tsx:175-187,225-236`).
+- [x] `A2` **UTF-8 panic in the worker task** ✅ — the truncation now lives in
+  `backend_rust/src/services/llm_client.rs:74` (`chars().take(120)`), the helper the worker's
+  analyzers call; no byte-slice truncation remains in `services/worker.rs`.
+- [x] `A3` **UTF-8 panic in agent search** ✅ (moot) — `/agent` routes were removed entirely;
+  no `chars().take(30)` remains in the tree.
+- [x] `A3` **`is_favorite=false` ignored; `search` never bound** ✅ — both bound
+  (`backend_rust/src/routes/photos/listing.rs:76-78`); `search` routes through FTS trigram with
+  LIKE fallback (`:106-128`).
+- [>] **Realtime events are fake** — `/settings/events`
+  (`backend_rust/src/routes/settings.rs:514`) emits a hardcoded status every 5 s;
+  `new_photo`, `photo_trashed`, `job_completed`, `reconnected` never fire from the server
+  (the frontend emits `reconnected`/`photo_trashed` locally).
   Deferred: needs a real broadcast bus (backend `tokio::sync::broadcast` + emit points in
   routes/worker). Separate feature-sized change.
-- [>] **Video editor text/overlays never render in preview or export**, and overlay clips are
-  added to `tracks[0]` (may be the video track).
-  Deferred: requires a renderer (canvas/WebCodecs) + dedicated overlay track.
-- [>] **CLI broken commands** — `prism export` sends a rejected payload, `prism config` wipes
-  other settings, `prism import` never indexes.
+- [x] **Video editor text/overlays never render in preview or export** ✅
+  - Preview draws active overlays on a 2D canvas (`frontend/components/Editor/VideoEditor/PreviewArea.tsx:61,103,694`);
+    export renders text via `drawtext` and stickers via PNG overlay
+    (`backend_rust/src/services/video_export.rs:1587-1629`). Overlays are a dedicated
+    `overlays` lane, not `tracks[0]` (`store/nle/types.ts`, `Timeline.tsx` lanes
+    `spine`/`overlays`/`audio`).
+- [>] **CLI broken commands** — `prism export` sends `{album_id, output_dir}` to
+  `POST /api/v1/photos/export` (`backend_rust/src/routes/photos_ai.rs:779`), which requires
+  `photo_ids`; `prism config key value` posts `{key: value}` to `/settings/general`, which
+  replaces the whole stored `general_settings` blob (`backend_rust/src/routes/settings.rs:132`);
+  `prism import` only calls `/photos/expand-directory` and never indexes (`cli/src/main.rs:545`).
   Deferred: needs product decisions on CLI semantics.
 
 ## P2 — Data integrity & scheduler correctness
 
 - [x] `A2` **Analyzers reported success after failed DB writes** ✅ — write results are
-  propagated; SigLIP inserts into HNSW only after the UPDATE succeeds; face inserts are
-  transactional.
+  propagated (`backend_rust/src/services/analyzers/siglip.rs:70-88`); SigLIP inserts into HNSW
+  only after the UPDATE succeeds; face inserts are transactional
+  (`backend_rust/src/services/analyzers/face.rs:92,120`).
 - [x] `A2` **`ocr_attempted_at` stamped on transient failure** ✅ — stamped only on
-  success/no-text; failures stay retryable (bounded by `MAX_RETRIES`).
-- [x] `A2` **Head-of-line blocking** ✅ — batch-fetch 20 candidates, plan each, run the first
-  runnable; a throttled job no longer blocks lower-priority work.
-- [x] `A2` **Job claim not atomic** ✅ — `UPDATE ... WHERE id = ? AND status = 'pending'`;
-  zero rows → skip.
+  success/no-text (`backend_rust/src/services/analyzers/ocr_bbox.rs:59,81,104`); failures stay
+  retryable (bounded by `MAX_RETRIES`).
+- [x] `A2` **Head-of-line blocking** ✅ — batch-fetch 20 candidates
+  (`backend_rust/src/services/worker.rs:877`), plan each, run the first runnable; a throttled job
+  no longer blocks lower-priority work.
+- [x] `A2` **Job claim not atomic** ✅ — `UPDATE ... WHERE id = ? AND status = 'pending'`
+  (`backend_rust/src/services/worker.rs:1209`); zero rows → skip.
 - [x] `A2` **Retry backoff clobbered `created_at`** ✅ — additive `next_attempt_at` column
-  (`.ok()` migration), fetch gates/orders on `COALESCE(next_attempt_at, created_at)`;
-  a trigger clears the backoff on manual retry.
-- [x] `A2` **`update_stage` keyed on `photo_id`** ✅ — now keyed on job id; new test.
+  (`.ok()` migration), fetch gates/orders on `COALESCE(next_attempt_at, created_at)`
+  (`backend_rust/src/services/worker.rs:1150-1153`); a trigger clears the backoff on manual
+  retry (`backend_rust/src/db.rs:787`).
+- [x] `A2` **`update_stage` keyed on `photo_id`** ✅ — now keyed on job id
+  (`backend_rust/src/services/worker.rs:1303`); test at `:1680`.
 - [x] `A2` **Florence-2 ran blocking decode on the async runtime** ✅ — uses
-  `caption_async` / `detect_async`.
+  `caption_async` / `detect_async` (`backend_rust/src/services/florence2.rs:577,616`).
 - [>] **HNSW index drifts from SQLite** — max-id watermark misses backfilled older photos;
-  deletes never remove vectors. Deferred: needs full reconciliation on load + tombstone policy.
-- [>] **ONNX sessions pinned to CPU** — `is_busy_sync()` is checked while the inference slot
-  is already held. Deferred: changes slot semantics; needs benchmarking.
+  deletes never remove vectors (`backend_rust/src/services/vector_index.rs:132-147`). Deferred:
+  needs full reconciliation on load + tombstone policy.
+- [>] **ONNX sessions pinned to CPU** — `is_busy_sync()`
+  (`backend_rust/src/services/inference_slot.rs:68`) is checked from `build_tier1_session`
+  (`backend_rust/src/services/onnx_helper.rs:138`) while the inference slot may already be held.
+  Deferred: changes slot semantics; needs benchmarking.
 
 ## P3 — Performance
 
 - [x] `A3` **`background-jobs/status` rescanned photos every poll** ✅ — derived counts are
-  cached for 2 s on `AppState.background_counts_cache` (per-database, so tests stay isolated);
+  cached for 2 s on `AppState.background_counts_cache`
+  (`backend_rust/src/routes/utilities.rs:809-816,876`; per-database, so tests stay isolated);
   one scheduler snapshot feeds the whole payload.
-- [x] `A5` **Map rebuilt every marker/cluster each ~100 ms** ✅ — throttled to 250 ms;
-  `savingPhotoIds` no longer recreates marker geometry.
-- [x] `A5` **PhotoGrid corner-radius logic inverted** ✅.
-- [>] **NLE editor re-renders at 60 fps** — whole-store subscriptions while the playhead
-  moves. Deferred: selector refactor across the editor; needs careful playback testing.
-- [>] **Lightbox filmstrip mounts all photos.** Deferred: virtualization. The second half of this
-  item — 92 `fetch(API_BASE…)` sites bypassing the API-key header — is closed: one install-time
-  `window.fetch`/`EventSource` wrapper (`services/apiFetch.ts`) attaches credentials for our own
-  URLs, so no call site needed editing.
+- [x] `A5` **Map rebuilt every marker/cluster each ~100 ms** ✅ — throttled to 250 ms
+  (`frontend/components/MapView/index.tsx:341`); `savingPhotoIds` no longer recreates marker
+  geometry (`:260`).
+- [x] `A5` **PhotoGrid corner-radius logic inverted** ✅
+  (`frontend/components/PhotoGrid/PhotoItem.tsx:51-54`).
+- [x] **NLE editor re-renders at 60 fps** ✅ (selector refactor done) — every one of the 99
+  `useNLEStore` reads in the editor uses a selector; no whole-store subscriptions remain
+  (`frontend/store/nleStore.ts` is sliced into project/timeline/playback/ui/history/actions).
+- [x] **Lightbox filmstrip mounts all photos.** ✅ The filmstrip now renders a window of ±80
+  items with spacer placeholders (`frontend/components/viewers/lightbox/Filmstrip.tsx:15,30-39`).
+  The second half of this item — `fetch(API_BASE…)` sites bypassing the API-key header (now 199
+  sites) — is closed: one install-time `window.fetch`/`EventSource` wrapper
+  (`frontend/services/apiFetch.ts`) attaches credentials for our own URLs, so no call site
+  needed editing.
 - [>] **`PROXY_QUALITY` is stored but never consumed** — the Utilities select offers
-  ProRes/HEVC/AV1 while `video_proxy` is H.264-only with a caller-supplied height. Deferred:
-  either wire encoder selection through `run_ffmpeg_with_encoder` or trim the option list;
-  needs a product decision on supported codecs.
+  ProRes/HEVC/AV1 while `video_proxy` is H.264-only with a caller-supplied height
+  (`backend_rust/src/services/video_proxy.rs:614`); no backend code reads `PROXY_QUALITY`.
+  Deferred: either wire encoder selection through `run_ffmpeg_with_encoder` or trim the option
+  list; needs a product decision on supported codecs.
 
 ## P4 — Dead / duplicate code
 
 - [x] `A3` **Duplicate job-control endpoints** ✅ — `/jobs` and `/utilities` both delegate to
-  `pause_worker` / `resume_worker`; `resume_background_jobs` now returns `paused: false`.
+  `pause_worker` / `resume_worker` (`backend_rust/src/routes/jobs.rs:306,322`);
+  `resume_background_jobs` now returns `paused: false`
+  (`backend_rust/src/routes/utilities.rs:1139-1142`).
 - [x] `A3` **`total_enqueued` never incremented** ✅ — field removed; queue/completed/failed
   figures are derived from `background_jobs`, with a comment explaining why.
 - [x] `A2` **`enqueue_video_proxy_if_needed` dead; `video_proxy` jobs never fetched** ✅ —
-  function removed (proxy generation runs on demand via `video_proxy::start_or_reuse`).
+  function removed (proxy generation runs on demand via `video_proxy::start_or_reuse`,
+  `backend_rust/src/services/video_proxy.rs:299`).
 - [x] `A2` **Stale stage aliases / unknown stages silently succeeded** ✅ — unknown stages now
-  fail with a warning; `thumbnail` alias remains only for pause-control compatibility.
-- [>] Unused deps (`chrono` in CLI, `framer-motion` at root); dead `agent_planner` module.
+  fail with a warning (`backend_rust/src/services/worker.rs:1263-1271`); `thumbnail` alias
+  remains only for pause-control compatibility (`:685`).
+- [>] Unused deps (`chrono` in `cli/Cargo.toml:19` though unused by `cli/src`; `framer-motion`
+  declared at root but imported by `frontend/`). The dead `agent_planner` module is gone.
 
 ## Docs / tests
 
-- [x] `A0` **Pipeline docs stale** ✅ — `docs/ARCHITECTURE.md` and
-  `docs/PRISM_MASTER_SPECIFICATION.md` now describe `sequential_analysis` =
+- [x] `A0` **Pipeline docs stale** ✅ — `docs/ARCHITECTURE.md:191-204` and
+  `docs/PRISM_MASTER_SPECIFICATION.md:356-373` now describe `sequential_analysis` =
   siglip/face/ocr_bbox vs `ai_caption` = vision/florence2, `next_attempt_at` backoff, batch
-  planning/atomic claim, and `GPU_MODE=auto`. `AGENTS.md` and `README.md` env tables updated.
+  planning/atomic claim, and `GPU_MODE=auto`. `AGENTS.md` and `README.md:144` env tables updated.
 - [x] `A2` **Worker test gaps** ✅ — coverage for atomic claim, backoff/created_at,
-  manual-retry trigger, `update_stage` keying, unknown-stage failure, no-work vs unavailable
-  planning, and caption-pipeline isolation/idempotency.
-- [>] `docs/QUICK_LOOK.md` promises <80 ms cold start but the launcher boots the backend +
-  Vite; `scripts/prism-view` passes file args to the browser.
+  manual-retry trigger, `update_stage` keying (`backend_rust/src/services/worker.rs:1680`),
+  unknown-stage failure (`:1763`), no-work vs unavailable planning, and caption-pipeline
+  isolation/idempotency.
+- [>] `docs/QUICK_LOOK.md` promises <80 ms cold start (`docs/QUICK_LOOK.md:9`) but the launcher
+  boots the backend + Vite (`scripts/prism-view:26-55`) and `scripts/prism-view` passes file
+  args to the browser (`"$@"`).
 
 ---
 

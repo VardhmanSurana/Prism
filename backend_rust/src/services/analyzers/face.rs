@@ -89,7 +89,7 @@ impl Analyzer for FaceAnalyzer {
                 }
                 // All-or-nothing: a partially written face set would leave the
                 // photo looking scanned (`has_faces`) with missing detections.
-                let mut tx = match db.begin().await {
+                let mut tx = match crate::db::begin_write(db).await {
                     Ok(tx) => tx,
                     Err(e) => {
                         warn!(
@@ -100,9 +100,9 @@ impl Analyzer for FaceAnalyzer {
                     }
                 };
                 for face in &faces {
-                    if let Err(e) = sqlx::query(
+                    if let Err(e) = sqlx::query(&crate::db::insert_ignore(
                         "INSERT OR IGNORE INTO faces (photo_id, confidence, box_json, embedding_json) VALUES (?, ?, ?, ?)"
-                    )
+                    ))
                     .bind(photo_id)
                     .bind(face.confidence)
                     .bind(&face.box_json)

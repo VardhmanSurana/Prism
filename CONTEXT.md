@@ -1,6 +1,6 @@
 # Prism — ICM context (safe overlay)
 
-**What:** privacy-first local-first photo/video library; app repo. **ICM restructure = safe non-destructive overlay; no app source moved; no facts restated; no secrets.** Source wins; current worktree (dirty `M/D/??`) not clean `main @96e6d92`. 
+**What:** privacy-first local-first photo/video library; app repo. **ICM restructure = safe non-destructive overlay; no app source moved; no facts restated; no secrets.** Source wins; current worktree (dirty `M/D/??`, 34 files) at `99b1914`, not a clean tree. 
 
 **Entry:** root `AGENTS.md` + this `CONTEXT.md` + `README`; `map/AGENTS.md`. **Route by task:** app→`frontend/`/`backend_rust/`, CLI→`cli/`, Docker→`prism-server/`, design→`DESIGN`,`PRODUCT`,`docs`, changes→`map/effects/CONTEXT.md`, orientation→`map/`. 
 

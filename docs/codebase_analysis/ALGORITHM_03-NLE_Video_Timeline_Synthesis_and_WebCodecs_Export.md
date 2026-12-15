@@ -1,5 +1,7 @@
 # Algorithm Deep Dive: NLE Video Timeline Synthesis & Export Pipeline
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ALGORITHM_03-NLE_Video_Timeline_Synthesis_and_WebCodecs_Export.md  
 > **Module**: Non-Linear Video Editor (NLE) & Multi-Track Synthesis Engine  
 > **Source Files**: `backend_rust/src/routes/nle.rs`, `frontend/types/nle.ts`, `frontend/store/nleStore.ts`  
@@ -47,8 +49,8 @@ Track 3 (Audio Music)    │ [Clip C: f_start=0, dur=240, Ducked]─────
 ```
 
 **Code Evidence**:
-- [VERIFY: frontend/types/nle.ts:8-10] - Project dimensions and FPS (`width`, `height`, `fps`).
-- [VERIFY: frontend/types/nle.ts:71-75] - Clip temporal bounds (`startFrame`, `durationFrames`, `inPoint`, `outPoint`).
+- [VERIFY: frontend/types/nle.ts:263-265] - Project dimensions and FPS (`width`, `height`, `fps`).
+- [VERIFY: frontend/types/nle.ts:71-75 (removed)] - Clip temporal bounds (`startFrame`, `durationFrames`, `inPoint`, `outPoint`).
 
 ---
 
@@ -83,8 +85,8 @@ With:
 - $a_y = 1 - 3 y_2 + 3 y_1$
 
 **Code Evidence**:
-- [VERIFY: frontend/types/nle.ts:50-55] - `BezierCP` definition (`x1, y1, x2, y2`).
-- [VERIFY: frontend/types/nle.ts:57-62] - `Keyframe` struct definition.
+- [VERIFY: frontend/types/nle.ts:50-55 (removed)] - `BezierCP` definition (`x1, y1, x2, y2`).
+- [VERIFY: frontend/types/nle.ts:57-62 (removed)] - `Keyframe` struct definition.
 
 ---
 
@@ -116,7 +118,7 @@ For clip transforms, the 2D affine transformation matrix $\mathbf{M} \in \mathbb
 
 $$\mathbf{M} = \begin{pmatrix} \cos(\theta) & -\sin(\theta) & x \\ \sin(\theta) & \cos(\theta) & y \\ 0 & 0 & 1 \end{pmatrix} \begin{pmatrix} s_x & 0 & 0 \\ 0 & s_y & 0 \\ 0 & 0 & 1 \end{pmatrix}$$
 
-**Code Evidence**: [VERIFY: frontend/types/nle.ts:39-46] - `ClipTransform` definition (`x, y, scaleX, scaleY, rotation, opacity`).
+**Code Evidence**: [VERIFY: frontend/types/nle.ts:94-101] - `ClipTransform` definition (`x, y, scaleX, scaleY, rotation, opacity`).
 
 ---
 
@@ -135,14 +137,14 @@ The waveform array is normalized against global maximum $p_{\max} = \max(0.001, 
 
 $$\hat{p}_j = \frac{p_j}{p_{\max}} \in [0.0, 1.0]$$
 
-**Code Evidence**: [VERIFY: backend_rust/src/routes/nle.rs:484-500]
+**Code Evidence**: [VERIFY: backend_rust/src/routes/nle.rs:530-546]
 
 #### 1.5.2 Audio Ducking Attenuation
 When background music coexists with active spoken dialogue or voiceover on another track, the music volume $V_{\text{music}}$ is automatically attenuated by ducking gain $G_{\text{duck}} \in [-24\text{ dB}, -6\text{ dB}]$:
 
 $$V_{\text{ducked}}(t) = V_{\text{music}} \cdot 10^{\frac{G_{\text{duck}}}{20}}$$
 
-**Code Evidence**: [VERIFY: frontend/types/nle.ts:114-118] - `ClipAudioDucking` interface.
+**Code Evidence**: [VERIFY: frontend/types/nle.ts:45-49] - `ClipAudioDucking` interface.
 
 ---
 
@@ -150,14 +152,14 @@ $$V_{\text{ducked}}(t) = V_{\text{music}} \cdot 10^{\frac{G_{\text{duck}}}{20}}$
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 1: Project Creation & Timeline Initialization          │ [VERIFY: backend_rust/src/routes/nle.rs:89]
+│ Step 1: Project Creation & Timeline Initialization          │ [VERIFY: backend_rust/src/routes/nle.rs:107]
 │ - POST /api/v1/nle/projects                                 │
 │ - Sets width=1920, height=1080, fps=30                      │
 │ - Stores empty TimelineState JSON into SQLite               │
 └──────────────────────────────┬──────────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 2: Media Asset Import & Audio Peak Extraction          │ [VERIFY: backend_rust/src/routes/nle.rs:470-501]
+│ Step 2: Media Asset Import & Audio Peak Extraction          │ [VERIFY: backend_rust/src/routes/nle.rs:516-547]
 │ - Client requests audio peaks for imported video            │
 │ - FFmpeg extracts 44.1kHz f32le mono audio stream           │
 │ - Downsamples samples into 200 normalized peaks             │
@@ -165,21 +167,21 @@ $$V_{\text{ducked}}(t) = V_{\text{music}} \cdot 10^{\frac{G_{\text{duck}}}{20}}$
 └──────────────────────────────┬──────────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 3: Interactive Playhead Scrubbing & Preview Rendering  │ [VERIFY: backend_rust/src/routes/nle.rs:504-534]
+│ Step 3: Interactive Playhead Scrubbing & Preview Rendering  │ [VERIFY: backend_rust/src/routes/nle.rs:550-580]
 │ - Client requests frame preview at time t                   │
 │ - Backend runs: ffmpeg -ss {t} -i {src} -frames:v 1 preview │
 │ - Delivers temporary JPEG frame to UI player canvas         │
 └──────────────────────────────┬──────────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 4: Multi-Track Timeline Composition                    │ [VERIFY: frontend/store/nle/timelineStore.ts:1]
+│ Step 4: Multi-Track Timeline Composition                    │ [VERIFY: frontend/store/nle/timelineStore.ts:1 (removed)]
 │ - React canvas composites tracks in z-index order           │
 │ - Evaluates active clips at playheadPosition                │
 │ - Solves cubic Bézier keyframes for dynamic transforms      │
 └──────────────────────────────┬──────────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 5: Final Export Compilation & FFmpeg Filter Graph      │ [VERIFY: backend_rust/src/routes/nle.rs:537-550]
+│ Step 5: Final Export Compilation & FFmpeg Filter Graph      │ [VERIFY: backend_rust/src/routes/nle.rs:579-592]
 │ - Parses TimelineState JSON containing all tracks & clips   │
 │ - Builds FFmpeg -filter_complex graph                       │
 │ - Applies trims, scaling, overlays, volume EQ, and mixing   │
@@ -194,7 +196,7 @@ $$V_{\text{ducked}}(t) = V_{\text{music}} \cdot 10^{\frac{G_{\text{duck}}}{20}}$
 ### 3.1 Data Model: `frontend/types/nle.ts`
 
 ```typescript
-// [VERIFY: frontend/types/nle.ts:5-25]
+// [VERIFY: frontend/types/nle.ts:5-25 (removed)]
 export interface NLEProject {
   id: number;
   name: string;
@@ -224,7 +226,7 @@ export interface TimelineState {
 ### 3.2 Audio Waveform Extraction: `extract_audio_peaks`
 
 ```rust
-// [VERIFY: backend_rust/src/routes/nle.rs:471-501]
+// [VERIFY: backend_rust/src/routes/nle.rs:517-547]
 pub async fn extract_audio_peaks(
     Json(payload): Json<AudioPeaksRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -271,7 +273,7 @@ pub async fn extract_audio_peaks(
 ### 3.3 Deterministic Frame Preview: `render_preview`
 
 ```rust
-// [VERIFY: backend_rust/src/routes/nle.rs:504-534]
+// [VERIFY: backend_rust/src/routes/nle.rs:550-580]
 pub async fn render_preview(
     State(_state): State<Arc<AppState>>,
     Json(payload): Json<Value>,
@@ -312,7 +314,7 @@ pub async fn render_preview(
 ### 3.4 FFmpeg Export Filter Graph Compilation: `export_project`
 
 ```rust
-// [VERIFY: backend_rust/src/routes/nle.rs:537-550]
+// [VERIFY: backend_rust/src/routes/nle.rs:579-592]
 pub async fn export_project(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -357,8 +359,8 @@ pub async fn export_project(
 
 ## 6. Verification Checklist
 
-- [x] Frame quantization formulas verified against `frontend/types/nle.ts:8-10, 71-75`.
-- [x] Cubic Bézier control points verified against `frontend/types/nle.ts:50-55`.
-- [x] Audio peak downsampling and normalization verified against `backend_rust/src/routes/nle.rs:484-500`.
-- [x] Fast seek frame preview logic verified against `backend_rust/src/routes/nle.rs:504-534`.
-- [x] Project export filter graph compilation verified against `backend_rust/src/routes/nle.rs:537-550`.
+- [x] Frame quantization formulas verified against `frontend/types/nle.ts:263-265, 71-75`.
+- [x] Cubic Bézier control points verified against `frontend/types/nle.ts:50-55 (removed)`.
+- [x] Audio peak downsampling and normalization verified against `backend_rust/src/routes/nle.rs:530-546`.
+- [x] Fast seek frame preview logic verified against `backend_rust/src/routes/nle.rs:550-580`.
+- [x] Project export filter graph compilation verified against `backend_rust/src/routes/nle.rs:579-592`.

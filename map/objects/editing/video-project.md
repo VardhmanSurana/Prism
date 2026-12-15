@@ -19,7 +19,7 @@ NLE multi-track project; `name`,`cover_photo_id`,`width`,`height`,`fps`,`status`
 
 ## Shape
 
-- `video_projects` `id`,`uuid`,`name`,`cover_photo_id`,`width`,`height`,`fps`,`status`,`project_json`,`created_at`,`updated_at`. `routes/nle` `find_project_by_id_or_uuid`,`list_projects`,`create_project`,`get_project`,`update_project`,`delete_project`,`is_ffmpeg_installed`,`probe_video`,`generate_proxy_video`,`get_proxy_status`,`keyer`,`stream`,`thumbnail_strip`,`get_timeline_thumbnails`. `nleStore`. 
+- `video_projects` `id`,`uuid`,`name`,`cover_photo_id`,`width`,`height`,`fps`,`status`,`project_json`,`created_at`,`updated_at`. `routes/nle` `find_project_by_id_or_uuid`,`list_projects`,`create_project`,`get_project`,`update_project`,`delete_project`,`is_ffmpeg_installed` (`backend_rust/src/routes/nle.rs:353`),`probe_video`,`generate_proxy_video`,`get_proxy_status`,`keyer`,`stream_video` (`backend_rust/src/routes/nle.rs:578`),`thumbnail_strip`,`get_timeline_thumbnails`. `nleStore`. 
 
 ## Connected to
 

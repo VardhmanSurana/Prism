@@ -447,14 +447,15 @@ pub async fn fused_search(
     // scanning every photo row; photos_fts only mirrors searchable columns,
     // so trash/locked filtering happens on the joined photos row.
     let text_ids: Vec<i64> = if use_fts {
-        sqlx::query_scalar(
+        sqlx::query_scalar(&format!(
             "SELECT p.id FROM photos p JOIN photos_fts f ON f.rowid = p.id \
              WHERE p.is_trash = 0 AND p.is_locked = 0 AND (\
-             f.filename LIKE ? ESCAPE '\\' OR f.caption LIKE ? ESCAPE '\\' \
-             OR f.ai_summary LIKE ? ESCAPE '\\' OR f.auto_tags LIKE ? ESCAPE '\\' \
-             OR f.ocr_text LIKE ? ESCAPE '\\') \
+             f.filename {like} ? ESCAPE '\\' OR f.caption {like} ? ESCAPE '\\' \
+             OR f.ai_summary {like} ? ESCAPE '\\' OR f.auto_tags {like} ? ESCAPE '\\' \
+             OR f.ocr_text {like} ? ESCAPE '\\') \
              ORDER BY p.date_taken DESC, p.id DESC LIMIT ?",
-        )
+            like = crate::db::like()
+        ))
         .bind(&escaped)
         .bind(&escaped)
         .bind(&escaped)
@@ -465,13 +466,14 @@ pub async fn fused_search(
         .await
         .unwrap_or_default()
     } else {
-        sqlx::query_scalar(
+        sqlx::query_scalar(&format!(
             "SELECT id FROM photos WHERE is_trash = 0 AND is_locked = 0 AND (\
-             filename LIKE ? ESCAPE '\\' OR caption LIKE ? ESCAPE '\\' \
-             OR ai_summary LIKE ? ESCAPE '\\' OR auto_tags LIKE ? ESCAPE '\\' \
-             OR ocr_text LIKE ? ESCAPE '\\') \
+             filename {like} ? ESCAPE '\\' OR caption {like} ? ESCAPE '\\' \
+             OR ai_summary {like} ? ESCAPE '\\' OR auto_tags {like} ? ESCAPE '\\' \
+             OR ocr_text {like} ? ESCAPE '\\') \
              ORDER BY date_taken DESC, id DESC LIMIT ?",
-        )
+            like = crate::db::like()
+        ))
         .bind(&escaped)
         .bind(&escaped)
         .bind(&escaped)
@@ -824,7 +826,7 @@ async fn derived_background_counts(state: &AppState) -> BackgroundDerivedCounts 
             .unwrap_or(0);
 
     let clip_done: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0 AND embedding IS NOT NULL AND embedding != ''"
+        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0 AND embedding_blob IS NOT NULL"
     )
     .fetch_one(&state.db)
     .await
@@ -1389,10 +1391,11 @@ pub async fn export_backup(
         })?;
 
     // PRAGMA quick_check to verify database integrity
-    let integrity_check: String = sqlx::query_scalar("PRAGMA quick_check;")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or_else(|_| "error".to_string());
+    let integrity_check: String =
+        sqlx::query_scalar(crate::db::Dialect::current().quick_check_stmt())
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or_else(|_| "error".to_string());
 
     let size_bytes = fs::metadata(&abs_backup_path)
         .map(|m| m.len() as i64)
@@ -1712,7 +1715,7 @@ pub async fn create_external_location(
         )
     })?;
 
-    let id = result.last_insert_rowid();
+    let id = crate::db::last_insert_id(&result);
 
     Ok(Json(json!({
         "status": "success",

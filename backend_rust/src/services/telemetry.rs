@@ -88,7 +88,7 @@ impl TelemetryService {
         .await?;
 
         let event = TelemetryEvent {
-            id: Some(result.last_insert_rowid()),
+            id: Some(crate::db::last_insert_id(&result)),
             source: source.to_string(),
             session_id: session_id.map(|s| s.to_string()),
             event_type: event_type.to_string(),
@@ -103,7 +103,7 @@ impl TelemetryService {
         // Broadcast to SSE subscribers (ignore if no subscribers)
         let _ = self.broadcast_tx.send(event);
 
-        Ok(result.last_insert_rowid())
+        Ok(crate::db::last_insert_id(&result))
     }
 
     /// Log a batch of telemetry events within a single database transaction
@@ -124,7 +124,7 @@ impl TelemetryService {
             return Ok(0);
         }
 
-        let mut tx = self.db.begin().await?;
+        let mut tx = crate::db::begin_write(&self.db).await?;
         let mut count = 0i64;
 
         for (source, session_id, event_type, component, action, metadata, status, duration_ms) in
@@ -152,7 +152,7 @@ impl TelemetryService {
                 Ok(res) => {
                     count += 1;
                     let event = TelemetryEvent {
-                        id: Some(res.last_insert_rowid()),
+                        id: Some(crate::db::last_insert_id(&res)),
                         source,
                         session_id,
                         event_type,

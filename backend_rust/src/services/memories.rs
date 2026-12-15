@@ -306,11 +306,30 @@ pub async fn memory_for(db: &SqlitePool, day: NaiveDate) -> Option<Memory> {
 
 /// hide_memory - Never show this memory again.
 pub async fn hide_memory(db: &SqlitePool, key: &str) -> Result<(), String> {
-    sqlx::query("INSERT OR IGNORE INTO memory_hidden (key) VALUES (?)")
-        .bind(key)
+    sqlx::query(&crate::db::insert_ignore(
+        "INSERT OR IGNORE INTO memory_hidden (key) VALUES (?)",
+    ))
+    .bind(key)
+    .execute(db)
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// hidden_count - How many memories the user has hidden.
+pub async fn hidden_count(db: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM memory_hidden")
+        .fetch_one(db)
+        .await
+        .unwrap_or(0)
+}
+
+/// restore_hidden - Bring every hidden memory back. Returns how many.
+pub async fn restore_hidden(db: &SqlitePool) -> Result<u64, String> {
+    sqlx::query("DELETE FROM memory_hidden")
         .execute(db)
         .await
-        .map(|_| ())
+        .map(|r| r.rows_affected())
         .map_err(|e| e.to_string())
 }
 
@@ -323,7 +342,7 @@ mod tests {
     }
 
     async fn photo(db: &SqlitePool, taken: &str, event: Option<i64>, trash: bool) -> i64 {
-        sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO photos (filename, path, width, height, aspect_ratio, date_taken, event_id, is_trash, is_locked) \
              VALUES ('p.jpg', '/p.jpg', 1, 1, 1.0, ?, ?, ?, 0)",
         )
@@ -332,12 +351,12 @@ mod tests {
         .bind(trash)
         .execute(db)
         .await
-        .unwrap()
-        .last_insert_rowid()
+        .unwrap();
+        crate::db::last_insert_id(&insert_result)
     }
 
     async fn event(db: &SqlitePool, title: &str, kind: &str, start: &str) -> i64 {
-        sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO events (title, event_type, start_date, is_auto) VALUES (?, ?, ?, 1)",
         )
         .bind(title)
@@ -345,8 +364,8 @@ mod tests {
         .bind(start)
         .execute(db)
         .await
-        .unwrap()
-        .last_insert_rowid()
+        .unwrap();
+        crate::db::last_insert_id(&insert_result)
     }
 
     #[test]
@@ -409,5 +428,14 @@ mod tests {
         assert_eq!(m.kind, "trip_anniversary");
         hide_memory(&db, &m.key).await.unwrap();
         assert!(memory_for(&db, d("2026-12-24")).await.is_none());
+
+        // Restoring brings them back.
+        assert_eq!(hidden_count(&db).await, 2);
+        assert_eq!(restore_hidden(&db).await.unwrap(), 2);
+        assert_eq!(hidden_count(&db).await, 0);
+        assert_eq!(
+            memory_for(&db, d("2026-12-24")).await.unwrap().kind,
+            "on_this_day"
+        );
     }
 }

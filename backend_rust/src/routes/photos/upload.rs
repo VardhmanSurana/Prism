@@ -506,7 +506,7 @@ pub async fn upload_blob(
         return Ok(Json(existing));
     }
 
-    let id = sqlx::query(
+    let id_result = sqlx::query(
         r#"
         INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'image/jpeg', ?)
@@ -528,8 +528,9 @@ pub async fn upload_blob(
     .bind(file_size)
     .execute(&state.db)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .last_insert_rowid();
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let id = crate::db::last_insert_id(&id_result);
 
     crate::services::motion_photo::process_motion_and_live_photo(
         &state.db,
@@ -796,7 +797,7 @@ pub async fn import_from_url(
     let exif = extract_exif(&target_path);
     let now_str = Utc::now().to_rfc3339();
 
-    let id = sqlx::query(
+    let id_result = sqlx::query(
         r#"
         INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size, latitude, longitude)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -822,8 +823,9 @@ pub async fn import_from_url(
     .bind(exif.longitude)
     .execute(&state.db)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .last_insert_rowid();
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let id = crate::db::last_insert_id(&id_result);
 
     crate::services::motion_photo::process_motion_and_live_photo(
         &state.db,

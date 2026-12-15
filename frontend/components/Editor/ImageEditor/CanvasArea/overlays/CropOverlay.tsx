@@ -4,8 +4,14 @@
  * aspect-ratio locking, and darkened backdrop scrim. Replaces legacy Cropper.js.
  */
 
-import React, { useCallback, useRef, useState, useEffect } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState, useEffect } from 'react';
 import { ImageRect } from '../imageRect';
+import {
+  prefersReducedMotion,
+  ROTATION_ANIMATION_MS,
+  ROTATION_ANIMATION_TRANSITION,
+  shortestRotationDelta,
+} from '../../utils/transformUtils';
 
 export interface CropNormalizedRect {
   x: number; // 0..1
@@ -22,6 +28,7 @@ export interface CropOverlayProps {
   visible: boolean;
   naturalWidth?: number;
   naturalHeight?: number;
+  totalRotation?: number;
 }
 
 type DragMode = 'move' | 'nw' | 'ne' | 'se' | 'sw' | 'n' | 'e' | 's' | 'w' | null;
@@ -36,7 +43,46 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
   visible,
   naturalWidth = 1000,
   naturalHeight = 1000,
+  totalRotation = 0,
 }) => {
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const prevRotationRef = useRef(totalRotation);
+  const animTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isAnimatingRotation, setIsAnimatingRotation] = useState(false);
+
+  useLayoutEffect(() => {
+    if (prevRotationRef.current === totalRotation) return;
+    const prev = prevRotationRef.current;
+    prevRotationRef.current = totalRotation;
+
+    const el = overlayRef.current;
+    if (!el || prefersReducedMotion()) return;
+
+    const delta = shortestRotationDelta(prev, totalRotation);
+    if (delta === 0) return;
+
+    setIsAnimatingRotation(true);
+    el.style.transition = 'none';
+    el.style.transform = `rotate(${-delta}deg)`;
+    // Flush the starting angle before enabling the transition to 0deg.
+    void el.offsetWidth;
+    el.style.transition = ROTATION_ANIMATION_TRANSITION;
+    el.style.transform = 'rotate(0deg)';
+
+    if (animTimerRef.current) clearTimeout(animTimerRef.current);
+    animTimerRef.current = setTimeout(() => {
+      if (overlayRef.current) {
+        overlayRef.current.style.transition = '';
+        overlayRef.current.style.transform = '';
+      }
+      setIsAnimatingRotation(false);
+    }, ROTATION_ANIMATION_MS);
+  }, [totalRotation]);
+
+  useEffect(() => () => {
+    if (animTimerRef.current) clearTimeout(animTimerRef.current);
+  }, []);
+
   const [activeDrag, setActiveDrag] = useState<DragMode>(null);
   const [draftCrop, setDraftCrop] = useState<CropNormalizedRect | null>(null);
   const draftCropRef = useRef<CropNormalizedRect | null>(null);
@@ -93,8 +139,11 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
       } else {
         // Horizontal adjustment
         if (activeDrag === 'nw' || activeDrag === 'w' || activeDrag === 'sw') {
-          const maxLeftShift = initialBox.left;
-          const clampedDx = Math.min(maxLeftShift, Math.max(-initialBox.left, dx));
+          // The left edge may move right only until the box hits its minimum.
+          const clampedDx = Math.max(
+            -initialBox.left,
+            Math.min(initialBox.width - MIN_PIXELS, dx),
+          );
           newLeft = initialBox.left + clampedDx;
           newWidth = initialBox.width - clampedDx;
         } else if (activeDrag === 'ne' || activeDrag === 'e' || activeDrag === 'se') {
@@ -103,8 +152,10 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
 
         // Vertical adjustment
         if (activeDrag === 'nw' || activeDrag === 'n' || activeDrag === 'ne') {
-          const maxTopShift = initialBox.top;
-          const clampedDy = Math.min(maxTopShift, Math.max(-initialBox.top, dy));
+          const clampedDy = Math.max(
+            -initialBox.top,
+            Math.min(initialBox.height - MIN_PIXELS, dy),
+          );
           newTop = initialBox.top + clampedDy;
           newHeight = initialBox.height - clampedDy;
         } else if (activeDrag === 'sw' || activeDrag === 's' || activeDrag === 'se') {
@@ -139,6 +190,14 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
         // Enforce minimum sizes
         if (newWidth < MIN_PIXELS) newWidth = MIN_PIXELS;
         if (newHeight < MIN_PIXELS) newHeight = MIN_PIXELS;
+
+        // Aspect enforcement or the minimum size may have pushed the box past
+        // the image; clamp it back so the selection can never include the
+        // letterbox area.
+        newWidth = Math.min(newWidth, rect.width);
+        newHeight = Math.min(newHeight, rect.height);
+        newLeft = Math.max(0, Math.min(rect.width - newWidth, newLeft));
+        newTop = Math.max(0, Math.min(rect.height - newHeight, newTop));
       }
 
       const nextCrop: CropNormalizedRect = {
@@ -191,12 +250,16 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
 
   return (
     <div
-      className="absolute inset-0 pointer-events-auto select-none z-30 overflow-hidden"
+      ref={overlayRef}
+      className={`absolute inset-0 pointer-events-auto select-none z-30 ${
+        isAnimatingRotation ? 'overflow-visible' : 'overflow-hidden'
+      }`}
       style={{
         left: rect.left,
         top: rect.top,
         width: rect.width,
         height: rect.height,
+        transformOrigin: 'center center',
       }}
     >
       {/* 4 Darkened Scrim Areas surrounding the crop box */}

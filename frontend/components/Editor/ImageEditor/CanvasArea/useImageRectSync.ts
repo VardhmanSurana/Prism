@@ -6,9 +6,10 @@
  */
 import { MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { ImageRect } from './imageRect';
+import { rotatedDimensions } from '../utils/transformUtils';
 
 export interface OverlayRefs {
-  liveCanvasRef: MutableRefObject<HTMLCanvasElement | null>;
+  liveCanvasContainerRef: MutableRefObject<HTMLDivElement | null>;
   beforeImageRef: MutableRefObject<HTMLImageElement | null>;
   annotationsContainerRef: MutableRefObject<HTMLDivElement | null>;
   inpaintContainerRef: MutableRefObject<HTMLDivElement | null>;
@@ -23,6 +24,8 @@ export interface UseImageRectSyncParams {
   sourceImg: HTMLImageElement | null;
   zoomPercent: number;
   panOffset: { x: number; y: number };
+  /// Quarter turns swap the displayed width and height.
+  totalRotation?: number;
   cropperRef?: MutableRefObject<any>;
   currentImageSrc: string;
   overlays: OverlayRefs;
@@ -86,8 +89,11 @@ export function useImageRectSync(p: UseImageRectSyncParams): UseImageRectSyncApi
       const container = p.containerRef.current;
       const cW = container.clientWidth;
       const cH = container.clientHeight;
-      const natW = p.sourceImg.naturalWidth;
-      const natH = p.sourceImg.naturalHeight;
+      const { width: natW, height: natH } = rotatedDimensions(
+        p.sourceImg.naturalWidth,
+        p.sourceImg.naturalHeight,
+        p.totalRotation ?? 0,
+      );
 
       if (cW > 0 && cH > 0 && natW > 0 && natH > 0) {
         const baseScale = Math.min((cW * 0.95) / natW, (cH * 0.95) / natH);
@@ -109,7 +115,7 @@ export function useImageRectSync(p: UseImageRectSyncParams): UseImageRectSyncApi
     }
 
     const elementsToSync: (HTMLElement | null)[] = [
-      p.overlays.liveCanvasRef.current,
+      p.overlays.liveCanvasContainerRef.current,
       p.overlays.beforeImageRef.current,
       p.overlays.annotationsContainerRef.current,
       p.overlays.inpaintContainerRef.current,
@@ -173,7 +179,7 @@ export function useImageRectSync(p: UseImageRectSyncParams): UseImageRectSyncApi
 
   useEffect(() => {
     updateImageRect();
-  }, [updateImageRect, p.sourceImg, p.zoomPercent, p.panOffset]);
+  }, [updateImageRect, p.sourceImg, p.zoomPercent, p.panOffset, p.totalRotation]);
 
   useEffect(() => {
     const handleResize = () => updateImageRect();

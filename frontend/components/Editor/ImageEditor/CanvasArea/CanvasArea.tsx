@@ -11,6 +11,7 @@ import type { Annotation, DrawToolId } from '@plugins/retouch-metadata/Annotatio
 import { drawFilteredImageToCanvas } from '../canvasDrawing';
 import type { CanvasAreaProps } from '../CanvasArea.types';
 
+import { rotatedDimensions } from '../utils/transformUtils';
 import { useCanvasZoom } from '../useCanvasZoom';
 import { useCtrlPan } from '../useCtrlPan';
 import { useCompareSlider } from '../useCompareSlider';
@@ -38,6 +39,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   // Overlay container refs
+  const liveCanvasContainerRef = useRef<HTMLDivElement | null>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const beforeImageRef = useRef<HTMLImageElement | null>(null);
   const annotationsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -62,10 +64,11 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
     sourceImg,
     zoomPercent,
     panOffset,
+    totalRotation: p.totalRotation,
     cropperRef: p.cropperRef,
     currentImageSrc: p.currentImageSrc,
     overlays: {
-      liveCanvasRef, beforeImageRef, annotationsContainerRef,
+      liveCanvasContainerRef, beforeImageRef, annotationsContainerRef,
       inpaintContainerRef, faceBBoxContainerRef,
       beforeLabelRef, afterLabelRef, compareDividerRef,
     },
@@ -95,21 +98,30 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
 
   useEffectLatestComparePercent(comparePercent, latestComparePercentRef);
 
+  // Natural size after rotation: the frame swaps for quarter turns.
+  const displayedImageSize = useMemo(
+    () =>
+      sourceImg
+        ? rotatedDimensions(sourceImg.naturalWidth, sourceImg.naturalHeight, p.totalRotation ?? 0)
+        : null,
+    [sourceImg, p.totalRotation],
+  );
+
   // Effective image rect (with fallback when cropper hasn't reported yet)
   const effectiveImageRect: ImageRect | null = useMemo(() => {
     if (imageRect && imageRect.width > 0 && imageRect.height > 0) return imageRect;
-    if (sourceImg && sourceImg.naturalWidth > 0 && sourceImg.naturalHeight > 0 && containerRef.current) {
+    if (displayedImageSize && displayedImageSize.width > 0 && displayedImageSize.height > 0 && containerRef.current) {
       const cw = containerRef.current.clientWidth || window.innerWidth;
       const ch = containerRef.current.clientHeight || window.innerHeight;
       if (cw > 0 && ch > 0) {
-        const scale = Math.min((cw * 0.95) / sourceImg.naturalWidth, (ch * 0.95) / sourceImg.naturalHeight);
-        const w = Math.round(sourceImg.naturalWidth * scale);
-        const h = Math.round(sourceImg.naturalHeight * scale);
+        const scale = Math.min((cw * 0.95) / displayedImageSize.width, (ch * 0.95) / displayedImageSize.height);
+        const w = Math.round(displayedImageSize.width * scale);
+        const h = Math.round(displayedImageSize.height * scale);
         return { left: Math.round((cw - w) / 2), top: Math.round((ch - h) / 2), width: w, height: h };
       }
     }
     return null;
-  }, [imageRect, sourceImg]);
+  }, [imageRect, displayedImageSize]);
 
   useEffectRedrawCanvas({
     activeTool: p.activeTool, sourceImg, blendImg, backgroundMaskImg, customBackdropImg,
@@ -183,6 +195,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
             hasDrawn={hasDrawnCanvas}
             comparePercent={p.isComparing ? comparePercent : null}
             canvasRef={liveCanvasRef}
+            containerRef={liveCanvasContainerRef}
             totalRotation={p.totalRotation}
             straightenAngle={p.straightenAngle}
             flipH={p.flipH}
@@ -197,8 +210,9 @@ export const CanvasArea: React.FC<CanvasAreaProps> = (p) => {
             onCropChange={p.onCropChange}
             aspectRatio={p.aspectRatio}
             visible={true}
-            naturalWidth={sourceImg?.naturalWidth}
-            naturalHeight={sourceImg?.naturalHeight}
+            naturalWidth={displayedImageSize?.width}
+            naturalHeight={displayedImageSize?.height}
+            totalRotation={p.totalRotation}
           />
         )}
 

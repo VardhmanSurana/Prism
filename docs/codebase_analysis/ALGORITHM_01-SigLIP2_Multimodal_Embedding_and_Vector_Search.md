@@ -1,8 +1,10 @@
 # Algorithm Deep Dive: SigLIP2 Multimodal Embedding & Fused Vector Search
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ALGORITHM_01-SigLIP2_Multimodal_Embedding_and_Vector_Search.md  
 > **Module**: Multimodal AI & Vector Search Engine  
-> **Source Files**: `backend_rust/src/services/siglip.rs`, `backend_rust/src/services/agent_search.rs`, `backend_rust/src/routes/utilities.rs`  
+> **Source Files**: `backend_rust/src/services/siglip.rs`, `backend_rust/src/services/agent_search.rs (removed)`, `backend_rust/src/routes/utilities.rs`  
 > **Methodology**: `.agents/skills/codebase-analysis-skill` Phase 4  
 > **Status**: VERIFIED & AUDITED  
 
@@ -76,8 +78,8 @@ The system employs Google's **SigLIP2 (Sigmoid Loss for Language Image Pre-train
 ```
 
 **Code Evidence**:
-- [VERIFY: backend_rust/src/services/siglip.rs:37-41] - Models loaded from `models/llm/siglip2_image.onnx` and `models/llm/siglip2_text.onnx`.
-- [VERIFY: backend_rust/src/services/siglip.rs:55-64] - `SiglipEngine` struct holding vision and text ONNX sessions.
+- [VERIFY: backend_rust/src/services/siglip.rs:47-51] - Models loaded from `models/llm/siglip2_image.onnx` and `models/llm/siglip2_text.onnx`.
+- [VERIFY: backend_rust/src/services/siglip.rs:65-74] - `SiglipEngine` struct holding vision and text ONNX sessions.
 
 ---
 
@@ -98,7 +100,7 @@ Where:
 - $y \in [0, 223]$ represents the vertical scanline row.
 - $x \in [0, 223]$ represents the horizontal column coordinate.
 
-**Code Evidence**: [VERIFY: backend_rust/src/services/siglip.rs:76-88]
+**Code Evidence**: [VERIFY: backend_rust/src/services/siglip.rs:86-98]
 
 ---
 
@@ -124,7 +126,7 @@ Where:
 5. Verify unit length:
    $$\|\hat{\mathbf{v}}\|_2^2 = \sum_{i=1}^{768} \left(\frac{u_i}{\sigma_{\text{safe}}}\right)^2 = \frac{1}{\sigma_{\text{safe}}^2} \sum_{i=1}^{768} u_i^2 = \frac{S}{S} = 1.0 \quad (\text{for } S > \epsilon^2)$$
 
-**Code Evidence**: [VERIFY: backend_rust/src/services/siglip.rs:139-145]
+**Code Evidence**: [VERIFY: backend_rust/src/services/siglip.rs:149-155]
 
 ---
 
@@ -140,7 +142,7 @@ $$\text{Sim}_{\cos}(\hat{\mathbf{q}}, \hat{\mathbf{d}}) = \frac{\sum_{i=1}^{768}
 
 This reduction eliminates two square-root calculations and one scalar division per candidate photo, converting vector search into pure Multiply-Accumulate (MAC) operations.
 
-**Code Evidence**: [VERIFY: backend_rust/src/services/agent_search.rs:21-24]
+**Code Evidence**: [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
 
 ---
 
@@ -149,7 +151,7 @@ This reduction eliminates two square-root calculations and one scalar division p
 The dot product function in Prism is written to trigger LLVM auto-vectorization using AVX-2 / NEON SIMD instructions:
 
 ```rust
-// [VERIFY: backend_rust/src/services/agent_search.rs:21-24]
+// [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
 #[inline]
 pub fn dot_product_simd(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
@@ -173,34 +175,34 @@ On an x86_64 architecture with AVX2 support:
        │
        ▼
 [Step 1: File I/O & Format Sniffing]
- - Reads file bytes into memory [VERIFY: backend_rust/src/services/siglip.rs:69-70]
- - Determines container format (JPEG/PNG/WebP/TIFF) [VERIFY: backend_rust/src/services/siglip.rs:71-72]
- - Decodes raw raster buffer [VERIFY: backend_rust/src/services/siglip.rs:73-74]
+ - Reads file bytes into memory [VERIFY: backend_rust/src/services/siglip.rs:79-80]
+ - Determines container format (JPEG/PNG/WebP/TIFF) [VERIFY: backend_rust/src/services/siglip.rs:81-82]
+ - Decodes raw raster buffer [VERIFY: backend_rust/src/services/siglip.rs:83-84]
        │
        ▼
 [Step 2: Spatial Resizing & Channel Layout]
- - Scales exact dimensions to 224x224 using Triangle filter [VERIFY: backend_rust/src/services/siglip.rs:76]
- - Converts to 8-bit RGB buffer [VERIFY: backend_rust/src/services/siglip.rs:76]
+ - Scales exact dimensions to 224x224 using Triangle filter [VERIFY: backend_rust/src/services/siglip.rs:86]
+ - Converts to 8-bit RGB buffer [VERIFY: backend_rust/src/services/siglip.rs:86]
        │
        ▼
 [Step 3: Symmetric Coordinate Normalization]
- - Allocates contiguous 150,528 float vector (1 * 3 * 224 * 224) [VERIFY: backend_rust/src/services/siglip.rs:77]
- - Transposes interleaved RGB into NCHW planar buffer [VERIFY: backend_rust/src/services/siglip.rs:80-88]
- - Normalizes pixel values: (p / 255.0 - 0.5) / 0.5 [VERIFY: backend_rust/src/services/siglip.rs:84-86]
+ - Allocates contiguous 150,528 float vector (1 * 3 * 224 * 224) [VERIFY: backend_rust/src/services/siglip.rs:87]
+ - Transposes interleaved RGB into NCHW planar buffer [VERIFY: backend_rust/src/services/siglip.rs:90-98]
+ - Normalizes pixel values: (p / 255.0 - 0.5) / 0.5 [VERIFY: backend_rust/src/services/siglip.rs:94-96]
        │
        ▼
 [Step 4: ONNX Runtime Inference]
- - Wraps planar buffer into ONNX Value tensor shape [1, 3, 224, 224] [VERIFY: backend_rust/src/services/siglip.rs:90-92]
- - Locks vision_session Mutex [VERIFY: backend_rust/src/services/siglip.rs:94-95]
- - Invokes ONNX session.run() [VERIFY: backend_rust/src/services/siglip.rs:96-97]
- - Extracts output tensor "image_features" (768 floats) [VERIFY: backend_rust/src/services/siglip.rs:99-102]
+ - Wraps planar buffer into ONNX Value tensor shape [1, 3, 224, 224] [VERIFY: backend_rust/src/services/siglip.rs:100-102]
+ - Locks vision_session Mutex [VERIFY: backend_rust/src/services/siglip.rs:104-105]
+ - Invokes ONNX session.run() [VERIFY: backend_rust/src/services/siglip.rs:106-107]
+ - Extracts output tensor "image_features" (768 floats) [VERIFY: backend_rust/src/services/siglip.rs:109-112]
        │
        ▼
 [Step 5: L2 Unit Normalization & Binary Persistence]
- - Applies l2_normalize in-place [VERIFY: backend_rust/src/services/siglip.rs:104]
- - Encodes f32 slice into little-endian bytes (3072 bytes) [VERIFY: backend_rust/src/services/analyzers/siglip.rs:59]
- - Executes SQL UPDATE: photos SET embedding = JSON, embedding_blob = BLOB [VERIFY: backend_rust/src/services/analyzers/siglip.rs:60-65]
- - Inserts into HNSW vector index [VERIFY: backend_rust/src/services/analyzers/siglip.rs:67-69]
+ - Applies l2_normalize in-place [VERIFY: backend_rust/src/services/siglip.rs:114]
+ - Encodes f32 slice into little-endian bytes (3072 bytes) [VERIFY: backend_rust/src/services/analyzers/siglip.rs:59 (removed)]
+ - Executes SQL UPDATE: photos SET embedding = JSON, embedding_blob = BLOB [VERIFY: backend_rust/src/services/analyzers/siglip.rs:70-75]
+ - Inserts into HNSW vector index [VERIFY: backend_rust/src/services/analyzers/siglip.rs:77-79]
 ```
 
 ### 2.2 Text Query Embedding Execution Pipeline
@@ -210,20 +212,20 @@ On an x86_64 architecture with AVX2 support:
        │
        ▼
 [Step 1: Subword Tokenization]
- - HuggingFace Tokenizer tokenizes string with special tokens [VERIFY: backend_rust/src/services/siglip.rs:111-112]
- - Extracts token IDs into Vec<i64> with length seq_len [VERIFY: backend_rust/src/services/siglip.rs:114-115]
+ - HuggingFace Tokenizer tokenizes string with special tokens [VERIFY: backend_rust/src/services/siglip.rs:121-122]
+ - Extracts token IDs into Vec<i64> with length seq_len [VERIFY: backend_rust/src/services/siglip.rs:124-125]
        │
        ▼
 [Step 2: ONNX Runtime Text Inference]
- - Wraps IDs into tensor of shape [1, seq_len] [VERIFY: backend_rust/src/services/siglip.rs:118-120]
- - Locks text_session Mutex [VERIFY: backend_rust/src/services/siglip.rs:122-123]
- - Invokes ONNX session.run() [VERIFY: backend_rust/src/services/siglip.rs:124-125]
- - Extracts output tensor "text_features" (768 floats) [VERIFY: backend_rust/src/services/siglip.rs:127-129]
+ - Wraps IDs into tensor of shape [1, seq_len] [VERIFY: backend_rust/src/services/siglip.rs:128-130]
+ - Locks text_session Mutex [VERIFY: backend_rust/src/services/siglip.rs:132-133]
+ - Invokes ONNX session.run() [VERIFY: backend_rust/src/services/siglip.rs:134-135]
+ - Extracts output tensor "text_features" (768 floats) [VERIFY: backend_rust/src/services/siglip.rs:137-139]
        │
        ▼
 [Step 3: L2 Unit Normalization]
- - Calls l2_normalize to guarantee unit hypersphere projection [VERIFY: backend_rust/src/services/siglip.rs:131]
- - Returns normalized query vector q_emb ∈ S^767 [VERIFY: backend_rust/src/services/siglip.rs:133]
+ - Calls l2_normalize to guarantee unit hypersphere projection [VERIFY: backend_rust/src/services/siglip.rs:141]
+ - Returns normalized query vector q_emb ∈ S^767 [VERIFY: backend_rust/src/services/siglip.rs:133 (removed)]
 ```
 
 ### 2.3 Dual-Track Fused Search Pipeline
@@ -233,31 +235,31 @@ On an x86_64 architecture with AVX2 support:
        │
        ▼
 [Track A: Semantic Vector Retrieval]
- - Check if query is non-empty; if empty, return recent photos [VERIFY: backend_rust/src/routes/utilities.rs:759-775]
- - Call SearchTools::semantic_search(q, limit) [VERIFY: backend_rust/src/routes/utilities.rs:782]
- - Generate query embedding via SiglipEngine::embed_text [VERIFY: backend_rust/src/services/agent_search.rs:100]
- - Query SQLite: SELECT id, embedding_blob, embedding FROM photos [VERIFY: backend_rust/src/services/agent_search.rs:124]
- - Scan candidates using dot_product_blob with zero-copy alignment [VERIFY: backend_rust/src/services/agent_search.rs:36-40]
- - Filter scores: discard all candidates where score < 0.15 [VERIFY: backend_rust/src/services/agent_search.rs:150-153]
- - Sort retained candidates descending by dot product score [VERIFY: backend_rust/src/services/agent_search.rs:155]
- - Retain top_k photo IDs [VERIFY: backend_rust/src/services/agent_search.rs:157]
+ - Check if query is non-empty; if empty, return recent photos [VERIFY: backend_rust/src/routes/utilities.rs:1058-1074]
+ - Call SearchTools::semantic_search(q, limit) [VERIFY: backend_rust/src/routes/utilities.rs:1081]
+ - Generate query embedding via SiglipEngine::embed_text [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+ - Query SQLite: SELECT id, embedding_blob, embedding FROM photos [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+ - Scan candidates using dot_product_blob with zero-copy alignment [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+ - Filter scores: discard all candidates where score < 0.15 [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+ - Sort retained candidates descending by dot product score [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+ - Retain top_k photo IDs [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
        │
        ▼
 [Track B: Fallback Text Synthesis]
- - Check if vector results < limit [VERIFY: backend_rust/src/routes/utilities.rs:808]
- - Tokenize query terms: terms = query.split_whitespace() [VERIFY: backend_rust/src/routes/utilities.rs:809]
- - Construct SQL QueryBuilder with escaping [VERIFY: backend_rust/src/routes/utilities.rs:812-835]
+ - Check if vector results < limit [VERIFY: backend_rust/src/routes/utilities.rs:1107]
+ - Tokenize query terms: terms = query.split_whitespace() [VERIFY: backend_rust/src/routes/utilities.rs:1108]
+ - Construct SQL QueryBuilder with escaping [VERIFY: backend_rust/src/routes/utilities.rs:1111-1134]
    WHERE (ai_summary LIKE %term% ESCAPE '\'
        OR caption LIKE %term% ESCAPE '\'
        OR auto_tags LIKE %term% ESCAPE '\'
        OR ocr_text LIKE %term% ESCAPE '\')
- - Exclude already-matched IDs: AND id NOT IN (...) [VERIFY: backend_rust/src/routes/utilities.rs:837-848]
- - Fetch remaining count up to limit [VERIFY: backend_rust/src/routes/utilities.rs:850-853]
+ - Exclude already-matched IDs: AND id NOT IN (...) [VERIFY: backend_rust/src/routes/utilities.rs:1136-1147]
+ - Fetch remaining count up to limit [VERIFY: backend_rust/src/routes/utilities.rs:1195-1198]
        │
        ▼
 [Synthesis & Response]
- - Merge vector candidates (match_type="vector") with text candidates (match_type="text") [VERIFY: backend_rust/src/routes/utilities.rs:855-860]
- - Return JSON payload: { "results": [...], "total": count } [VERIFY: backend_rust/src/routes/utilities.rs:870]
+ - Merge vector candidates (match_type="vector") with text candidates (match_type="text") [VERIFY: backend_rust/src/routes/utilities.rs:1200-1205]
+ - Return JSON payload: { "results": [...], "total": count } [VERIFY: backend_rust/src/routes/utilities.rs:1215]
 ```
 
 ---
@@ -267,7 +269,7 @@ On an x86_64 architecture with AVX2 support:
 ### 3.1 Image Embedding: `SiglipEngine::embed_image`
 
 ```rust
-// [VERIFY: backend_rust/src/services/siglip.rs:68-107]
+// [VERIFY: backend_rust/src/services/siglip.rs:78-117]
 pub fn embed_image(&self, photo_path: &str) -> Result<Vec<f32>, String> {
     let bytes = std::fs::read(photo_path)
         .map_err(|e| format!("Failed to read {}: {}", photo_path, e))?;
@@ -321,7 +323,7 @@ pub fn embed_image(&self, photo_path: &str) -> Result<Vec<f32>, String> {
 ### 3.2 Text Embedding: `SiglipEngine::embed_text`
 
 ```rust
-// [VERIFY: backend_rust/src/services/siglip.rs:110-136]
+// [VERIFY: backend_rust/src/services/siglip.rs:120-146]
 pub fn embed_text(&self, text: &str) -> Result<Vec<f32>, String> {
     let encoding = self.tokenizer.encode(text, true)
         .map_err(|e| format!("Failed to tokenize text: {}", e))?;
@@ -359,7 +361,7 @@ pub fn embed_text(&self, text: &str) -> Result<Vec<f32>, String> {
 ### 3.3 Zero-Copy Alignment & SIMD Scoring: `dot_product_blob`
 
 ```rust
-// [VERIFY: backend_rust/src/services/agent_search.rs:30-49]
+// [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
 pub fn dot_product_blob(query: &[f32], blob: &[u8]) -> Option<f32> {
     if blob.len() != query.len() * 4 {
         return None;
@@ -391,7 +393,7 @@ pub fn dot_product_blob(query: &[f32], blob: &[u8]) -> Option<f32> {
 ### 3.4 Fused Dual-Strategy Search: `fused_search`
 
 ```rust
-// [VERIFY: backend_rust/src/routes/utilities.rs:750-860]
+// [VERIFY: backend_rust/src/routes/utilities.rs:1049-1159]
 pub async fn fused_search(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
@@ -458,9 +460,9 @@ Prism achieves the optimal compromise: it uses a lightweight in-memory HNSW inde
 
 ## 6. Verification Checklist
 
-- [x] Preprocessing normalization formula matches `backend_rust/src/services/siglip.rs:80-88`.
-- [x] L2 normalization derivation matches `backend_rust/src/services/siglip.rs:139-145`.
-- [x] SIMD dot-product formulation matches `backend_rust/src/services/agent_search.rs:21-24`.
-- [x] Zero-copy memory alignment optimization verified against `backend_rust/src/services/agent_search.rs:36-40`.
-- [x] Dual-track fused search fallback logic verified against `backend_rust/src/routes/utilities.rs:750-860`.
+- [x] Preprocessing normalization formula matches `backend_rust/src/services/siglip.rs:90-98`.
+- [x] L2 normalization derivation matches `backend_rust/src/services/siglip.rs:149-155`.
+- [x] SIMD dot-product formulation matches `backend_rust/src/services/agent_search.rs (removed)`.
+- [x] Zero-copy memory alignment optimization verified against `backend_rust/src/services/agent_search.rs (removed)`.
+- [x] Dual-track fused search fallback logic verified against `backend_rust/src/routes/utilities.rs:1049-1159`.
 - [x] 100% of claims backed by validated code citations.

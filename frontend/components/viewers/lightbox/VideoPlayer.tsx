@@ -8,6 +8,9 @@ import {
 import { resolveUrl, API_BASE, withMediaToken } from '@/constants';
 import { Dropdown } from '@/components/ui/Dropdown';
 import { VideoPlayerProps } from './types';
+
+/// Arrow-key scrub distance while a video is playing.
+const ARROW_SEEK_SECONDS = 5;
 import { formatDuration } from '@/utils/formatDuration';
 import {
   useVideoPlayerStore,
@@ -188,6 +191,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   autoPlay = true,
   onEnded: onEndedProp,
   hideControls = false,
+  onPlayingChange,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -244,6 +248,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const onEndedPropRef = useRef(onEndedProp);
   onEndedPropRef.current = onEndedProp;
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  onPlayingChangeRef.current = onPlayingChange;
+  useEffect(() => {
+    onPlayingChangeRef.current?.(state.isPlaying);
+  }, [state.isPlaying]);
   const autoPlayRef = useRef(effectiveAutoPlay);
   autoPlayRef.current = effectiveAutoPlay;
   const photoDurationRef = useRef(photo.duration ?? 0);
@@ -780,7 +789,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v || state.loadState !== 'ready') return;
-    v.paused ? v.play().catch(() => {}) : v.pause();
+    if (v.paused) {
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
   }, [state.loadState]);
 
   /**
@@ -831,7 +844,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const toggleFullscreen = useCallback(() => {
     const c = containerRef.current;
     if (!c) return;
-    document.fullscreenElement ? document.exitFullscreen() : c.requestFullscreen();
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else {
+      void c.requestFullscreen();
+    }
   }, []);
 
   /** Toggles Picture-in-Picture (native PiP with floating mini-player fallback). */
@@ -959,12 +976,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             e.preventDefault();
             seek(-seekStep);
             showControlsNow();
+          } else if (state.isPlaying) {
+            // While playing, arrows scrub; when paused they change media,
+            // which the Lightbox handles.
+            e.preventDefault();
+            seek(-ARROW_SEEK_SECONDS);
+            showControlsNow();
           }
           break;
         case 'ArrowRight':
           if (e.shiftKey) {
             e.preventDefault();
             seek(seekStep);
+            showControlsNow();
+          } else if (state.isPlaying) {
+            e.preventDefault();
+            seek(ARROW_SEEK_SECONDS);
             showControlsNow();
           }
           break;
@@ -1011,7 +1038,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [hideControls, togglePlay, seek, seekStep, toggleMute, toggleFullscreen, togglePiP, isMiniPip, handleVolumeChange, rotateClockwise, onClose,
-      showControlsNow]);
+      showControlsNow, state.isPlaying]);
 
   // ── Render ────────────────────────────────────────────────────────────────
 

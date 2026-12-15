@@ -10,8 +10,7 @@ import {
   hideMemory,
   isDismissedToday,
   localDate,
-  requestReminderPermission,
-  saveReminderPrefs,
+  setReminderFrequency,
 } from '@/services/memoryReminders';
 
 export interface DailyMemoryCardProps {
@@ -67,11 +66,10 @@ export const DailyMemoryCard: React.FC<DailyMemoryCardProps> = ({ onOpen }) => {
 
   const chooseFrequency = async (value: ReminderFrequency) => {
     setBlocked(false);
-    if (value !== 'off' && !(await requestReminderPermission())) {
+    if ((await setReminderFrequency(value)) === 'blocked') {
       setBlocked(true);
       return;
     }
-    saveReminderPrefs({ ...getReminderPrefs(), frequency: value });
     setFrequency(value);
     setMenuOpen(false);
   };

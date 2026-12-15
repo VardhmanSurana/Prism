@@ -2,8 +2,8 @@
 
 > **Target Audience**: AI Coding Agents, Core Developers, Systems Architects  
 > **Document Purpose**: Exhaustive, zero-omission specification of the entire Prism application, ecosystem, internal algorithms, database schemas, API surfaces, UI suites, and runtime behaviors.  
-> **Repository Root**: `/home/chotaxdon/Work/Projects/Prism`  
-> **Current Version**: v0.1.0  
+> **Repository Root**: `/home/vardhmans/Projects/Prism`  
+> **Current Version**: 0.1.0 (backend `Cargo.toml`, `frontend/src-tauri/tauri.conf.json`, `cli/Cargo.toml`); the frontend package (`frontend/package.json`) is still `0.0.0`  
 > **Verification Standard**: 100% of claims, paths, line anchors, and schemas verified against actual source code.
 
 ---
@@ -18,12 +18,12 @@
 7. [Autonomous Hardware-Aware AI Job Scheduler](#7-autonomous-hardware-aware-ai-job-scheduler)
 8. [Frontend Client Architecture (React + Vite + Zustand)](#8-frontend-client-architecture-react--vite--zustand)
 9. [Pro Creative Suites: Image Editor & NLE Video Editor](#9-pro-creative-suites-image-editor--nle-video-editor)
-10. [Autonomous Conversational Agent (`AgentView`)](#10-autonomous-conversational-agent-agentview)
-11. [Local Network Synchronization, Sharing & Import Tools](#11-local-network-synchronization-sharing--import-tools)
-12. [Model Packs](#12-model-packs)
-13. [Command-Line Interface (`cli/`)](#13-command-line-interface-cli)
-14. [Security, Privacy, and Sandboxing](#14-security-privacy-and-sandboxing)
-15. [Development, Build, Testing, and Troubleshooting Guide](#15-development-build-testing-and-troubleshooting-guide)
+10. [Local Network Synchronization, Sharing & Import Tools](#10-local-network-synchronization-sharing--import-tools)
+11. [Model Packs](#11-model-packs)
+12. [Command-Line Interface (`cli/`)](#12-command-line-interface-cli)
+13. [Security, Privacy, and Sandboxing](#13-security-privacy-and-sandboxing)
+14. [Development, Build, Testing, and Troubleshooting Guide](#14-development-build-testing-and-troubleshooting-guide)
+15. [Reliability, Workflow Workspaces & Zero-Knowledge Vault Specification](#15-reliability-workflow-workspaces--zero-knowledge-vault-specification)
 
 ---
 
@@ -67,8 +67,8 @@
 │   Rust 2021 Edition (Axum 0.7 + Tokio 1.38 Multithreaded)                       │
 │   Global Mimalloc Heap Allocator                                                │
 │   ├── Middleware: Auth Gate, Sliding Rate Limiter, Telemetry Layer               │
-│   ├── Storage Engine: SQLite (SQLx 0.8, WAL Mode, Foreign Keys ON)              │
-│   ├── In-Process AI Engine: ONNX Runtime (ort 2.0-rc.13 + CUDA/CPU)             │
+│   ├── Storage Engine: SQLite (SQLx 0.8, WAL Mode, NORMAL sync)                  │
+│   ├── In-Process AI Engine: ONNX Runtime (ort 2.0.0-rc.15 + CUDA/CPU)           │
 │   ├── Scheduler: Hardware-Aware AI Worker & Multi-Stage DAG Pipeline            │
 │   └── Video Engine: FFmpeg / HLS Streamer / Subtitle Generator                  │
 │                                                                                 │
@@ -76,14 +76,14 @@
 ```
 
 ### Technology Matrix
-- **Backend Framework**: [Axum 0.7](file:///home/chotaxdon/Work/Projects/Prism/backend_rust/Cargo.toml#L11) with macros, multipart streaming, and JSON serialization.
-- **Asynchronous Runtime**: [Tokio 1.38](file:///home/chotaxdon/Work/Projects/Prism/backend_rust/Cargo.toml#L12) (full multi-threaded reactor).
-- **Database Engine**: [SQLx 0.8](file:///home/chotaxdon/Work/Projects/Prism/backend_rust/Cargo.toml#L17) driving SQLite with WAL mode, UUID generation, and chrono datetime serialization.
-- **Machine Learning**: [ONNX Runtime (`ort` 2.0.0-rc.13)](file:///home/chotaxdon/Work/Projects/Prism/backend_rust/Cargo.toml#L8) supporting CPU and CUDA execution providers.
-- **Token Processing**: HuggingFace `tokenizers 0.20.0` [VERIFY: backend_rust/Cargo.toml:10].
+- **Backend Framework**: [Axum 0.7](file:///home/vardhmans/Projects/Prism/backend_rust/Cargo.toml#L11) with macros, multipart streaming, and JSON serialization.
+- **Asynchronous Runtime**: [Tokio 1.38](file:///home/vardhmans/Projects/Prism/backend_rust/Cargo.toml#L12) (full multi-threaded reactor).
+- **Database Engine**: [SQLx 0.8](file:///home/vardhmans/Projects/Prism/backend_rust/Cargo.toml#L17) driving SQLite with WAL mode, UUID generation, and chrono datetime serialization.
+- **Machine Learning**: [ONNX Runtime (`ort` 2.0.0-rc.15)](file:///home/vardhmans/Projects/Prism/backend_rust/Cargo.toml#L8) (`ndarray` + `cuda` features) supporting CPU and CUDA execution providers.
+- **Token Processing**: HuggingFace `tokenizers 0.20.0` [VERIFY: backend_rust/Cargo.toml:11].
 - **Memory Allocator**: `mimalloc 0.1` statically linked as the global allocator [VERIFY: backend_rust/src/main.rs:9-10].
 - **Frontend Core**: React 18.3.1, React-DOM 18.3.1, TypeScript 5.8.2, Vite 6.2.0 [VERIFY: frontend/package.json:34-62].
-- **Styling & Motion**: Tailwind CSS 3, Framer Motion 12.43, GSAP 3.15, Anime.js 4.5 [VERIFY: frontend/package.json:22-26].
+- **Styling & Motion**: Tailwind CSS 3, Framer Motion 12.43 [VERIFY: frontend/package.json:22-26].
 - **Desktop Shell**: Tauri v2 (`@tauri-apps/api 2.11`, `@tauri-apps/cli 2.11`) [VERIFY: frontend/package.json:18] [VERIFY: frontend/package.json:43].
 - **Video & Media**: WebCodecs API, `mp4-muxer 5.2`, `hls.js 1.6`, `image 0.25`, `kamadak-exif 0.5` [VERIFY: frontend/package.json:27-32] [VERIFY: backend_rust/Cargo.toml:21-25].
 
@@ -149,18 +149,22 @@ Prism uses SQLite managed via `sqlx::SqlitePool` with 10 max connections [VERIFY
 
 ### PRAGMA Tuning
 ```sql
--- [VERIFY: backend_rust/src/db.rs:32-34]
+-- [VERIFY: backend_rust/src/db.rs:275-293]
 PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;   -- via SqliteConnectOptions
+PRAGMA busy_timeout = 10000;
+PRAGMA cache_size = -131072;    -- 128 MiB page cache
+PRAGMA mmap_size = 268435456;   -- 256 MiB memory map
+PRAGMA temp_store = MEMORY;
 ```
 - **WAL Mode**: Enables concurrent read operations during background AI vectorization writes.
 - **Synchronous NORMAL**: Minimizes filesystem sync calls while guaranteeing durability against app crashes.
-- **Foreign Keys ON**: Guarantees cascading deletes for photo metadata, faces, and album associations.
+- **Connection options, not one-off PRAGMAs**: `synchronous`, `busy_timeout` and the size/temp pragmas are set on the connect options so every pooled connection inherits them [VERIFY: backend_rust/src/db.rs:275-293].
+- **Foreign Keys**: `PRAGMA foreign_keys` is never enabled, so SQLite's default (OFF) applies and there are no enforced cascading deletes at the database level; cleanup is done in application code.
 
 ### Database Schema Entity Overview
 The database creates these core tables [VERIFY: backend_rust/src/db.rs:50-330]:
-1. **`photos`**: Master entity containing filesystem paths, dimensions, aspect ratio, camera EXIF, perceptual hashes (`hash`, `phash`), blur score, generated AI fields (`embedding`, `ai_summary`, `auto_tags`, `ocr_text`, `ocr_bboxes`), culling metadata (`cull_status`, `rating`, `burst_group_id`), and disk availability tracking (`missing_since`, `last_verified`).
+1. **`photos`**: Master entity containing filesystem paths, dimensions, aspect ratio, camera EXIF, perceptual hashes (`hash`, `phash`), blur score, generated AI fields (`embedding_blob`, `ai_summary`, `auto_tags`, `ocr_text`, `ocr_bboxes`), culling metadata (`cull_status`, `rating`, `burst_group_id`), and disk availability tracking (`missing_since`, `last_verified`). The legacy JSON `embedding` column was retired in migration v4 (backfilled into the packed `embedding_blob`) [VERIFY: backend_rust/src/db.rs:47-55, backend_rust/src/db.rs:637].
 2. **`albums`**: Logical user-created collections and smart albums (`screenshots`, `documents`, `places`).
 3. **`photo_albums`**: Junction table establishing many-to-many relationships between photos and albums.
 4. **`people`**: Clustered individuals with display names, cover thumbnails, and 512-dimensional face embeddings.
@@ -170,14 +174,12 @@ The database creates these core tables [VERIFY: backend_rust/src/db.rs:50-330]:
 8. **`events`**: Spatiotemporal trip and event groupings.
 9. **`video_projects`**: Non-linear editor project documents storing canvas geometry and complete timeline JSON strings (`project_json`).
 10. **`telemetry_events`**: Structured application event logs recording component, action, status, and duration.
-11. **`agent_sessions`**: Conversational chat session threads.
-12. **`agent_messages`**: Chat messages storing textual content, tool call outputs (`tools_json`), plan metadata, and attached photos.
-13. **`settings`**: Key-value configuration store for application preferences and runtime toggles.
-14. **`external_locations`**: Mount paths for external storage drives, local directories, or SMB network shares.
-15. **`sync_peers`**: Paired LAN devices authorized for peer-to-peer differential synchronization.
-16. **`shares`**: Tokenized link sharing records with expiration timestamps, download quotas, and privacy toggles.
-17. **`webhooks`**: External webhook listener endpoints with secret keys.
-18. **`users`**: Sign-in accounts — `uuid`, unique `username` / `email`, Argon2id `password_hash`,
+11. **`settings`**: Key-value configuration store for application preferences and runtime toggles.
+12. **`external_locations`**: Mount paths for external storage drives, local directories, or SMB network shares.
+13. **`sync_peers`**: Paired LAN devices authorized for peer-to-peer differential synchronization.
+14. **`shares`**: Tokenized link sharing records with expiration timestamps, download quotas, and privacy toggles.
+15. **`webhooks`**: External webhook listener endpoints with secret keys.
+16. **`users`**: Sign-in accounts — `uuid`, unique `username` / `email`, Argon2id `password_hash`,
     and `role` (`admin` / `user`). Read per request, so a role change applies to the next call
     rather than being frozen into a token.
 19. **`auth_sessions`**: One row per signed-in device. `token_hash` is `lower(hex(sha256(raw)))`
@@ -187,12 +189,16 @@ The database creates these core tables [VERIFY: backend_rust/src/db.rs:50-330]:
     `user_id` cascades on delete; a sweeper spawned from `main.rs` drops rows expired or revoked
     more than a day ago [VERIFY: backend_rust/src/services/auth.rs:35-47].
 20. **`library_backups`**: Atomic SQLite backup snapshot archive tracking backup timestamps, file paths, byte sizes, and quick_check integrity statuses.
+21. **`pending_faces`**: Unconfirmed face detections awaiting user feedback before being merged into a person.
+22. **`photo_categories`** / **`photo_category_scan`**: Auto-classification results and the scan bookkeeping behind smart albums.
+23. **`memory_hidden`**: Memories (e.g. "On This Day") the user has hidden.
+24. **Internal tables**: `backup_items`, `schema_migrations` (recorded migration versions), and `background_jobs_v` (the current job-queue view/table) [VERIFY: backend_rust/src/db.rs].
 
 ---
 
 ## 5. Complete REST API Reference
 
-All API routes are mounted under the `/api/v1` namespace [VERIFY: backend_rust/src/routes/mod.rs:596].
+All API routes are mounted under the `/api/v1` namespace [VERIFY: backend_rust/src/routes/mod.rs:1034, backend_rust/src/routes/mod.rs:1560].
 
 ### 5.1 Photo Operations
 | Route | Method | Purpose | Source Reference |
@@ -235,13 +241,16 @@ All API routes are mounted under the `/api/v1` namespace [VERIFY: backend_rust/s
 | `/nle/export` | `POST` | Initiate server-side FFmpeg timeline export | [VERIFY: backend_rust/src/routes/mod.rs:491] |
 | `/nle/stream` | `GET` | Stream video with dynamic transcoding | [VERIFY: backend_rust/src/routes/mod.rs:495] |
 
-### 5.4 Conversational Agent (`/agent/...`)
-| Route | Method | Purpose | Source Reference |
-|---|---|---|---|
-| `/agent/sessions` | `GET`/`POST`| List chat sessions or spawn a new conversation | [VERIFY: backend_rust/src/routes/mod.rs:572] |
-| `/agent/sessions/:id`| `GET`/`PATCH`/`DELETE`| Retrieve session messages, rename, or delete | [VERIFY: backend_rust/src/routes/mod.rs:574] |
-| `/agent/chat` | `POST` | Execute user query with tool calling & planning | [VERIFY: backend_rust/src/routes/mod.rs:577] |
-| `/agent/upload_image`| `POST` | Attach reference image for multimodal analysis | [VERIFY: backend_rust/src/routes/mod.rs:575] |
+### 5.4 Additional Route Groups
+
+The tables above cover the load-bearing surfaces; the router also mounts these groups [VERIFY: backend_rust/src/routes/mod.rs:1035-1561]:
+- **Photo operations & AI**: `/photos/detect`, `/photos/import-url`, `/photos/stats`, `/photos/expand-directory`, `/photos/bulk-adjustments`, `/photos/:id/metadata|animated|motion|faces|face-crop`, `/photos/xmp/export|import|upload-import|check/:photo_id`.
+- **Albums & people**: `/albums` CRUD plus `/albums/:id/photos|rename|add-photos|remove-photos|set-cover`, smart albums (`/albums/smart/*`), and `/people/*` (clustering, merge, pending faces, naming, settings).
+- **Explore & memories**: `/explore` with insights, themes, on-this-day, timeline, seasons, activity, and `/memories/today|hide|hidden|restore`.
+- **System, models & capabilities**: `/system/hardware`, `/privacy/status`, `/models`, `/packs`, `/capabilities`, `/jobs` (pause-stage, prioritize-album), `/utilities/ai-captions`, `/telemetry/*`.
+- **Vault, Quick Look, stories & video**: `/vault/status|setup|unlock|recover|unlock-escrow|lock`, `/quicklook/info|stream|open-in-prism`, `/stories/generate`, `/stories/event/:event_id`, `/video/export` (start, status, download).
+- **Backups**: `/backups/telegram` (configure, test, run, retry, status).
+- **API docs**: Swagger UI at `/swagger-ui` with the OpenAPI document at `/api-docs/openapi.json` [VERIFY: backend_rust/src/routes/mod.rs:1549].
 
 ### 5.5 System, Utilities & Telemetry
 | Route | Method | Purpose | Source Reference |
@@ -251,8 +260,8 @@ All API routes are mounted under the `/api/v1` namespace [VERIFY: backend_rust/s
 | `/utilities/visual-duplicates`| `GET`| Perceptual hash Hamming distance clusters | [VERIFY: backend_rust/src/routes/mod.rs:538] |
 | `/utilities/blurry` | `GET` | Laplacian blur score filtering (< 100.0) | [VERIFY: backend_rust/src/routes/mod.rs:530] |
 | `/utilities/system-state`| `GET` | Instant hardware telemetry (CPU, battery, GPU) | [VERIFY: backend_rust/src/routes/mod.rs:551] |
-| `/settings/events` | `GET` | Server-Sent Events (SSE) stream for live updates | [VERIFY: backend_rust/src/routes/mod.rs:511] |
-| `/telemetry/stream` | `GET` | Live SSE stream of structured telemetry events | [VERIFY: backend_rust/src/routes/mod.rs:554] |
+| `/settings/events` | `GET` | Server-Sent Events (SSE) stream for live updates | [VERIFY: backend_rust/src/routes/mod.rs:1279] |
+| `/telemetry/stream` | `GET` | Live SSE stream of structured telemetry events | [VERIFY: backend_rust/src/routes/mod.rs:1496] |
 | `/maps/tiles/:provider/:z/:x/:y`| `GET`| Local tile proxy with offline disk caching | [VERIFY: backend_rust/src/routes/mod.rs:505] |
 | `/shares` | `POST` | Create password-protected resource sharing token | [VERIFY: backend_rust/src/routes/mod.rs:579] |
 | `/lan/discover` | `GET` | Broadcast & discover peer Prism instances on LAN | [VERIFY: backend_rust/src/routes/mod.rs:557] |
@@ -268,15 +277,7 @@ All API routes are mounted under the `/api/v1` namespace [VERIFY: backend_rust/s
 | `/library/health/relink` | `POST` | Batch relink photo paths matching `old_prefix` to `new_prefix` if present on disk | [VERIFY: backend_rust/src/routes/library_health.rs:223] |
 | `/library/health/verify-checksums` | `POST` | Execute `PRAGMA integrity_check` on the active SQLite database | [VERIFY: backend_rust/src/routes/library_health.rs:280] |
 
-### 5.7 Fast Review & Culling Workspace (`/cull/...`)
-| Route | Method | Purpose | Source Reference |
-|---|---|---|---|
-| `/cull/bursts` | `GET` | Cluster adjacent photos into bursts ($\Delta t \le 2.0\text{s}$ and same camera or phash Hamming distance $\le 12$) with `best_photo_id` | [VERIFY: backend_rust/src/routes/cull.rs:136] |
-| `/cull/status` | `POST` | Batch update `cull_status` (`picked`, `rejected`, `unflagged`) and star `rating` | [VERIFY: backend_rust/src/routes/cull.rs:195] |
-| `/cull/purge-rejected` | `POST` | Atomically soft-delete all photos marked `cull_status = 'rejected'` to trash (`is_trash = 1`) | [VERIFY: backend_rust/src/routes/cull.rs:247] |
-| `/cull/undo-purge` | `POST` | Restore recently purged rejected photos within undo window | [VERIFY: backend_rust/src/routes/cull.rs:288] |
-
-### 5.8 Authentication & Sessions (`/auth/...`)
+### 5.7 Authentication & Sessions (`/auth/...`)
 Handlers live in `backend_rust/src/routes/auth.rs`; session and token primitives in
 `backend_rust/src/services/auth.rs`. `status`, `setup`, `login`, `logout`, and `recover-admin`
 are exempted from the gate by name; everything else here requires a credential, and writes
@@ -299,7 +300,7 @@ require one that is not a read-only media token.
 | `/auth/users/:id` | `DELETE` | Delete an account; sessions cascade | admin |
 | `/auth/settings` | `GET`/`POST` | Read or flip `auth_trust_loopback` | `POST` loopback only |
 
-### 5.9 Root-Level Media Routes
+### 5.8 Root-Level Media Routes
 
 Outside `/api/v1` but inside `GATED_PREFIXES`, so they need the same credentials: `/local`
 (arbitrary-path file read), `/transcode`, `/hls/playlist`, and the `/thumbnails` static
@@ -320,7 +321,7 @@ Prism embeds ONNX Runtime directly into the Rust process using the `ort` crate, 
 - **Hypersphere Projection**: The output 768-dimensional tensor is normalized via L2 norm ($\epsilon = 10^{-12}$):
   $$\hat{\mathbf{v}} = \frac{\mathbf{v}}{\max(\|\mathbf{v}\|_2, 10^{-12})}$$
   [VERIFY: backend_rust/src/services/siglip.rs:125-131].
-- **Vector Search Scoring**: Cosine similarity is computed via direct vector dot product. Scores below $0.15$ are filtered out as sub-threshold noise [VERIFY: backend_rust/src/services/agent_search.rs:51-57].
+- **Vector Search Scoring**: Embeddings are L2-normalized (`1e-12` epsilon) [VERIFY: backend_rust/src/services/siglip.rs:245-248]. `fused_search` merges the FTS5 trigram leg and the SigLIP vector leg with reciprocal-rank fusion (`1/(60 + rank)`), and the semantic leg drops matches beyond a cosine-distance ceiling (default ~0.08 similarity, overridable with `PRISM_SEMANTIC_MAX_DISTANCE`) [VERIFY: backend_rust/src/routes/utilities.rs:384-398, backend_rust/src/routes/utilities.rs:520-532].
 
 ### 6.2 Facial Biometrics (`backend_rust/src/services/face_engine.rs`)
 - **Face Detection**: Discovers human faces in photo canvases and computes bounding boxes $(x, y, w, h)$.
@@ -379,20 +380,22 @@ with no outstanding work is marked `completed` inline instead of being re-fetche
 The user interface is built as a single-page reactive application rendered within Tauri or a modern browser [VERIFY: frontend/package.json:1-40].
 
 ### 8.1 View Routing (`ViewMode`)
-Managed inside `frontend/components/layout/MainContent.tsx` [VERIFY: frontend/components/layout/MainContent.tsx:86-170]:
+Managed inside `frontend/components/layout/MainContent.tsx` [VERIFY: frontend/types.ts:117]:
 - **`gallery`**: Virtualized photo grid supporting justified aspect ratio rows, multi-selection, and bulk metadata operations.
 - **`explore`**: Spatiotemporal trip clustering, "On This Day" anniversary retrospectives, and photography lens/camera statistics.
 - **`people`**: Face identity management, profile naming, and candidate face verification.
 - **`albums`**: Custom albums and smart albums (auto-classified screenshots, documents, and locations).
+- **`sharing`**: Sharing/portal surfaces for tokenized links and LAN peers.
+- **`favorites`**: Favorited media collection.
 - **`map`**: Interactive Leaflet map displaying photo geographic clusters and GPS tag editors.
 - **`locked`**: PIN-protected vault for confidential media, isolated from general search and APIs.
 - **`trash`**: Soft-delete staging area supporting single/bulk restoration and permanent purging.
-- **`agent`**: Natural language assistant interface for photo search and collection curation.
 - **`toolbox`**: Image utility workspace for batch watermarking, palette extraction, and format transcoding.
-- **`projects`**: Non-linear video editor project management dashboard.
-- **`utilities`**: Storage cleanup tools, perceptual duplicate finder, blurry photo detector, diagnostics, and Library Health & Recovery Center (`LibraryHealthView`).
-- **`appearance`**: Custom themes, accent colors, and animation tuning.
-- **`cull`**: High-speed review and fast culling workspace (`CullingView`) with synchronized 100%/200% dual-canvas compare, burst sequence filmstrip, sharpest frame indicator, and rapid keyboard triage.
+- **`utilities`**: Storage cleanup tools, perceptual duplicate finder, blurry photo detector, diagnostics, background jobs (`JobsView`), and Library Health & Recovery Center (`LibraryHealthView`).
+- **`settings`** / **`appearance`**: Server preferences and theme/accent/animation tuning.
+- **`dashboard`**: Overview surface.
+
+The `ViewMode` union is `gallery | explore | sharing | albums | favorites | settings | utilities | appearance | locked | map | trash | people | toolbox | dashboard` [VERIFY: frontend/types.ts:117].
 
 ### 8.2 Complete Zustand Store Inventory
 The frontend state is partitioned into specialized stores under `frontend/store/`:
@@ -406,13 +409,17 @@ The frontend state is partitioned into specialized stores under `frontend/store/
 8. **`editDraftStore.ts`**: Auto-save draft storage for in-progress image edits to prevent data loss.
 9. **`galleryLayoutStore.ts`**: Grid layout preferences (justified vs masonry, thumbnail scale, display details).
 10. **`mobileStore.ts`**: Responsive mobile drawer states, bottom navigation, and touch gesture handlers.
-11. **`cullStore.ts`**: High-speed triage state, burst sequence clusters, candidate selection, synchronized pan/zoom offsets, auto-advance, and purge undo stack.
-12. **`authStore.ts`**: Sign-in state machine — `phase` (`boot` / `checking` / `needs_setup` /
+11. **`authStore.ts`**: Sign-in state machine — `phase` (`boot` / `checking` / `needs_setup` /
     `login` / `ready`), the current account, `bootstrap()` against `/auth/status`, and
     `login` / `setup` / `logout` / `changePassword` / `revokeSession` / `revokeEverywhere` /
     `refreshMediaToken` / `handleUnauthorized`. Credentials themselves live in
     `services/authTokens.ts`, a leaf module that never imports `constants.ts`
     [VERIFY: frontend/store/authStore.ts].
+13. **`capabilitiesStore.ts`**: Model capability state (installed / enabled / resident-in-RAM) and unload actions.
+14. **`jobsStore.ts`**: Background job queue state — jobs and counts, worker/stage pause state, cancel, retry, and prune (polled by `JobsView` every 5s).
+15. **`notificationStore.ts`**: Transient notification/toast queue.
+16. **`peopleSettingsStore.ts`**: People & face recognition preferences.
+17. **`nle/`**: The NLE's finer-grained stores alongside `nleStore.ts` — `actionsStore.ts`, `historyStore.ts`, `playbackStore.ts`, `projectStore.ts`, `timelineStore.ts`, `timelineMath.ts`, `uiStore.ts`.
 
 `services/apiFetch.ts` installs one `window.fetch` and `window.EventSource` wrapper at boot,
 before React mounts. It attaches `Authorization` / `X-API-Key` and appends `?auth_token=` to
@@ -452,40 +459,28 @@ screen instead of the library, re-mints the media token every ten minutes, and i
 
 ---
 
-## 10. Autonomous Conversational Agent (`AgentView`)
+## 10. Local Network Synchronization, Sharing & Import Tools
 
-Mounted under `/api/v1/agent/...` and `frontend/components/AgentView/` [VERIFY: backend_rust/src/routes/agent.rs:34-100].
-
-### Workflow & Capabilities
-1. **Session Persistence**: Chat sessions are stored in `agent_sessions`, and message histories are tracked in `agent_messages` with structured JSON columns for tool payloads (`photos_json`, `plan_json`, `tools_json`) [VERIFY: backend_rust/src/db.rs:199-217].
-2. **Autonomous Intent Parsing**: The planner classifies user prompts into structured search intents (`photo_search`, `analyze_photo`, `count_photos`, `create_smart_album`) [VERIFY: backend_rust/src/services/agent_planner.rs:68-76].
-3. **Multimodal Reasoning**: Users can upload or reference images directly in chat to query visual similarities or request detailed descriptions [VERIFY: backend_rust/src/routes/agent.rs:310-345].
-4. **Interactive UI Feedback**: Renders thinking step indicators, suggested follow-ups, and inline interactive photo grids allowing instant selection and album creation.
-
----
-
-## 11. Local Network Synchronization, Sharing & Import Tools
-
-### 11.1 LAN Peer Discovery & EasyShare Device-to-Device Push (`backend_rust/src/services/lan_beacon.rs`, `backend_rust/src/routes/lan_sync.rs`)
+### 10.1 LAN Peer Discovery & EasyShare Device-to-Device Push (`backend_rust/src/services/lan_beacon.rs`, `backend_rust/src/routes/lan_sync.rs`)
 - **UDP Beacon Discovery**: Broadcasts JSON presence beacons every 3 seconds on UDP port `8272` to `255.255.255.255:8272` declaring `peer_id`, `hostname`, `ip`, `port`, and `device_type`.
 - **Peer Liveness Registry**: Maintains an in-memory `Arc<RwLock<HashMap<String, DiscoveredPeer>>>` registry, automatically pruning inactive peers after 10 seconds. Exposed via `GET /api/v1/lan/nearby` [VERIFY: backend_rust/src/services/lan_beacon.rs:1-170; backend_rust/src/routes/lan_sync.rs:30-45].
 - **Local Network Detection**: Probes non-loopback IPv4 gateway address to construct LAN URLs returned via `GET /api/v1/lan/network-info` [VERIFY: backend_rust/src/services/lan_beacon.rs:77-95].
 - **Direct EasyShare Push**: Streams binary media files directly to the discovered target peer's upload endpoint via `POST /api/v1/lan/push-to-peer`, reporting progress without external cloud intermediaries [VERIFY: backend_rust/src/routes/lan_sync.rs:60-120].
 - **PIN-Secured Pairing & Manifest Sync**: Exchanges cryptographically signed pairing tokens authenticated by user PIN and differential UUID manifests over high-speed local TCP [VERIFY: backend_rust/src/routes/lan_sync.rs:130-170].
 
-### 11.2 Ephemeral Resource Sharing & QR Codes (`backend_rust/src/routes/shares.rs`, `frontend/components/sharing/`)
+### 10.2 Ephemeral Resource Sharing & QR Codes (`backend_rust/src/routes/shares.rs`, `frontend/components/sharing/`)
 - **Dual-Mode Share Interface**: Unified `ShareModal` accessible from Lightbox toolbar, multi-selection BulkActionsBar, and Album details headers [VERIFY: frontend/components/sharing/ShareModal.tsx:1-350].
 - **Canvas QR Code Generation**: In-browser dynamic QR rendering via `qrcode` canvas rendering pointing to `http://<LAN_IP>:8269/share/<token>` for seamless mobile camera scanning.
 - **Tokenized Links & Privacy Redaction**: Generates secure UUID sharing tokens (`POST /api/v1/shares`) with configurable expiry (1h, 24h, 7d, never), SHA-256 password protection, and server-side EXIF camera and GPS coordinate redaction [VERIFY: backend_rust/src/routes/shares.rs:20-110].
 - **Standalone Recipient Portal**: Lightweight recipient viewing portal at `/share/:token` (`SharePortalView.tsx`) offering passcode unlock cards, responsive photo/album previews, and single or batch downloads [VERIFY: frontend/components/sharing/SharePortalView.tsx:1-250].
 
-### 11.3 Google Takeout ZIP Importer (`backend_rust/src/routes/google_import.rs`)
+### 10.3 Google Takeout ZIP Importer (`backend_rust/src/routes/google_import.rs`)
 - **Archive Extraction**: Accepts Google Takeout ZIP uploads, unpacks image/video binaries, and parses companion `.json` metadata sidecar files [VERIFY: backend_rust/src/routes/google_import.rs:9-50].
 - **Timestamp & GPS Reconciliation**: Merges Google's `photoTakenTime` timestamps and geodata back into the database records.
 
 ---
 
-## 12. Model Packs
+## 11. Model Packs
 
 Source: `backend_rust/src/services/packs.rs`
 
@@ -494,7 +489,7 @@ Source: `backend_rust/src/services/packs.rs`
 
 ---
 
-## 13. Command-Line Interface (`cli/`)
+## 12. Command-Line Interface (`cli/`)
 
 The CLI is a fast, statically compiled Rust application built with `clap` and `reqwest` [VERIFY: cli/src/main.rs:14-105].
 
@@ -508,6 +503,11 @@ prism photos --limit 50
 prism photo <id_or_uuid>
 prism search "sunset at the beach" --limit 20
 
+# People, albums & previewing
+prism people
+prism albums
+prism view /path/to/media.jpg   # Quick Look preview in a standalone window
+
 # Library management
 prism import /path/to/photos --recursive
 prism export --album-id 4 --output-dir /backup/album4
@@ -520,7 +520,7 @@ prism diagnostics
 
 ---
 
-## 14. Security, Privacy, and Sandboxing
+## 13. Security, Privacy, and Sandboxing
 
 1. **Zero External Network Calls**: The core backend binds strictly to `0.0.0.0` or `127.0.0.1` and performs zero background phone-home calls.
 2. **Encrypted Passwords**: All local administrative credentials and sharing link passwords use Argon2 with cryptographically secure random salt strings [VERIFY: backend_rust/src/db.rs:309-318].
@@ -532,7 +532,7 @@ prism diagnostics
 
 ---
 
-## 15. Development, Build, Testing, and Troubleshooting Guide
+## 14. Development, Build, Testing, and Troubleshooting Guide
 
 ### Environment Variables
 | Variable | Default | Purpose |
@@ -579,14 +579,14 @@ pnpm tsc               # Type-check TypeScript sources
 
 ### Common Diagnostic Tasks
 - **Database Inspection**: `sqlite3 backend_rust/prism.db "PRAGMA quick_check;"` [VERIFY: backend_rust/src/db.rs:36-37].
-- **Database Compaction**: `POST /api/v1/settings/vacuum` executes SQLite `VACUUM` to reclaim disk space [VERIFY: backend_rust/src/routes/mod.rs:515].
+- **Database Compaction**: `POST /api/v1/settings/vacuum` executes SQLite `VACUUM` to reclaim disk space [VERIFY: backend_rust/src/routes/mod.rs:1286].
 - **Backend Logging**: Set `RUST_LOG=debug cargo run` to observe real-time worker loop scheduling, sysfs polling, and inference execution.
 
 ---
 
-## 16. Reliability, Workflow Workspaces & Zero-Knowledge Vault Specification
+## 15. Reliability, Workflow Workspaces & Zero-Knowledge Vault Specification
 
-### 16.1 Library Health & Recovery Center
+### 15.1 Library Health & Recovery Center
 - **Atomic SQLite WAL Live Backup**: Replaces naive file copying with SQLite `VACUUM INTO 'backups/prism_backup_TIMESTAMP.db'`. Guarantees 100% consistent, defragmented, self-contained snapshots even under active background indexing and WAL transactions. Backups are verified with `PRAGMA quick_check;` before entry into `library_backups` [VERIFY: backend_rust/src/routes/utilities.rs:710-760].
 - **Missing Media & Broken Paths Scanner**: `POST /api/v1/library/health/scan-missing` audits all photo paths in SQLite, identifying unmounted volumes, deleted originals, or broken directory trees.
 - **Batch Media Relinker**: `POST /api/v1/library/health/relink` updates base storage paths across all indexed items when drive mount points change [VERIFY: backend_rust/src/routes/library_health.rs].
@@ -595,33 +595,27 @@ pnpm tsc               # Type-check TypeScript sources
   - High-Speed Thumbnails (`thumbnails/`)
   - AI Neural Models (`models/onnx/`)
   - Video Transcodes & Proxies (`prism_proxies/`)
-  - Database & Indices (`prism.db`, `hnsw.index`)
+  - Database & Indices (`prism.db`, `prism_hnsw.{json,idmap,hnsw.graph,hnsw.data}`)
 
-### 16.2 Fast Review & Culling Workspace (`/cull`)
-- **Tri-State Culling Architecture**: Photos feature dedicated metadata columns: `cull_status` (`'unflagged'`, `'picked'`, `'rejected'`), `rating` (0–5 stars), and `burst_group_id` (indexed UUID) [VERIFY: backend_rust/src/db.rs:102-105].
-- **Burst Auto-Clustering Heuristic**: Photos taken within $\Delta t \le 2.0\text{s}$ with identical camera hardware or perceptual hash Hamming distance $\mathcal{H}(\text{phash}_i, \text{phash}_{i+1}) \le 12$ are grouped into burst stacks. The frame with highest Laplacian blur variance is crowned the sharpest cover [VERIFY: backend_rust/src/routes/cull.rs].
-- **Synchronized Comparison View**: `CullingView.tsx` features dual-canvas comparison with locked cursor pan and 100%/200% pixel-peep zoom to compare focus sharpness side-by-side [VERIFY: frontend/components/culling/CullingView.tsx].
-- **Rapid Triage Hotkeys**: `P` (Pick + next), `X` (Reject + next), `U` (Unflag + next), `1`-`5` (Ratings), `C` (Compare mode), `Space` (Inspect zoom).
-- **Atomic Rejected Purge with Undo**: `POST /api/v1/cull/purge-rejected` atomically moves all rejected photos to trash and returns an undo token valid for reversible restoration.
+### 15.2 Culling Metadata
+- **Tri-State Culling Columns**: Photos carry `cull_status` (`'unflagged'` default), `rating` (integer, default 0), and `burst_group_id`, all indexed. A `burst_culling` capability flag is advertised alongside the other feature flags. There is no dedicated culling workspace or `/cull/*` API — the columns exist but no cull routes or `CullingView` are implemented [VERIFY: backend_rust/src/db.rs:650-687, backend_rust/src/routes/utilities.rs:781].
+- **Unified Activity Center & Hardware Transparency**: Background workers surface explicit, human-readable pause reasons from `HardwareScheduler` (e.g., `"Paused: Battery at 18% (threshold: 20%)"`, `"Paused: CPU thermal throttling (88°C)"`, or `"Paused by user"`) [VERIFY: backend_rust/src/services/worker.rs:620-660].
+- **Fine-Grained Worker Stage Controls**: Independent pause/resume for individual pipeline stages: Thumbnails, Face Recognition, SigLIP Embeddings, and OCR Text Extraction via `POST /api/v1/jobs/pause-stage` [VERIFY: backend_rust/src/routes/jobs.rs:20].
+- **Album Priority Promotion**: `POST /api/v1/jobs/prioritize-album/:album_id` reprioritizes the SQLite job queue to process a designated album's photos ahead of the backlog [VERIFY: backend_rust/src/routes/jobs.rs:22].
 
-### 16.3 Unified Activity Center & Hardware Transparency
-- **Hardware Telemetry Integration**: Background workers surface explicit, human-readable pause reasons from `HardwareScheduler` (e.g., `"Paused: Battery at 18% (threshold: 20%)"`, `"Paused: CPU thermal throttling (88°C)"`, or `"Paused by user"`) [VERIFY: backend_rust/src/services/worker.rs:620-660].
-- **Fine-Grained Worker Stage Controls**: Independent pause/resume for individual pipeline stages: Thumbnails, Face Recognition, SigLIP Embeddings, and OCR Text Extraction via `POST /api/v1/jobs/pause-stage`.
-- **Album Priority Promotion**: `POST /api/v1/jobs/prioritize-album/:album_id` reprioritizes SQLite job queue to process a designated album's photos ahead of the backlog.
-
-### 16.4 Metadata Portability & Search Transparency
+### 15.3 Metadata Portability & Search Transparency
 - **Adobe XMP Sidecars**: Non-destructive photo adjustments (exposure, contrast, highlights, shadows, crop) are serialized to standard Adobe Camera Raw `.xmp` sidecar files on disk alongside original photos [VERIFY: backend_rust/src/services/xmp.rs].
 - **Universal Library JSON Archive**: `POST /api/v1/utilities/export-metadata` exports a complete, portable ZIP package containing `prism_library_manifest.json` (all albums, people, tags, locations, timestamps, and edit history) [VERIFY: backend_rust/src/routes/library_export.rs].
-- **Search Match Explanations**: `fused_search` returns match justification badges (`"Matched OCR: invoice"`, `"Matched Concept: sunset"`, `"Matched Camera: Sony A7IV"`) [VERIFY: backend_rust/src/services/agent_search.rs:160-200].
+- **Search Ranking Transparency**: `fused_search` returns the merged result list with reciprocal-rank scoring across the lexical and semantic legs [VERIFY: backend_rust/src/routes/utilities.rs:520-532].
 
-### 16.5 Zero-Knowledge Encrypted Vault Architecture
+### 15.4 Zero-Knowledge Encrypted Vault Architecture
 - **AES-256-GCM Envelope Encryption at Rest**: Moving photos to the locked vault encrypts both the full-resolution file and cached thumbnails using AES-256-GCM with unique 96-bit nonces, storing `.prism_enc` files and shredding plaintext originals. Key derivation utilizes Argon2id with random 128-bit salt [VERIFY: backend_rust/src/services/vault_crypto.rs].
 - **Dual-Mode Password Recovery**:
   - **Option 3: Printable/Downloadable Emergency Kit**: Generates an armored recovery token (`PRISM-RECOVERY-XXXX-...`) and downloadable `prism-vault-recovery.txt` containing instructions and wrapped key backup.
   - **Option 2: OS Secure Enclave / Keyring Escrow**: Secure platform token escrowing allows frictionless unlocking via OS biometric/system credentials.
 - **In-Memory Decryption**: Unlocked vault items are streamed directly into memory via Axum without writing unencrypted temporary files to disk.
 
-### 16.6 First-Run Onboarding Wizard & Everyday Polish
+### 15.5 First-Run Onboarding Wizard & Everyday Polish
 - **First-Run Onboarding Wizard**: `FirstRunWizardModal.tsx` guides new users on launch:
   1. Storage Architecture: "Index in Place" (non-destructive) vs. "Copy into Prism".
   2. Storage Footprint Calculator: Real-time thumbnail and vector cache estimator based on library size.

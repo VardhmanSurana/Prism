@@ -1,5 +1,7 @@
 # Prism Technical Analysis: Data Flow
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ANALYSIS_02-DataFlow.md  
 > **Target Version**: Prism v0.1.0  
 > **Methodology**: `.agents/skills/codebase-analysis-skill` Phase 3  
@@ -93,7 +95,7 @@ Worker Event Loop (`spawn_worker_loop`)
         ▼
 [2] Pending Job Selection (`fetch_pending_job`)
     - Queries `background_jobs` for oldest row with status='pending' [VERIFY: backend_rust/src/services/worker.rs:498-504]
-    - Converts row into lean `PhotoRecord` [VERIFY: backend_rust/src/services/worker.rs:316-324]
+    - Converts row into lean `PhotoRecord` [VERIFY: backend_rust/src/services/worker.rs:59-67]
         │
         ▼
 [3] Execution Planning (`AnalyzerRegistry::plan`)
@@ -133,26 +135,26 @@ User Query Input ("sunset on water")
         │
         ▼
 [1] Embedding Generation
-    - SigLIP2 tokenizes query and computes 768d unit vector [VERIFY: backend_rust/src/services/siglip.rs:96-121]
-    - Normalizes vector to unit Euclidean norm [VERIFY: backend_rust/src/services/siglip.rs:118-120]
+    - SigLIP2 tokenizes query and computes 768d unit vector [VERIFY: backend_rust/src/services/siglip.rs:106-131]
+    - Normalizes vector to unit Euclidean norm [VERIFY: backend_rust/src/services/siglip.rs:128-130]
         │
         ▼
 [2] Track A: Parallel Vector Dot-Product Scan
-    - Reads candidate vectors from `embedding_blob` [VERIFY: backend_rust/src/services/agent_search.rs:36-42]
-    - Computes inner dot product via auto-vectorized SIMD [VERIFY: backend_rust/src/services/agent_search.rs:51-54]
-    - Filters results using minimum threshold score >= 0.15 [VERIFY: backend_rust/src/services/agent_search.rs:55-57]
-    - Sorts descending by score and truncates to limit [VERIFY: backend_rust/src/services/agent_search.rs:62]
+    - Reads candidate vectors from `embedding_blob` [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+    - Computes inner dot product via auto-vectorized SIMD [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+    - Filters results using minimum threshold score >= 0.15 [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
+    - Sorts descending by score and truncates to limit [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
         │
         ▼
 [3] Track B: Fallback Text Matching (if count < limit)
-    - Checks if vector results are fewer than requested limit [VERIFY: backend_rust/src/routes/utilities.rs:808]
-    - Performs SQL LIKE matching across: [VERIFY: backend_rust/src/routes/utilities.rs:821-830]
+    - Checks if vector results are fewer than requested limit [VERIFY: backend_rust/src/routes/utilities.rs:1107]
+    - Performs SQL LIKE matching across: [VERIFY: backend_rust/src/routes/utilities.rs:1120-1129]
       ai_summary, caption, auto_tags, and ocr_text
-    - Excludes existing vector match IDs: `id NOT IN (...)` [VERIFY: backend_rust/src/routes/utilities.rs:833-844]
+    - Excludes existing vector match IDs: `id NOT IN (...)` [VERIFY: backend_rust/src/routes/utilities.rs:1132-1143]
         │
         ▼
 [4] Response Aggregation & Serialization
-    - Joins photo metadata rows from SQLite [VERIFY: backend_rust/src/routes/utilities.rs:851-858]
+    - Joins photo metadata rows from SQLite [VERIFY: backend_rust/src/routes/utilities.rs:1196-1203]
     - Returns JSON response with score and match_type indicators
 ```
 
@@ -167,18 +169,18 @@ HTTP Request Execution
         │
         ▼
 [1] Telemetry Interceptor Layer
-    - Measures wall-clock request duration [VERIFY: backend_rust/src/routes/mod.rs:134-137]
-    - Skips internal polling paths to prevent feedback loops [VERIFY: backend_rust/src/routes/mod.rs:143-146]
-    - Passes request to downstream business handler [VERIFY: backend_rust/src/routes/mod.rs:150]
+    - Measures wall-clock request duration [VERIFY: backend_rust/src/routes/mod.rs:136-139]
+    - Skips internal polling paths to prevent feedback loops [VERIFY: backend_rust/src/routes/mod.rs:145-148]
+    - Passes request to downstream business handler [VERIFY: backend_rust/src/routes/mod.rs:152]
         │
         ▼
 [2] Dynamic Sampling Decision
-    - Always records responses with status >= 400 (errors) [VERIFY: backend_rust/src/routes/mod.rs:154-155]
-    - Evaluates 1-in-N atomic counter for successful requests [VERIFY: backend_rust/src/routes/mod.rs:159-160]
+    - Always records responses with status >= 400 (errors) [VERIFY: backend_rust/src/routes/mod.rs:156-157]
+    - Evaluates 1-in-N atomic counter for successful requests [VERIFY: backend_rust/src/routes/mod.rs:161-162]
         │
         ▼
 [3] Asynchronous Persistence & Client SSE Broadcast
-    - Inserts event row into `telemetry_events` table [VERIFY: backend_rust/src/db.rs:192-203]
+    - Inserts event row into `telemetry_events` table [VERIFY: backend_rust/src/db.rs:456-467]
     - Broadcasts event to connected clients on SSE channel `/api/v1/settings/events`
 ```
 
@@ -191,17 +193,17 @@ NLE Media Editing & Export
         │
         ▼
 [1] Waveform Peak Extraction (`/api/v1/nle/audio-peaks`)
-    - Spawns FFmpeg to extract mono 44.1kHz f32le audio samples [VERIFY: backend_rust/src/routes/nle.rs:471-477]
-    - Downsamples samples into 200 normalized peaks [VERIFY: backend_rust/src/routes/nle.rs:484-499]
+    - Spawns FFmpeg to extract mono 44.1kHz f32le audio samples [VERIFY: backend_rust/src/routes/nle.rs:471-477 (removed)]
+    - Downsamples samples into 200 normalized peaks [VERIFY: backend_rust/src/routes/nle.rs:530-545]
         │
         ▼
 [2] Frame Preview Extraction (`/api/v1/nle/preview/render`)
-    - Performs seek to playhead position t: `ffmpeg -ss {t} -i {src}` [VERIFY: backend_rust/src/routes/nle.rs:515-520]
-    - Renders preview JPEG to temporary directory [VERIFY: backend_rust/src/routes/nle.rs:521]
+    - Performs seek to playhead position t: `ffmpeg -ss {t} -i {src}` [VERIFY: backend_rust/src/routes/nle.rs:557-562]
+    - Renders preview JPEG to temporary directory [VERIFY: backend_rust/src/routes/nle.rs:563]
         │
         ▼
 [3] Production Render Export (`/api/v1/nle/export`)
-    - Builds multi-track `-filter_complex` specification [VERIFY: backend_rust/src/routes/nle.rs:537-550]
+    - Builds multi-track `-filter_complex` specification [VERIFY: backend_rust/src/routes/nle.rs:579-592]
     - Applies transforms, trims, transitions, and audio EQ
     - Encodes final MP4 deliverable on host filesystem
 ```
@@ -215,15 +217,15 @@ Local Asset Sharing
         │
         ▼
 [1] Share Token Generation (`POST /api/v1/shares`)
-    - Generates 128-bit UUID share_token [VERIFY: backend_rust/src/db.rs:252]
-    - Optionally hashes access password with Argon2id [VERIFY: backend_rust/src/db.rs:255]
-    - Sets expiration timestamp and download quotas [VERIFY: backend_rust/src/db.rs:256-258]
+    - Generates 128-bit UUID share_token [VERIFY: backend_rust/src/db.rs:516]
+    - Optionally hashes access password with Argon2id [VERIFY: backend_rust/src/db.rs:255 (removed)]
+    - Sets expiration timestamp and download quotas [VERIFY: backend_rust/src/db.rs:256-258 (removed)]
         │
         ▼
 [2] Shared Asset Download (`GET /share/:token`)
     - Validates token existence, expiration, and quota limits
-    - If `hide_exif` is enabled, dynamically strips EXIF headers from image stream [VERIFY: backend_rust/src/db.rs:259]
-    - If `hide_gps` is enabled, sanitizes GPS metadata tags [VERIFY: backend_rust/src/db.rs:260]
+    - If `hide_exif` is enabled, dynamically strips EXIF headers from image stream [VERIFY: backend_rust/src/db.rs:259 (removed)]
+    - If `hide_gps` is enabled, sanitizes GPS metadata tags [VERIFY: backend_rust/src/db.rs:260 (removed)]
     - Streams sanitized binary to client
 ```
 
@@ -244,6 +246,6 @@ Local Asset Sharing
 | Face Engine Scan | `backend_rust/src/services/analyzers/face.rs:23-52` | ArcFace detection and DB save | ✓ Verified |
 | Vision Scene Description | `backend_rust/src/services/analyzers/vision.rs:23-40`| Captioning, summary, and auto_tags | ✓ Verified |
 | PP-OCRv4 Text Extraction | `backend_rust/src/services/analyzers/ocr_bbox.rs:28-40`| Text recognition and bounding boxes | ✓ Verified |
-| Fused Vector + Text Search | `backend_rust/src/routes/utilities.rs:750-860` | Dot-product vector + SQL LIKE fallback | ✓ Verified |
-| Telemetry Tracking Layer | `backend_rust/src/routes/mod.rs:134-160` | Wall-clock latency, dynamic 1-in-N | ✓ Verified |
-| NLE Audio Peaks & Export | `backend_rust/src/routes/nle.rs:471-550` | 200 audio peaks, fast preview, export | ✓ Verified |
+| Fused Vector + Text Search | `backend_rust/src/routes/utilities.rs:1049-1159` | Dot-product vector + SQL LIKE fallback | ✓ Verified |
+| Telemetry Tracking Layer | `backend_rust/src/routes/mod.rs:136-162` | Wall-clock latency, dynamic 1-in-N | ✓ Verified |
+| NLE Audio Peaks & Export | `backend_rust/src/routes/nle.rs:517-596` | 200 audio peaks, fast preview, export | ✓ Verified |

@@ -3,10 +3,10 @@ type: object
 cluster: media
 universe: live
 status: verified
-entity: backend_rust/src/models.rs:24 (Photo); table `photos` (backend_rust/src/db.rs:92)
+entity: backend_rust/src/models.rs:23 (Photo); table `photos` (backend_rust/src/db.rs:338)
 checked: 2026-12-06
 branch: main @ 96e6d92
-cites: [backend_rust/src/models.rs:14, backend_rust/src/models.rs:24, backend_rust/src/models.rs:106, backend_rust/src/models.rs:115, backend_rust/src/models.rs:120, backend_rust/src/db.rs:92, frontend/types.ts:1]
+cites: [backend_rust/src/models.rs:13, backend_rust/src/models.rs:23, backend_rust/src/models.rs:105, backend_rust/src/models.rs:114, backend_rust/src/models.rs:119, backend_rust/src/db.rs:338, frontend/types.ts:1]
 ---
 
 # Photo
@@ -15,17 +15,17 @@ Product "photo"; code `Photo`, table `photos`. **Video is not a separate type** 
 
 ## Why this shape
 
-Single `photos` row carries identity + filesystem + EXIF + organization + derived search + editing state; `PHOTO_LIST_COLUMNS` `models.rs:14` deliberately omits huge `embedding`,`embedding_blob`,`ocr_bboxes`,`adjustments_json` from grid; **`ocr_text` kept**; detail route reads `ocr_bboxes`/`adjustments_json` off disk. `#[serde(default)]`/`#[sqlx(default)]` on newer fields for old rows. `PHOTO_LIST_COLUMNS` narrower than `SELECT *` for SQLite overflow.
+Single `photos` row carries identity + filesystem + EXIF + organization + derived search + editing state; `PHOTO_LIST_COLUMNS` `models.rs:13` deliberately omits huge `embedding`,`embedding_blob`,`ocr_bboxes`,`adjustments_json` from grid; **`ocr_text` kept**; detail route reads `ocr_bboxes`/`adjustments_json` off disk. `#[serde(default)]`/`#[sqlx(default)]` on newer fields for old rows. `PHOTO_LIST_COLUMNS` narrower than `SELECT *` for SQLite overflow.
 
 ## Shape
 
-- Identity `id` i64 PK + `uuid?`, `filename`, `path`, `url?`, `device_id?`, `is_external`, `hash?`, `phash?`, `content_type`, `mime_type`, `file_type` (`"video"`→`is_video`, MIME `video/` fallback `models.rs:115`), `file_size?`.
-- `key()` `models.rs:106` = `uuid` else `id`. `normalize_display_fields()` `models.rs:120` sets `/api/v1/photos/{key}/thumbnail`, `/animated`, `/motion`, `date_taken`←`upload_date`, `date`←`date_taken`. **`motion_video_path` `#[serde(skip_serializing)]`, `motion_video_url` computed.**
+- Identity `id` i64 PK + `uuid?`, `filename`, `path`, `url?`, `device_id?`, `is_external`, `hash?`, `phash?`, `content_type`, `mime_type`, `file_type` (`"video"`→`is_video`, MIME `video/` fallback `models.rs:114`), `file_size?`.
+- `key()` `models.rs:105` = `uuid` else `id`. `normalize_display_fields()` `models.rs:119` sets `/api/v1/photos/{key}/thumbnail`, `/animated`, `/motion`, `date_taken`←`upload_date`, `date`←`date_taken`. **`motion_video_path` `#[serde(skip_serializing)]`, `motion_video_url` computed.**
 - Media `width`,`height`,`aspect_ratio`, `duration?`,`fps?`,`codec?`,`audio_codec?`,`rotation?`, `animated_url?`, `is_motion_photo`,`motion_video_path?`,`motion_video_url?`, `video_faces_scanned`. `pix_fmt`/`color_range` not in backend `Photo` (frontend-only).
 - EXIF `date?`,`date_taken?`,`upload_date?`,`city?`,`state?`,`country?`,`latitude?`,`longitude?`,`location?`,`exif_make?`,`exif_model?`,`exif_focal_length?`,`exif_iso?`.
 - Derived `caption?`,`ai_summary?`,`auto_tags?`,`ocr_text?`,`ocr_bboxes?`,`blur_score?`, `embedding`,`embedding_blob` (omitted `PHOTO_LIST_COLUMNS`).
 - Org `is_favorite`,`is_locked`,`is_trash`, `event_id?`, `cull_status?`,`rating?`,`burst_group_id?`, `missing_since?`,`last_verified?`. (`is_locked` vault ≠ `auth`; trash ≠ missing.) Editing `adjustments_json?` (not in `PHOTO_LIST_COLUMNS`).
-- Citations `models.rs:24-103`; table `db.rs:92`. Comment vs code disagreement: comment says `embedding` 768-float JSON + `embedding_blob` ~3KB f32 "never consumed by grid" + `adjustments_json` absent detail-only; code confirms `#[serde(skip_serializing)]` motion + `motion_video_url`. **Not claiming full `photos` DDL columns beyond struct + `PHOTO_LIST_COLUMNS`.**
+- Citations `models.rs:23-101`; table `db.rs:338`. Comment vs code disagreement: comment says `embedding` 768-float JSON + `embedding_blob` ~3KB f32 "never consumed by grid" + `adjustments_json` absent detail-only; code confirms `#[serde(skip_serializing)]` motion + `motion_video_url`. **Not claiming full `photos` DDL columns beyond struct + `PHOTO_LIST_COLUMNS`.**
 
 ## Connected to
 
@@ -51,4 +51,4 @@ Single `photos` row carries identity + filesystem + EXIF + organization + derive
 
 ## See
 
-- Source: `backend_rust/src/models.rs:24`, `backend_rust/src/db.rs:92`, `frontend/types.ts:1`.
+- Source: `backend_rust/src/models.rs:23`, `backend_rust/src/db.rs:338`, `frontend/types.ts:1`.

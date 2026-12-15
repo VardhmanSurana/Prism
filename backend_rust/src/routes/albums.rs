@@ -89,7 +89,7 @@ const SYSTEM_SMART_ALBUMS: &[SystemSmartAlbum] = &[
     SystemSmartAlbum {
         key: "videos",
         name: "Videos",
-        filter: "mime_type LIKE 'video/%'",
+        filter: "mime_type {like} 'video/%'",
     },
     SystemSmartAlbum {
         key: "recent",
@@ -124,12 +124,12 @@ const SYSTEM_SMART_ALBUMS: &[SystemSmartAlbum] = &[
     SystemSmartAlbum {
         key: "screenshots",
         name: "Screenshots & Captures",
-        filter: "(filename LIKE '%creenshot%' OR filename LIKE '%Screen Shot%')",
+        filter: "(filename {like} '%creenshot%' OR filename {like} '%Screen Shot%')",
     },
     SystemSmartAlbum {
         key: "documents",
         name: "Receipts & Documents",
-        filter: "(mime_type LIKE 'application/%' OR filename LIKE '%.pdf' \
+        filter: "(mime_type {like} 'application/%' OR filename {like} '%.pdf' \
                  OR LENGTH(ocr_text) > 300 \
                  OR id IN (SELECT photo_id FROM photo_categories WHERE category = 'documents'))",
     },
@@ -140,13 +140,15 @@ const SYSTEM_SMART_ALBUMS: &[SystemSmartAlbum] = &[
     },
 ];
 
-/// smart_filter - Maps a smart album key to its SQL predicate.
-fn smart_filter(smart_type: &str) -> &'static str {
-    SYSTEM_SMART_ALBUMS
+/// smart_filter - Maps a smart album key to its SQL predicate, with the
+/// case-insensitive match operator filled in for this database.
+fn smart_filter(smart_type: &str) -> String {
+    let filter = SYSTEM_SMART_ALBUMS
         .iter()
         .find(|def| def.key == smart_type)
         .map(|def| def.filter)
-        .unwrap_or("1=1")
+        .unwrap_or("1=1");
+    filter.replace("{like}", crate::db::like())
 }
 
 /// photo_thumbnail_url - Builds the canonical thumbnail URL for a photo row.
@@ -167,7 +169,7 @@ pub async fn list_smart_albums(
     for def in SYSTEM_SMART_ALBUMS.iter() {
         let count: i64 = sqlx::query_scalar(&format!(
             "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({})",
-            def.filter
+            def.filter.replace("{like}", crate::db::like())
         ))
         .fetch_one(&state.db)
         .await
@@ -180,7 +182,7 @@ pub async fn list_smart_albums(
         let cover: Option<(Option<String>, i64)> = sqlx::query_as(&format!(
             "SELECT uuid, id FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({}) \
              ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT 1",
-            def.filter
+            def.filter.replace("{like}", crate::db::like())
         ))
         .fetch_optional(&state.db)
         .await
@@ -357,7 +359,7 @@ pub async fn create_album(
     let is_smart = payload.is_smart.unwrap_or(false);
     let new_uuid = Uuid::new_v4().to_string();
 
-    let id = sqlx::query(
+    let id_result = sqlx::query(
         "INSERT INTO albums (uuid, name, type, is_smart, smart_rules, photo_count) VALUES (?, ?, ?, ?, ?, 0)"
     )
     .bind(&new_uuid)
@@ -367,8 +369,9 @@ pub async fn create_album(
     .bind(&payload.smart_rules)
     .execute(&state.db)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .last_insert_rowid();
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let id = crate::db::last_insert_id(&id_result);
 
     let album = sqlx::query_as::<_, Album>("SELECT * FROM albums WHERE id = ?")
         .bind(id)
@@ -436,12 +439,14 @@ pub async fn add_photos_to_album(
         };
 
         if let Some(pid) = pid_opt {
-            sqlx::query("INSERT OR IGNORE INTO photo_albums (photo_id, album_id) VALUES (?, ?)")
-                .bind(pid)
-                .bind(album.id)
-                .execute(&state.db)
-                .await
-                .ok();
+            sqlx::query(&crate::db::insert_ignore(
+                "INSERT OR IGNORE INTO photo_albums (photo_id, album_id) VALUES (?, ?)",
+            ))
+            .bind(pid)
+            .bind(album.id)
+            .execute(&state.db)
+            .await
+            .ok();
         }
     }
 

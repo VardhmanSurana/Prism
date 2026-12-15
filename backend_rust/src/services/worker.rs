@@ -53,6 +53,17 @@ const BATTERY_MEDIUM: u32 = 50;
 const MONITOR_INTERVAL_SECS: u64 = 10;
 const JOB_POLL_INTERVAL_SECS: u64 = 2;
 
+/// How many analysis jobs the worker may run at the same time. Overridable via
+/// WORKER_CONCURRENCY; clamped to 1..=8. Each job runs a whole analyzer
+/// pipeline, so this bounds concurrent ML inference and SQLite writers.
+fn worker_concurrency() -> usize {
+    std::env::var("WORKER_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(2)
+        .clamp(1, 8)
+}
+
 // ─── Analyzer Trait ───────────────────────────────────────────────────────
 
 /// Minimal photo data needed by analyzers for pre-flight checks.
@@ -612,6 +623,9 @@ pub struct WorkerState {
     pub completed: AtomicU64,
     pub failed: AtomicU64,
     pub currently_processing: AtomicBool,
+    /// Jobs currently running in parallel; `currently_processing` is just its
+    /// derived boolean (`in_flight > 0`) used by the status API and backup swap.
+    in_flight: AtomicU64,
     pub paused_stages: RwLock<HashSet<String>>,
     /// Per-analyzer completion counters, keyed by analyzer name.
     analyzer_counters: HashMap<String, Arc<AtomicU64>>,
@@ -631,6 +645,7 @@ impl WorkerState {
             completed: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             currently_processing: AtomicBool::new(false),
+            in_flight: AtomicU64::new(0),
             paused_stages: RwLock::new(HashSet::new()),
             analyzer_counters,
         })
@@ -709,10 +724,33 @@ impl WorkerState {
             .unwrap_or(0)
     }
 
+    /// mark_job_started - Records one more job in flight.
+    pub fn mark_job_started(&self) {
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+        self.currently_processing.store(true, Ordering::Relaxed);
+    }
+
+    /// mark_job_finished - Records one job leaving flight.
+    pub fn mark_job_finished(&self) {
+        let remaining = self
+            .in_flight
+            .fetch_sub(1, Ordering::Relaxed)
+            .saturating_sub(1);
+        if remaining == 0 {
+            self.currently_processing.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// in_flight - Number of jobs currently running.
+    pub fn in_flight(&self) -> u64 {
+        self.in_flight.load(Ordering::Relaxed)
+    }
+
     /// reset - Performs reset.
     pub fn reset(&self) {
         self.completed.store(0, Ordering::Relaxed);
         self.failed.store(0, Ordering::Relaxed);
+        self.in_flight.store(0, Ordering::Relaxed);
         self.currently_processing.store(false, Ordering::Relaxed);
         for counter in self.analyzer_counters.values() {
             counter.store(0, Ordering::Relaxed);
@@ -838,6 +876,12 @@ pub type WorkerStatus = WorkerStatusSnapshot;
 // ─── Worker Loop (scheduler-driven) ───────────────────────────────────────
 
 /// spawn_worker_loop - Spawns worker loop worker/task.
+/// spawn_worker_loop - Spawns the scheduler-driven worker loop.
+///
+/// The loop dispatches up to `worker_concurrency()` jobs at once (each as its
+/// own tokio task) and only blocks when every slot is busy. All work is under
+/// the `tokio` runtime, so analyzers' `spawn_blocking` ONNX inference uses the
+/// blocking pool and does not starve the dispatcher.
 pub fn spawn_worker_loop(
     worker: Arc<WorkerState>,
     ml_client: MlClient,
@@ -850,11 +894,28 @@ pub fn spawn_worker_loop(
 
         reset_interrupted_jobs(&db).await;
 
+        let max_concurrency = worker_concurrency();
+        info!(
+            "[Scheduler] Running up to {} jobs in parallel",
+            max_concurrency
+        );
+        let mut in_flight = tokio::task::JoinSet::new();
         let mut system_state = SystemState::default();
         let mut poll_deadline = tokio::time::Instant::now();
 
         loop {
-            // Sleep until next poll or until woken by enqueue
+            // Reap finished jobs and keep capacity for new dispatches.
+            while let Some(finished) = in_flight.try_join_next() {
+                if let Err(e) = finished {
+                    warn!("[Scheduler] Job task panicked or was cancelled: {}", e);
+                    worker.mark_job_finished();
+                }
+            }
+            let capacity = max_concurrency.saturating_sub(in_flight.len());
+
+            // Sleep until the next poll or until woken by an enqueue. Each
+            // poll can dispatch up to `capacity` jobs, so a short interval
+            // fills every free slot.
             let _ = tokio::time::timeout_at(poll_deadline, worker.notify.notified()).await;
             poll_deadline =
                 tokio::time::Instant::now() + Duration::from_secs(JOB_POLL_INTERVAL_SECS);
@@ -880,15 +941,17 @@ pub fn spawn_worker_loop(
                 continue;
             }
 
-            let mut runnable: Option<(PendingJob, Vec<&'static str>)> = None;
+            let mut runnable: Vec<(PendingJob, Vec<&'static str>)> = Vec::new();
             let mut unavailable: Option<(&'static str, u64)> = None;
             let mut progressed = false;
 
             for candidate in candidates {
+                if runnable.len() >= capacity {
+                    break;
+                }
                 match JobScheduler::plan_analyzers(&candidate, &system_state, &registry) {
                     ScheduleDecision::RunAnalyzers { analyzers, .. } if !analyzers.is_empty() => {
-                        runnable = Some((candidate, analyzers));
-                        break;
+                        runnable.push((candidate, analyzers));
                     }
                     ScheduleDecision::RunAnalyzers { .. } => {
                         // Empty plan. Distinguish "nothing left to do" (complete
@@ -913,168 +976,192 @@ pub fn spawn_worker_loop(
                 }
             }
 
-            let (job, analyzers) = match runnable {
-                Some(pair) => pair,
-                None => {
-                    // Only throttle when every candidate in the batch is
-                    // unrunnable; completing no-work jobs means there may be
-                    // more work queued beyond this batch.
-                    if !progressed {
-                        if let Some((reason, secs)) = unavailable {
-                            info!("[Scheduler] Throttling ({}), sleeping {}s", reason, secs);
-                            sleep(Duration::from_secs(secs)).await;
-                        }
+            if runnable.is_empty() {
+                // Only throttle when every candidate in the batch is
+                // unrunnable; completing no-work jobs means there may be
+                // more work queued beyond this batch.
+                if !progressed {
+                    if let Some((reason, secs)) = unavailable {
+                        info!("[Scheduler] Throttling ({}), sleeping {}s", reason, secs);
+                        sleep(Duration::from_secs(secs)).await;
                     }
+                }
+                continue;
+            }
+
+            for (job, analyzers) in runnable {
+                // Claim atomically: another worker or loop iteration may have
+                // taken the job between the SELECT and now.
+                if !claim_pending_job(&db, job.job_id).await {
+                    warn!(
+                        "[Scheduler] Job {} was claimed before we could start it; skipping",
+                        job.job_id
+                    );
                     continue;
                 }
-            };
 
-            let photo_id = job.photo_id;
-
-            // Claim atomically: another worker or loop iteration may have taken
-            // the job between the SELECT and now.
-            if !claim_pending_job(&db, job.job_id).await {
-                warn!(
-                    "[Scheduler] Job {} was claimed before we could start it; skipping",
-                    job.job_id
-                );
-                continue;
-            }
-
-            // Pre-flight check: If the source media file does not exist on disk
-            // (e.g. unmounted USB drive or deleted file), fail immediately instead of
-            // running 5 heavy analyzers and retrying up to 5 times in an endless loop.
-            if !std::path::Path::new(&job.photo_path).exists() {
-                warn!(
-                    "[Scheduler] Media file not found on disk: {}. Marking job {} as failed (no retries).",
-                    job.photo_path, job.job_id
-                );
-                let _ = sqlx::query(
-                    "UPDATE background_jobs SET status = 'failed', last_error = 'File not found on disk', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-                )
-                .bind(job.job_id)
-                .execute(&db)
-                .await;
-                worker.failed.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-
-            // One downscaled working copy shared by every analyzer for
-            // stills; videos extract a crisp 1280px working frame (cleaned up
-            // afterwards) and fall back to the 400px thumbnail if needed.
-            let mut working_copy: Option<std::path::PathBuf> = None;
-            let effective_path = if job.is_video {
-                let src = std::path::PathBuf::from(&job.photo_path);
-                let tdir = scheduler.thumbnails_dir.clone();
-                let pid = job.photo_id;
-                let hi_res = if src.exists() {
-                    tokio::task::spawn_blocking(move || {
-                        crate::services::video_thumb::generate_video_thumbnail(
-                            &src,
-                            &tdir,
-                            pid,
-                            1280,
-                            Some("high"),
-                        )
-                    })
-                    .await
-                    .ok()
-                    .and_then(|r| r.ok())
-                } else {
-                    None
-                };
-
-                if let Some(hi_path) = hi_res {
-                    let s = hi_path.to_string_lossy().to_string();
-                    working_copy = Some(hi_path);
-                    s
-                } else {
-                    match scheduler
-                        .resolve_media_image_path(job.photo_id, &job.photo_path, true)
-                        .await
-                    {
-                        Some(p) => p,
-                        None => {
-                            warn!(
-                                "[Scheduler] Could not resolve or generate frame thumbnail for video job {} (photo_id={}). Marking completed.",
-                                job.job_id, job.photo_id
-                            );
-                            let _ = sqlx::query(
-                                "UPDATE photos SET ocr_attempted_at = datetime('now') WHERE id = ?",
-                            )
-                            .bind(job.photo_id)
-                            .execute(&db)
-                            .await;
-
-                            let _ = sqlx::query(
-                                "UPDATE background_jobs SET status = 'completed', last_error = 'No video thumbnail available', next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-                            )
-                            .bind(job.job_id)
-                            .execute(&db)
-                            .await;
-                            worker.completed.fetch_add(1, Ordering::Relaxed);
-                            continue;
-                        }
-                    }
-                }
-            } else {
-                match scheduler
-                    .create_working_copy(job.photo_id, &job.photo_path)
-                    .await
-                {
-                    Some(path) => {
-                        let path_str = path.to_string_lossy().to_string();
-                        working_copy = Some(path);
-                        path_str
-                    }
-                    None => job.photo_path.clone(),
-                }
-            };
-
-            worker.currently_processing.store(true, Ordering::Relaxed);
-            info!(
-                "[Scheduler] Running [{}] on photo_id={}",
-                analyzers.join(", "),
-                photo_id
-            );
-
-            let (stage_names, results) = run_analyzers(
-                &ml_client,
-                &db,
-                &worker,
-                &registry,
-                &job,
-                &analyzers,
-                &effective_path,
-            )
-            .await;
-
-            if let Some(path) = working_copy.take() {
-                let _ = tokio::fs::remove_file(&path).await;
-            }
-
-            if job.is_video
-                && stage_names
-                    .iter()
-                    .zip(results.iter())
-                    .any(|(name, ok)| name == "face" && *ok)
-            {
-                let _ = sqlx::query("UPDATE photos SET video_faces_scanned = 1 WHERE id = ?")
-                    .bind(job.photo_id)
-                    .execute(&db)
+                worker.mark_job_started();
+                let worker = Arc::clone(&worker);
+                let ml_client = ml_client.clone();
+                let db = db.clone();
+                let scheduler = Arc::clone(&scheduler);
+                let registry = Arc::clone(&registry);
+                in_flight.spawn(async move {
+                    process_job(
+                        &worker, &ml_client, &db, &scheduler, &registry, job, &analyzers,
+                    )
                     .await;
+                    worker.mark_job_finished();
+                });
             }
-
-            update_job_status(&db, job.job_id, &stage_names, &results).await;
-
-            if results.iter().all(|s| *s) {
-                worker.completed.fetch_add(1, Ordering::Relaxed);
-            } else {
-                worker.failed.fetch_add(1, Ordering::Relaxed);
-            }
-            worker.currently_processing.store(false, Ordering::Relaxed);
         }
     });
+}
+
+/// process_job - Runs one claimed job's analyzer pipeline to completion.
+#[allow(clippy::too_many_arguments)]
+async fn process_job(
+    worker: &Arc<WorkerState>,
+    ml_client: &MlClient,
+    db: &DbPool,
+    scheduler: &Arc<JobScheduler>,
+    registry: &Arc<AnalyzerRegistry>,
+    job: PendingJob,
+    analyzers: &[&'static str],
+) {
+    let photo_id = job.photo_id;
+
+    // Pre-flight check: If the source media file does not exist on disk
+    // (e.g. unmounted USB drive or deleted file), fail immediately instead of
+    // running 5 heavy analyzers and retrying up to 5 times in an endless loop.
+    if !std::path::Path::new(&job.photo_path).exists() {
+        warn!(
+            "[Scheduler] Media file not found on disk: {}. Marking job {} as failed (no retries).",
+            job.photo_path, job.job_id
+        );
+        let __result = sqlx::query(
+            &format!("UPDATE background_jobs SET status = 'failed', last_error = 'File not found on disk', updated_at = {} WHERE id = ?", crate::db::now())
+        )
+        .bind(job.job_id)
+        .execute(db)
+        .await;
+        worker.failed.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+
+    // One downscaled working copy shared by every analyzer for
+    // stills; videos extract a crisp 1280px working frame (cleaned up
+    // afterwards) and fall back to the 400px thumbnail if needed.
+    let mut working_copy: Option<std::path::PathBuf> = None;
+    let effective_path = if job.is_video {
+        let src = std::path::PathBuf::from(&job.photo_path);
+        let tdir = scheduler.thumbnails_dir.clone();
+        let pid = job.photo_id;
+        let hi_res = if src.exists() {
+            tokio::task::spawn_blocking(move || {
+                crate::services::video_thumb::generate_video_thumbnail(
+                    &src,
+                    &tdir,
+                    pid,
+                    1280,
+                    Some("high"),
+                )
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+        } else {
+            None
+        };
+
+        if let Some(hi_path) = hi_res {
+            let s = hi_path.to_string_lossy().to_string();
+            working_copy = Some(hi_path);
+            s
+        } else {
+            match scheduler
+                .resolve_media_image_path(job.photo_id, &job.photo_path, true)
+                .await
+            {
+                Some(p) => p,
+                None => {
+                    warn!(
+                        "[Scheduler] Could not resolve or generate frame thumbnail for video job {} (photo_id={}). Marking completed.",
+                        job.job_id, job.photo_id
+                    );
+                    let _ = sqlx::query(&format!(
+                        "UPDATE photos SET ocr_attempted_at = {} WHERE id = ?",
+                        crate::db::now()
+                    ))
+                    .bind(job.photo_id)
+                    .execute(db)
+                    .await;
+
+                    let _ = sqlx::query(
+                        &format!("UPDATE background_jobs SET status = 'completed', last_error = 'No video thumbnail available', next_attempt_at = NULL, updated_at = {} WHERE id = ?", crate::db::now())
+                    )
+                    .bind(job.job_id)
+                    .execute(db)
+                    .await;
+                    worker.completed.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
+    } else {
+        match scheduler
+            .create_working_copy(job.photo_id, &job.photo_path)
+            .await
+        {
+            Some(path) => {
+                let path_str = path.to_string_lossy().to_string();
+                working_copy = Some(path);
+                path_str
+            }
+            None => job.photo_path.clone(),
+        }
+    };
+
+    info!(
+        "[Scheduler] Running [{}] on photo_id={}",
+        analyzers.join(", "),
+        photo_id
+    );
+
+    let (stage_names, results) = run_analyzers(
+        ml_client,
+        db,
+        worker,
+        registry,
+        &job,
+        analyzers,
+        &effective_path,
+    )
+    .await;
+
+    if let Some(path) = working_copy.take() {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+
+    if job.is_video
+        && stage_names
+            .iter()
+            .zip(results.iter())
+            .any(|(name, ok)| name == "face" && *ok)
+    {
+        let _ = sqlx::query("UPDATE photos SET video_faces_scanned = 1 WHERE id = ?")
+            .bind(job.photo_id)
+            .execute(db)
+            .await;
+    }
+
+    update_job_status(db, job.job_id, &stage_names, &results).await;
+
+    if results.iter().all(|s| *s) {
+        worker.completed.fetch_add(1, Ordering::Relaxed);
+    } else {
+        worker.failed.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 // ─── Analyzer Execution ───────────────────────────────────────────────────
@@ -1123,7 +1210,7 @@ async fn reset_interrupted_jobs(db: &DbPool) {
 /// The worker plans several candidates per poll so that one job whose analyzers
 /// are throttled cannot block runnable jobs behind it (head-of-line blocking).
 async fn fetch_pending_jobs(db: &DbPool, limit: i64) -> Vec<PendingJob> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         r#"
         SELECT
             j.id AS job_id,
@@ -1132,13 +1219,13 @@ async fn fetch_pending_jobs(db: &DbPool, limit: i64) -> Vec<PendingJob> {
             j.attempt_count,
             p.path AS photo_path,
             CASE
-                WHEN p.file_type = 'video' OR p.mime_type LIKE 'video/%'
-                     OR p.path LIKE '%.mp4' OR p.path LIKE '%.mov' OR p.path LIKE '%.mkv'
-                     OR p.path LIKE '%.webm' OR p.path LIKE '%.m4v' OR p.path LIKE '%.avi'
-                     OR p.path LIKE '%.3gp' THEN 1
+                WHEN p.file_type = 'video' OR p.mime_type {like} 'video/%'
+                     OR p.path {like} '%.mp4' OR p.path {like} '%.mov' OR p.path {like} '%.mkv'
+                     OR p.path {like} '%.webm' OR p.path {like} '%.m4v' OR p.path {like} '%.avi'
+                     OR p.path {like} '%.3gp' THEN 1
                 ELSE 0
             END AS is_video,
-            CASE WHEN p.embedding IS NOT NULL AND p.embedding != '' THEN 1 ELSE 0 END AS has_embedding,
+            CASE WHEN p.embedding_blob IS NOT NULL THEN 1 ELSE 0 END AS has_embedding,
             CASE WHEN EXISTS (SELECT 1 FROM faces WHERE photo_id = p.id) THEN 1 ELSE 0 END AS has_faces,
             CASE WHEN p.ai_summary IS NOT NULL AND p.ai_summary != '' THEN 1 ELSE 0 END AS has_summary,
             CASE WHEN p.ocr_text IS NOT NULL AND p.ocr_text != '' THEN 1 ELSE 0 END AS has_ocr,
@@ -1149,11 +1236,13 @@ async fn fetch_pending_jobs(db: &DbPool, limit: i64) -> Vec<PendingJob> {
           AND j.job_type IN ('sequential_analysis', 'ai_caption')
           -- Backoff gate: retries park in next_attempt_at (created_at is
           -- immutable); without this they'd re-run immediately and burn attempts.
-          AND COALESCE(j.next_attempt_at, j.created_at) <= datetime('now')
+          AND COALESCE(j.next_attempt_at, j.created_at) <= {}
         ORDER BY COALESCE(j.priority, 0) DESC, COALESCE(j.next_attempt_at, j.created_at) ASC
         LIMIT ?
-        "#
-    )
+        "#,
+        crate::db::now(),
+        like = crate::db::like()
+    ))
     .bind(limit)
     .fetch_all(db)
     .await
@@ -1188,7 +1277,7 @@ async fn fetch_pending_job(db: &DbPool) -> Option<PendingJob> {
 /// Returns `false` when another worker already claimed it (or the write failed).
 async fn complete_pending_job(db: &DbPool, job_id: i64) -> bool {
     match sqlx::query(
-        "UPDATE background_jobs SET status = 'completed', current_stage = NULL, stage_progress = NULL, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'"
+        &format!("UPDATE background_jobs SET status = 'completed', current_stage = NULL, stage_progress = NULL, next_attempt_at = NULL, updated_at = {} WHERE id = ? AND status = 'pending'", crate::db::now())
     )
     .bind(job_id)
     .execute(db)
@@ -1206,7 +1295,7 @@ async fn complete_pending_job(db: &DbPool, job_id: i64) -> bool {
 /// pending (another worker claimed it, or it was cancelled/completed).
 async fn claim_pending_job(db: &DbPool, job_id: i64) -> bool {
     match sqlx::query(
-        "UPDATE background_jobs SET status = 'processing', attempt_count = attempt_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'"
+        &format!("UPDATE background_jobs SET status = 'processing', attempt_count = attempt_count + 1, updated_at = {} WHERE id = ? AND status = 'pending'", crate::db::now())
     )
     .bind(job_id)
     .execute(db)
@@ -1302,7 +1391,7 @@ async fn run_analyzers(
 /// update_stage - Updates the current stage of a specific job.
 async fn update_stage(db: &DbPool, job_id: i64, stage: &str) {
     let _ = sqlx::query(
-        "UPDATE background_jobs SET current_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'processing'"
+        &format!("UPDATE background_jobs SET current_stage = ?, updated_at = {} WHERE id = ? AND status = 'processing'", crate::db::now())
     )
     .bind(stage)
     .bind(job_id)
@@ -1321,7 +1410,7 @@ async fn update_job_status(
 
     if all_ok {
         let _ = sqlx::query(
-            "UPDATE background_jobs SET status = 'completed', current_stage = NULL, stage_progress = NULL, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+            &format!("UPDATE background_jobs SET status = 'completed', current_stage = NULL, stage_progress = NULL, next_attempt_at = NULL, updated_at = {} WHERE id = ?", crate::db::now())
         )
         .bind(job_id)
         .execute(db)
@@ -1344,7 +1433,7 @@ async fn update_job_status(
                 .collect();
             let err_msg = format!("Failed: {}", failed_stages.join(", "));
             let _ = sqlx::query(
-                "UPDATE background_jobs SET status = 'failed', last_error = ?, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                &format!("UPDATE background_jobs SET status = 'failed', last_error = ?, next_attempt_at = NULL, updated_at = {} WHERE id = ?", crate::db::now())
             )
             .bind(&err_msg)
             .bind(job_id)
@@ -1357,9 +1446,13 @@ async fn update_job_status(
             );
             // Park the retry in `next_attempt_at`; `created_at` stays immutable.
             let _ = sqlx::query(
-                "UPDATE background_jobs SET status = 'pending', last_error = 'Partial failure', current_stage = NULL, stage_progress = NULL, next_attempt_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                &format!(
+                    "UPDATE background_jobs SET status = 'pending', last_error = 'Partial failure', current_stage = NULL, stage_progress = NULL, next_attempt_at = {}, updated_at = {} WHERE id = ?",
+                    crate::db::Dialect::current().now_plus_param(),
+                    crate::db::now()
+                )
             )
-            .bind(format!("+{} seconds", delay))
+            .bind(crate::db::seconds_modifier(delay as i64))
             .bind(job_id)
             .execute(db)
             .await;
@@ -1480,15 +1573,16 @@ pub async fn enqueue_ai_caption_jobs(db: &DbPool, photo_ids: &[i64]) -> u64 {
 
 /// Boost background job priority for all photos in an album.
 pub async fn prioritize_album(db: &DbPool, album_id: i64) -> Result<u64, sqlx::Error> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         r#"
         UPDATE background_jobs
-        SET priority = COALESCE(priority, 0) + 100, updated_at = CURRENT_TIMESTAMP
+        SET priority = COALESCE(priority, 0) + 100, updated_at = {}
         WHERE photo_id IN (
             SELECT photo_id FROM photo_albums WHERE album_id = ?
         ) AND status IN ('pending', 'processing')
         "#,
-    )
+        crate::db::now()
+    ))
     .bind(album_id)
     .execute(db)
     .await?
@@ -1504,6 +1598,34 @@ pub async fn prioritize_album(db: &DbPool, album_id: i64) -> Result<u64, sqlx::E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_in_flight_tracks_parallel_jobs() {
+        let worker = WorkerState::new(&["siglip"]);
+        assert_eq!(worker.in_flight(), 0);
+        assert!(!worker.currently_processing.load(Ordering::Relaxed));
+
+        worker.mark_job_started();
+        worker.mark_job_started();
+        assert_eq!(worker.in_flight(), 2);
+        assert!(worker.currently_processing.load(Ordering::Relaxed));
+
+        // The flag only clears when the last job leaves flight.
+        worker.mark_job_finished();
+        assert_eq!(worker.in_flight(), 1);
+        assert!(worker.currently_processing.load(Ordering::Relaxed));
+
+        worker.mark_job_finished();
+        assert_eq!(worker.in_flight(), 0);
+        assert!(!worker.currently_processing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn test_worker_concurrency_is_clamped() {
+        // Default (unset) is a small parallel count, never zero.
+        let value = worker_concurrency();
+        assert!((1..=8).contains(&value));
+    }
 
     #[test]
     fn test_system_monitor_cpu_and_metrics() {
@@ -1524,26 +1646,26 @@ mod tests {
         use crate::db::init_db;
 
         let pool = init_db("sqlite::memory:").await.unwrap();
-        let photo_id = sqlx::query(
+        let photo_result = sqlx::query(
             "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio) \
              VALUES (?, 'test.jpg', '/tmp/prism-worker-backoff-test.jpg', 100, 100, 1.0)",
         )
         .bind(uuid::Uuid::new_v4().to_string())
         .execute(&pool)
         .await
-        .unwrap()
-        .last_insert_rowid();
+        .unwrap();
+        let photo_id = crate::db::last_insert_id(&photo_result);
 
         // A fresh pending job must be fetched.
-        let fresh_id = sqlx::query(
+        let fresh_result = sqlx::query(
             "INSERT INTO background_jobs (photo_id, job_type, status) \
              VALUES (?, 'sequential_analysis', 'pending')",
         )
         .bind(photo_id)
         .execute(&pool)
         .await
-        .unwrap()
-        .last_insert_rowid();
+        .unwrap();
+        let fresh_id = crate::db::last_insert_id(&fresh_result);
         let job = fetch_pending_job(&pool)
             .await
             .expect("fresh job should be fetched");
@@ -1552,10 +1674,11 @@ mod tests {
         // A retry parked in the future with higher priority must stay invisible
         // until its backoff elapses, even when it is the only candidate left.
         // Backoff lives in `next_attempt_at`; `created_at` is immutable.
-        sqlx::query(
+        sqlx::query(&format!(
             "INSERT INTO background_jobs (photo_id, job_type, status, priority, next_attempt_at) \
-             VALUES (?, 'sequential_analysis', 'pending', 100, datetime('now', '+600 seconds'))",
-        )
+             VALUES (?, 'sequential_analysis', 'pending', 100, {})",
+            crate::db::Dialect::current().now_plus_seconds(600)
+        ))
         .bind(photo_id)
         .execute(&pool)
         .await
@@ -1582,15 +1705,15 @@ mod tests {
         let pool = init_db("sqlite::memory:").await.unwrap();
         let photo_id = insert_test_photo(&pool).await;
 
-        let job_id = sqlx::query(
+        let job_id_result = sqlx::query(
             "INSERT INTO background_jobs (photo_id, job_type, status) \
              VALUES (?, 'sequential_analysis', 'pending')",
         )
         .bind(photo_id)
         .execute(&pool)
         .await
-        .unwrap()
-        .last_insert_rowid();
+        .unwrap();
+        let job_id = crate::db::last_insert_id(&job_id_result);
 
         assert!(
             claim_pending_job(&pool, job_id).await,
@@ -1618,15 +1741,15 @@ mod tests {
         let pool = init_db("sqlite::memory:").await.unwrap();
         let photo_id = insert_test_photo(&pool).await;
 
-        let job_id = sqlx::query(
+        let job_id_result = sqlx::query(
             "INSERT INTO background_jobs (photo_id, job_type, status) \
              VALUES (?, 'sequential_analysis', 'pending')",
         )
         .bind(photo_id)
         .execute(&pool)
         .await
-        .unwrap()
-        .last_insert_rowid();
+        .unwrap();
+        let job_id = crate::db::last_insert_id(&job_id_result);
         assert!(claim_pending_job(&pool, job_id).await);
 
         let created_before: String =
@@ -1655,11 +1778,14 @@ mod tests {
         // While parked the job is invisible; once the timestamp passes it is
         // fetchable again.
         assert!(fetch_pending_job(&pool).await.is_none());
-        sqlx::query("UPDATE background_jobs SET next_attempt_at = datetime('now', '-1 seconds') WHERE id = ?")
-            .bind(job_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&format!(
+            "UPDATE background_jobs SET next_attempt_at = {} WHERE id = ?",
+            crate::db::Dialect::current().now_plus_seconds(-1)
+        ))
+        .bind(job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             fetch_pending_job(&pool).await.map(|j| j.job_id),
             Some(job_id)
@@ -1685,15 +1811,15 @@ mod tests {
 
         let mut job_ids = Vec::new();
         for _ in 0..2 {
-            let id = sqlx::query(
+            let id_result = sqlx::query(
                 "INSERT INTO background_jobs (photo_id, job_type, status) \
                  VALUES (?, 'sequential_analysis', 'processing')",
             )
             .bind(photo_id)
             .execute(&pool)
             .await
-            .unwrap()
-            .last_insert_rowid();
+            .unwrap();
+            let id = crate::db::last_insert_id(&id_result);
             job_ids.push(id);
         }
 
@@ -1725,20 +1851,21 @@ mod tests {
         let pool = init_db("sqlite::memory:").await.unwrap();
         let photo_id = insert_test_photo(&pool).await;
 
-        let job_id = sqlx::query(
+        let job_id_result = sqlx::query(&format!(
             "INSERT INTO background_jobs (photo_id, job_type, status, attempt_count, next_attempt_at) \
-             VALUES (?, 'sequential_analysis', 'failed', 5, datetime('now', '+600 seconds'))",
+             VALUES (?, 'sequential_analysis', 'failed', 5, {})",
+            crate::db::Dialect::current().now_plus_seconds(600)),
         )
         .bind(photo_id)
         .execute(&pool)
         .await
-        .unwrap()
-        .last_insert_rowid();
+        .unwrap();
+        let job_id = crate::db::last_insert_id(&job_id_result);
 
         // Mirrors `routes/jobs.rs::retry_job` (which cannot know about the new
         // column); the DB trigger must clear the parked backoff.
         sqlx::query(
-            "UPDATE background_jobs SET status = 'pending', attempt_count = 0, last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            &format!("UPDATE background_jobs SET status = 'pending', attempt_count = 0, last_error = NULL, updated_at = {} WHERE id = ?", crate::db::now()),
         )
         .bind(job_id)
         .execute(&pool)
@@ -1913,15 +2040,15 @@ mod tests {
     }
 
     async fn insert_test_photo(db: &DbPool) -> i64 {
-        sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio) \
              VALUES (?, 'test.jpg', '/tmp/prism-worker-caption-test.jpg', 100, 100, 1.0)",
         )
         .bind(uuid::Uuid::new_v4().to_string())
         .execute(db)
         .await
-        .unwrap()
-        .last_insert_rowid()
+        .unwrap();
+        crate::db::last_insert_id(&insert_result)
     }
 
     #[tokio::test]

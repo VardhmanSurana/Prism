@@ -1,5 +1,7 @@
 # Algorithm Deep Dive: Perceptual Hashing & Image Quality Assessment
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ALGORITHM_04-Perceptual_Hashing_and_Quality_Assessment.md  
 > **Module**: Library Intelligence & Photo Quality Scoring  
 > **Source Files**: `backend_rust/src/routes/utilities.rs`, `backend_rust/src/routes/photos/upload.rs`  
@@ -38,8 +40,8 @@ The difference hash (dHash) operates as follows:
 3. **64-bit Bitvector Construction**: The $8 \times 8 = 64$ boolean values are packed into a 64-bit unsigned integer $\mathbf{h} \in \{0, 1\}^{64}$, formatted as a 16-character hexadecimal string.
 
 **Code Evidence**:
-- [VERIFY: backend_rust/src/db.rs:60] - `phash TEXT` column definition in `photos` table.
-- [VERIFY: backend_rust/src/routes/utilities.rs:487-488] - SQL retrieval: `SELECT * FROM photos WHERE is_trash = 0 AND phash IS NOT NULL`.
+- [VERIFY: backend_rust/src/db.rs:324] - `phash TEXT` column definition in `photos` table.
+- [VERIFY: backend_rust/src/routes/utilities.rs:786-787] - SQL retrieval: `SELECT * FROM photos WHERE is_trash = 0 AND phash IS NOT NULL`.
 
 ---
 
@@ -61,7 +63,7 @@ $$\text{IsDuplicate}(A, B) \iff D_H(\mathbf{h}_a, \mathbf{h}_b) \le 5$$
 
 With $D_H \le 5$, two images differ by at most $5 / 64 \approx 7.8\%$ of their structural intensity gradients, reliably identifying near-identical bursts, resized duplicates, and recompressed exports.
 
-**Code Evidence**: [VERIFY: backend_rust/src/routes/utilities.rs:498-503]
+**Code Evidence**: [VERIFY: backend_rust/src/routes/utilities.rs:797-802]
 
 ---
 
@@ -90,7 +92,7 @@ High-frequency edges in sharp photographs produce large Laplacian responses, res
 
 $$\text{IsBlurry}(P) \iff \sigma^2_{\text{blur}}(P) < 100.0$$
 
-**Code Evidence**: [VERIFY: backend_rust/src/routes/utilities.rs:250-251]
+**Code Evidence**: [VERIFY: backend_rust/src/routes/utilities.rs:251-252]
 
 ---
 
@@ -98,27 +100,27 @@ $$\text{IsBlurry}(P) \iff \sigma^2_{\text{blur}}(P) < 100.0$$
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 1: Duplicate Scan Request                              │ [VERIFY: backend_rust/src/routes/utilities.rs:483]
+│ Step 1: Duplicate Scan Request                              │ [VERIFY: backend_rust/src/routes/utilities.rs:782]
 │ - GET /api/v1/utilities/visual-duplicates                   │
 │ - Fetches non-trash photos with valid `phash` string        │
 └──────────────────────────────┬──────────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 2: Triangular Pairwise Comparison Loop                 │ [VERIFY: backend_rust/src/routes/utilities.rs:495-497]
+│ Step 2: Triangular Pairwise Comparison Loop                 │ [VERIFY: backend_rust/src/routes/utilities.rs:794-796]
 │ - Outer loop: photo a at index i                            │
 │ - Inner loop: photo b at index j ∈ [i+1, N)                 │
 │ - Prevents redundant O(N^2) symmetric checks                │
 └──────────────────────────────┬──────────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 3: Hardware SIMD Popcount Calculation                  │ [VERIFY: backend_rust/src/routes/utilities.rs:498-501]
+│ Step 3: Hardware SIMD Popcount Calculation                  │ [VERIFY: backend_rust/src/routes/utilities.rs:797-800]
 │ - Checks matching byte string length                        │
 │ - Zips bytes: dist = ha.bytes().zip(hb.bytes())             │
 │   .map(|(x, y)| (x ^ y).count_ones()).sum()                 │
 └──────────────────────────────┬──────────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 4: Cluster Synthesis & Aggregation                     │ [VERIFY: backend_rust/src/routes/utilities.rs:502-510]
+│ Step 4: Cluster Synthesis & Aggregation                     │ [VERIFY: backend_rust/src/routes/utilities.rs:801-809]
 │ - If dist <= 5, appends photo b to cluster of a             │
 │ - If cluster.len() > 1, registers cluster in final payload  │
 │ - Returns JSON: { "clusters": [...] }                       │
@@ -132,7 +134,7 @@ $$\text{IsBlurry}(P) \iff \sigma^2_{\text{blur}}(P) < 100.0$$
 ### 3.1 Visual Duplicate Clustering: `get_visual_duplicates`
 
 ```rust
-// [VERIFY: backend_rust/src/routes/utilities.rs:483-513]
+// [VERIFY: backend_rust/src/routes/utilities.rs:782-812]
 pub async fn get_visual_duplicates(
     State(state): State<Arc<AppState>>,
 ) -> Json<Value> {
@@ -175,7 +177,7 @@ pub async fn get_visual_duplicates(
 ### 3.2 Blurry Photo Detection & Filtering: `get_blurry_photos`
 
 ```rust
-// [VERIFY: backend_rust/src/routes/utilities.rs:246-258]
+// [VERIFY: backend_rust/src/routes/utilities.rs:247-259]
 pub async fn get_blurry_photos(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
@@ -197,7 +199,7 @@ pub async fn get_blurry_photos(
 ### 3.3 Document Classification: `get_document_photos`
 
 ```rust
-// [VERIFY: backend_rust/src/routes/utilities.rs:260-271]
+// [VERIFY: backend_rust/src/routes/utilities.rs:261-272]
 pub async fn get_document_photos(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
@@ -239,8 +241,8 @@ pub async fn get_document_photos(
 
 ## 6. Verification Checklist
 
-- [x] Perceptual hash database schema verified against `backend_rust/src/db.rs:60`.
-- [x] Hamming distance threshold ($\le 5$) verified against `backend_rust/src/routes/utilities.rs:501`.
-- [x] Popcount bitwise implementation verified against `backend_rust/src/routes/utilities.rs:500`.
-- [x] Blur score threshold ($< 100.0$) verified against `backend_rust/src/routes/utilities.rs:250`.
-- [x] Document classification routing verified against `backend_rust/src/routes/utilities.rs:264`.
+- [x] Perceptual hash database schema verified against `backend_rust/src/db.rs:324`.
+- [x] Hamming distance threshold ($\le 5$) verified against `backend_rust/src/routes/utilities.rs:800`.
+- [x] Popcount bitwise implementation verified against `backend_rust/src/routes/utilities.rs:799`.
+- [x] Blur score threshold ($< 100.0$) verified against `backend_rust/src/routes/utilities.rs:251`.
+- [x] Document classification routing verified against `backend_rust/src/routes/utilities.rs:265`.

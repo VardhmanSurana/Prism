@@ -201,7 +201,7 @@ pub async fn create_project(
     let now = Utc::now();
     let new_uuid = Uuid::new_v4().to_string();
 
-    let id = sqlx::query(
+    let id_result = sqlx::query(
         r#"
         INSERT INTO video_projects (uuid, name, cover_photo_id, width, height, fps, status, project_json, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -219,8 +219,9 @@ pub async fn create_project(
     .bind(now)
     .execute(&state.db)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .last_insert_rowid();
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let id = crate::db::last_insert_id(&id_result);
 
     let project = sqlx::query_as::<_, VideoProject>("SELECT * FROM video_projects WHERE id = ?")
         .bind(id)
@@ -1228,7 +1229,7 @@ mod tests {
         Arc::new(AppState {
             state_id: crate::next_state_id(),
             config,
-            db: pool,
+            db: crate::db::Db::sqlite(pool),
             background_counts_cache: parking_lot::Mutex::new(None),
             vault_key: parking_lot::RwLock::new([0u8; 32]),
             thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),

@@ -80,7 +80,7 @@ pub async fn trigger_ocr_bboxes(
 
             // Cache in DB
             let _ = sqlx::query(
-                "UPDATE photos SET ocr_text = ?, ocr_bboxes = ?, ocr_attempted_at = datetime('now') WHERE id = ?"
+                &format!("UPDATE photos SET ocr_text = ?, ocr_bboxes = ?, ocr_attempted_at = {} WHERE id = ?", crate::db::now())
             )
             .bind(&ocr_result.full_text)
             .bind(&bboxes_json)

@@ -19,7 +19,7 @@ mod server_enhancement_tests {
                 .await
                 .unwrap();
 
-        let id = res.last_insert_rowid();
+        let id = crate::db::last_insert_id(&res);
         assert!(id > 0);
 
         let list: Vec<Webhook> = sqlx::query_as::<_, Webhook>(
@@ -237,7 +237,7 @@ mod server_enhancement_tests {
         Arc::new(crate::AppState {
             state_id: crate::next_state_id(),
             config,
-            db: pool,
+            db: crate::db::Db::sqlite(pool),
             background_counts_cache: parking_lot::Mutex::new(None),
             vault_key: parking_lot::RwLock::new([0u8; 32]),
             thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
@@ -628,7 +628,7 @@ mod server_enhancement_tests {
     }
 
     async fn insert_test_photo(pool: &crate::db::DbPool, path: &str, locked: bool) -> i64 {
-        sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, is_locked) \
              VALUES (?, ?, ?, 100, 100, 1.0, ?)",
         )
@@ -638,8 +638,8 @@ mod server_enhancement_tests {
         .bind(locked)
         .execute(pool)
         .await
-        .unwrap()
-        .last_insert_rowid()
+        .unwrap();
+        crate::db::last_insert_id(&insert_result)
     }
 
     /// GAP 1: the reliability schema must exist — cull/health routes query
@@ -660,11 +660,11 @@ mod server_enhancement_tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(res.last_insert_rowid() > 0);
+        assert!(crate::db::last_insert_id(&res) > 0);
 
         let row: (i64, String, Option<chrono::DateTime<chrono::Utc>>) =
             sqlx::query_as("SELECT id, filename, created_at FROM library_backups WHERE id = ?")
-                .bind(res.last_insert_rowid())
+                .bind(crate::db::last_insert_id(&res))
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -690,11 +690,15 @@ mod server_enhancement_tests {
         assert_eq!(burst, "burst_1");
 
         // Health scanner columns update cleanly
-        sqlx::query("UPDATE photos SET missing_since = CURRENT_TIMESTAMP, last_verified = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(photo_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&format!(
+            "UPDATE photos SET missing_since = {}, last_verified = {} WHERE id = ?",
+            crate::db::now(),
+            crate::db::now()
+        ))
+        .bind(photo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let missing: Option<chrono::DateTime<chrono::Utc>> =
             sqlx::query_scalar("SELECT missing_since FROM photos WHERE id = ?")
                 .bind(photo_id)
@@ -977,7 +981,7 @@ mod server_enhancement_tests {
         Arc::new(crate::AppState {
             state_id: crate::next_state_id(),
             config,
-            db: pool,
+            db: crate::db::Db::sqlite(pool),
             background_counts_cache: parking_lot::Mutex::new(None),
             vault_key: parking_lot::RwLock::new([0u8; 32]),
             thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
@@ -1063,12 +1067,19 @@ mod server_enhancement_tests {
         assert!(vnewly);
         assert_eq!(vphoto.file_type, "video");
 
-        // expand_tilde resolves $HOME paths.
+        // expand_tilde resolves $HOME paths. HOME is process-global, so it is
+        // restored immediately: leaking it breaks every concurrent test that
+        // resolves a config or data directory.
+        let previous_home = std::env::var_os("HOME");
         std::env::set_var("HOME", "/home/testuser");
         assert_eq!(
             expand_tilde("~/Pictures"),
             PathBuf::from("/home/testuser/Pictures")
         );
+        match previous_home {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
         assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
     }
 
@@ -2085,7 +2096,7 @@ mod server_enhancement_tests {
             ("old.jpg", "A bicycle in the attic", true, false),
             ("secret.jpg", "A bicycle in the vault", false, true),
         ] {
-            let id: i64 = sqlx::query(
+            let id_result = sqlx::query(
                 "INSERT INTO photos (filename, path, width, height, aspect_ratio, caption, is_trash, is_locked) \
                  VALUES (?, ?, 100, 100, 1.0, ?, ?, ?)",
             )
@@ -2096,8 +2107,8 @@ mod server_enhancement_tests {
             .bind(locked)
             .execute(&pool)
             .await
-            .unwrap()
-            .last_insert_rowid();
+            .unwrap();
+            let id: i64 = crate::db::last_insert_id(&id_result);
             if filename == "beach.jpg" {
                 bicycle = id;
             } else if filename == "mountain.jpg" {
@@ -2474,14 +2485,14 @@ mod server_enhancement_tests {
 
         /// One seeded photo, enough for a listing to be non-empty.
         async fn seed_photo(state: &Arc<AppState>) -> i64 {
-            sqlx::query(
+            let insert_result = sqlx::query(
                 r#"INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio)
                    VALUES ('auth-1', 'auth.jpg', '/tmp/auth.jpg', 8, 8, 1.0)"#,
             )
             .execute(&state.db)
             .await
-            .unwrap()
-            .last_insert_rowid()
+            .unwrap();
+            crate::db::last_insert_id(&insert_result)
         }
 
         async fn make_admin(state: &Arc<AppState>, username: &str) -> i64 {
@@ -2511,6 +2522,90 @@ mod server_enhancement_tests {
                 .execute(&state.db)
                 .await
                 .unwrap();
+        }
+
+        // ── embedding engine switch ───────────────────────────────────────
+
+        #[tokio::test]
+        async fn test_reembed_requires_confirmation_and_requeues() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let state = &server.state;
+            let user_id = make_admin(state, "reembed").await;
+            let (token, _) = auth::create_session(&state.db, user_id, None, None, None)
+                .await
+                .unwrap();
+            let photo_id = seed_photo(state).await;
+            sqlx::query("UPDATE photos SET embedding_blob = ? WHERE id = ?")
+                .bind(vec![0u8; 16])
+                .bind(photo_id)
+                .execute(&state.db)
+                .await
+                .unwrap();
+
+            // Without the explicit opt-in nothing is cleared or queued.
+            let res = server
+                .signed_post("/api/v1/settings/embedding/reindex", &token, json!({}))
+                .await;
+            assert_eq!(res.status(), axum::http::StatusCode::BAD_REQUEST);
+            let stored: Option<Vec<u8>> =
+                sqlx::query_scalar("SELECT embedding_blob FROM photos WHERE id = ?")
+                    .bind(photo_id)
+                    .fetch_one(&state.db)
+                    .await
+                    .unwrap();
+            assert!(
+                stored.is_some(),
+                "an unconfirmed call must not clear vectors"
+            );
+
+            let res = server
+                .signed_post(
+                    "/api/v1/settings/embedding/reindex",
+                    &token,
+                    json!({ "confirm": true }),
+                )
+                .await;
+            assert_eq!(res.status(), axum::http::StatusCode::OK);
+            let body = body_json(res).await;
+            assert_eq!(body["cleared"], 1);
+            assert_eq!(body["queued"], 1);
+
+            let stored: Option<Vec<u8>> =
+                sqlx::query_scalar("SELECT embedding_blob FROM photos WHERE id = ?")
+                    .bind(photo_id)
+                    .fetch_one(&state.db)
+                    .await
+                    .unwrap();
+            assert!(stored.is_none(), "confirmed call clears the stale vector");
+            let jobs: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM background_jobs \
+                 WHERE photo_id = ? AND job_type = 'sequential_analysis' AND status = 'pending'",
+            )
+            .bind(photo_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+            assert_eq!(jobs, 1, "the photo is re-queued exactly once");
+
+            // Running it again must not duplicate the pending job.
+            let res = server
+                .signed_post(
+                    "/api/v1/settings/embedding/reindex",
+                    &token,
+                    json!({ "confirm": true }),
+                )
+                .await;
+            assert_eq!(res.status(), axum::http::StatusCode::OK);
+            let jobs: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM background_jobs \
+                 WHERE photo_id = ? AND job_type = 'sequential_analysis' AND status = 'pending'",
+            )
+            .bind(photo_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+            assert_eq!(jobs, 1, "re-running must not stack duplicate jobs");
         }
 
         // ── session store ──────────────────────────────────────────────────
@@ -4378,15 +4473,15 @@ mod face_clustering_tests {
     }
 
     async fn insert_photo(pool: &sqlx::SqlitePool, filename: &str) -> i64 {
-        sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO photos (filename, path, width, height, aspect_ratio) VALUES (?, ?, 100, 100, 1.0)",
         )
         .bind(filename)
         .bind(format!("/tmp/{filename}"))
         .execute(pool)
         .await
-        .unwrap()
-        .last_insert_rowid()
+        .unwrap();
+        crate::db::last_insert_id(&insert_result)
     }
 
     async fn insert_face(
@@ -4395,7 +4490,7 @@ mod face_clustering_tests {
         confidence: f64,
         embedding_json: &str,
     ) -> i64 {
-        sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO faces (photo_id, confidence, box_json, embedding_json) VALUES (?, ?, ?, ?)",
         )
         .bind(photo_id)
@@ -4404,8 +4499,8 @@ mod face_clustering_tests {
         .bind(embedding_json)
         .execute(pool)
         .await
-        .unwrap()
-        .last_insert_rowid()
+        .unwrap();
+        crate::db::last_insert_id(&insert_result)
     }
 
     async fn people_count(pool: &sqlx::SqlitePool) -> i64 {

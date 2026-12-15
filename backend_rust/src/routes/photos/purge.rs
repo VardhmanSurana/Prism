@@ -46,7 +46,9 @@ pub async fn purge_photo_app_data(
         None
     };
 
-    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let mut tx = crate::db::begin_write(db)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // Relational data — the schema has no FK cascades on these tables, so
     // every row must be deleted explicitly.

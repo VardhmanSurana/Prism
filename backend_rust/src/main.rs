@@ -42,7 +42,7 @@ pub type ThumbGenerationLock = Arc<tokio::sync::Mutex<()>>;
 pub struct AppState {
     pub state_id: u64,
     pub config: Config,
-    pub db: db::DbPool,
+    pub db: db::Db,
     /// Short-lived cache of derived per-stage counts for the jobs status
     /// endpoint, scoped to this database so tests and multi-pool setups stay
     /// isolated.
@@ -261,7 +261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState {
         state_id: next_state_id(),
         config: config.clone(),
-        db: db_pool,
+        db: db::Db::sqlite(db_pool),
         background_counts_cache: parking_lot::Mutex::new(None),
         vault_key: parking_lot::RwLock::new(vault_key),
         thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
@@ -279,16 +279,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // folders and live FS-event imports (notify crate).
     crate::services::watcher::spawn_watcher(Arc::clone(&state));
     // Automatic trips & events and content albums (pets, food, documents, ...).
-    crate::services::auto_albums::spawn_auto_album_loop(state.db.clone());
+    crate::services::auto_albums::spawn_auto_album_loop(state.db.as_sqlite().clone());
     // Sessions are revoked through the database, so nothing on the request path
     // ever deletes a dead one; this does.
-    crate::services::auth::spawn_session_sweeper(state.db.clone());
+    crate::services::auth::spawn_session_sweeper(state.db.as_sqlite().clone());
+    // Opt-in Telegram backup queue: idle until enabled in Settings.
+    crate::services::backup::spawn_backup_runner(Arc::clone(&state));
     tokio::spawn(crate::services::thumbnail::repair_exif_orientations_once(
-        state.db.clone(),
+        state.db.as_sqlite().clone(),
         state.config.thumbnails_dir.clone(),
     ));
     crate::services::video_proxy::spawn_proxy_prewarm_loop(
-        state.db.clone(),
+        state.db.as_sqlite().clone(),
         Arc::clone(&state.worker),
     );
 

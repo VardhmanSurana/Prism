@@ -25,6 +25,16 @@ pub fn is_loaded() -> bool {
         .unwrap_or(false)
 }
 
+/// True when the SigLIP 2 ONNX weights and tokenizer are present on disk.
+pub fn is_installed() -> bool {
+    ["models/llm", "backend_rust/models/llm"].iter().any(|dir| {
+        let dir = std::path::Path::new(dir);
+        dir.join("siglip2_image.onnx").exists()
+            && dir.join("siglip2_text.onnx").exists()
+            && dir.join("tokenizer.json").exists()
+    })
+}
+
 pub fn unload() -> bool {
     ENGINE
         .get()

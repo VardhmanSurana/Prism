@@ -121,7 +121,7 @@ pub async fn google_takeout_import(
 
         match result {
             Ok(res) => {
-                let photo_id = res.last_insert_rowid();
+                let photo_id = crate::db::last_insert_id(&res);
                 photos.push(json!({
                     "id": photo_id,
                     "filename": filename,

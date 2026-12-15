@@ -1,5 +1,7 @@
 # Algorithm Deep Dive: Hardware-Aware Adaptive AI Job Scheduler
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ALGORITHM_02-Hardware_Aware_Adaptive_AI_Job_Scheduler.md  
 > **Module**: AI Background Worker & Resource Orchestrator  
 > **Source Files**: `backend_rust/src/services/worker.rs`, `backend_rust/src/services/analyzers/mod.rs`  
@@ -62,7 +64,7 @@ Where:
 - $\text{BATTERY\_LOW} = 20\%$: Automatically suspends all power-hungry neural inferences when the battery enters critical discharge state.
 
 **Code Evidence**:
-- [VERIFY: backend_rust/src/services/worker.rs:32-35] - Threshold constants.
+- [VERIFY: backend_rust/src/services/worker.rs:33-36] - Threshold constants.
 - [VERIFY: backend_rust/src/services/worker.rs:298-308] - Throttling barrier implementation.
 
 ---
@@ -97,7 +99,7 @@ $$\text{CanRun}(R(A_i), \mathbf{s}_t) = \begin{cases}
 
 **Code Evidence**:
 - [VERIFY: backend_rust/src/services/worker.rs:220-224] - ResourceNeed enum.
-- [VERIFY: backend_rust/src/services/worker.rs:188-212] - `can_run` implementation.
+- [VERIFY: backend_rust/src/services/worker.rs:593-617] - `can_run` implementation.
 
 ---
 
@@ -121,7 +123,7 @@ This prevents duplicate computation: once SigLIP2 ($P=300$) completes, it is nev
 
 **Code Evidence**:
 - [VERIFY: backend_rust/src/services/worker.rs:165-186] - `get_resume_priority` implementation.
-- [VERIFY: backend_rust/src/services/worker.rs:257-272] - `AnalyzerRegistry::plan` execution filter.
+- [VERIFY: backend_rust/src/services/worker.rs:366-381] - `AnalyzerRegistry::plan` execution filter.
 
 ---
 
@@ -383,7 +385,7 @@ Prism treats power loss, application crashes, and SIGKILL terminations as expect
 ## 6. Verification Checklist
 
 - [x] State vector definition verified against `backend_rust/src/services/worker.rs:78-85`.
-- [x] Throttling thresholds (CPU 85%, Battery 20%) verified against `backend_rust/src/services/worker.rs:32-35`.
+- [x] Throttling thresholds (CPU 85%, Battery 20%) verified against `backend_rust/src/services/worker.rs:33-36`.
 - [x] Linux sysfs power supply parser verified against `backend_rust/src/services/worker.rs:125-140`.
 - [x] Analyzer priority ordering (300, 200, 100, 0) verified against analyzer implementations.
 - [x] Exponential backoff bounds (30s to 600s, max 5 retries) verified against `backend_rust/src/services/worker.rs:28-30`.

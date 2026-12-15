@@ -34,6 +34,8 @@ pub const SESSION_GAP_SECS: i64 = 12 * 3600;
 pub const TRIP_MERGE_GAP_SECS: i64 = 48 * 3600;
 /// A session needs at least this many photos to count as an event.
 pub const MIN_EVENT_PHOTOS: usize = 8;
+/// No automatic trip may span longer than this, even with daily photos.
+pub const MAX_TRIP_SPAN_DAYS: i64 = 30;
 
 // ── Capture times ────────────────────────────────────────────────────────────
 
@@ -102,6 +104,8 @@ pub struct TimedPhoto {
 pub fn group_events(mut photos: Vec<TimedPhoto>) -> Vec<Vec<TimedPhoto>> {
     photos.sort_by(|a, b| a.at.cmp(&b.at).then(a.id.cmp(&b.id)));
 
+    let home = infer_home(&photos);
+
     let mut sessions: Vec<Vec<TimedPhoto>> = Vec::new();
     for p in photos {
         let starts_new = match sessions.last() {
@@ -126,9 +130,21 @@ pub fn group_events(mut photos: Vec<TimedPhoto>) -> Vec<Vec<TimedPhoto>> {
             }
             continue;
         }
+        let session_place = most_common_place(&s);
         let continues = events
             .last()
-            .map(|e| (s[0].at - e[e.len() - 1].at).num_seconds() <= TRIP_MERGE_GAP_SECS)
+            .map(|e| {
+                let event_place = most_common_place(e);
+                let gap_ok = (s[0].at - e[e.len() - 1].at).num_seconds() <= TRIP_MERGE_GAP_SECS;
+                let span_ok = (s[s.len() - 1].at - e[0].at).num_days() <= MAX_TRIP_SPAN_DAYS;
+                // Different known places are different trips; unknown places
+                // cannot veto a merge.
+                let place_ok = places_compatible(event_place.as_deref(), session_place.as_deref());
+                // Everyday photos at home must not chain into one life-long event.
+                let home_ok = !(is_home(event_place.as_deref(), home.as_deref())
+                    && is_home(session_place.as_deref(), home.as_deref()));
+                gap_ok && span_ok && place_ok && home_ok
+            })
             .unwrap_or(false);
         match events.last_mut() {
             Some(e) if continues => {
@@ -142,6 +158,76 @@ pub fn group_events(mut photos: Vec<TimedPhoto>) -> Vec<Vec<TimedPhoto>> {
         }
     }
     events
+}
+
+/// Two sessions may belong to the same trip when their dominant places agree,
+/// or when at least one of them is unknown.
+fn places_compatible(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+        _ => true,
+    }
+}
+
+/// Heuristic home: a place visited on many distinct days spread over months.
+/// A trip base is visited for a few consecutive days, home is returned to.
+fn infer_home(photos: &[TimedPhoto]) -> Option<String> {
+    let mut days: HashMap<&str, HashSet<NaiveDate>> = HashMap::new();
+    for p in photos {
+        if let Some(place) = p.place.as_deref() {
+            days.entry(place).or_default().insert(p.at.date());
+        }
+    }
+    days.into_iter()
+        .filter(|(_, dates)| dates.len() >= 10)
+        .filter(|(_, dates)| {
+            let first = dates.iter().min().copied();
+            let last = dates.iter().max().copied();
+            matches!((first, last), (Some(a), Some(b)) if (b - a).num_days() >= 30)
+        })
+        .max_by_key(|(_, dates)| dates.len())
+        .map(|(place, _)| place.to_string())
+}
+
+fn is_home(place: Option<&str>, home: Option<&str>) -> bool {
+    match (place, home) {
+        (Some(p), Some(h)) => p.eq_ignore_ascii_case(h),
+        _ => false,
+    }
+}
+
+/// A group that stays at home is a day, even when it spans midnight.
+fn event_kind(
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+    place: Option<&str>,
+    home: Option<&str>,
+) -> &'static str {
+    if start.date() == end.date() || is_home(place, home) {
+        "day"
+    } else {
+        "trip"
+    }
+}
+
+/// Screenshots, chat exports and documents are not memories of a place; they
+/// would otherwise pad sessions into fake events.
+fn is_non_camera_capture(filename: &str, mime: Option<&str>) -> bool {
+    let name = filename.to_ascii_lowercase();
+    if name.contains("screenshot") || name.contains("screen shot") || name.contains("screen_shot") {
+        return true;
+    }
+    // WhatsApp and similar chat exports: IMG-20240101-WA0003.jpg.
+    if (name.starts_with("img-") || name.starts_with("vid-")) && name.contains("-wa") {
+        return true;
+    }
+    match mime {
+        Some(m) => {
+            let m = m.to_ascii_lowercase();
+            m.starts_with("application/") || m == "image/svg+xml"
+        }
+        None => false,
+    }
 }
 
 /// event_title - "Goa · Mar 2024", "26–27 Dec 2024" or "Thursday, 26 Dec 2024".
@@ -179,8 +265,15 @@ fn most_common_place(group: &[TimedPhoto]) -> Option<String> {
         .map(|(p, _)| p.to_string())
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct EventStats {
+    /// True when nothing changed since the last rebuild and the work was skipped.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skipped: bool,
     pub events: usize,
     pub trips: usize,
     pub photos_in_events: usize,
@@ -189,13 +282,65 @@ pub struct EventStats {
     pub events_removed: usize,
 }
 
+const EVENT_FINGERPRINT_KEY: &str = "auto_albums_event_fingerprint";
+
+/// A cheap change detector for the event rebuild: the photo set, capture
+/// dates and places that feed the grouping. Editing a non-extreme value in a
+/// row (e.g. one photo's location) is not seen, which is an accepted trade for
+/// avoiding a full rebuild every 30 minutes.
+async fn events_fingerprint(db: &SqlitePool) -> String {
+    let row: (i64, i64, i64, String, String, String) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(id), 0), \
+                COALESCE(MAX(CAST(date_taken AS TEXT)), ''), \
+                COALESCE(MAX(location), ''), COALESCE(MAX(city), '') \
+         FROM photos",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap_or((0, 0, 0, String::new(), String::new(), String::new()));
+    format!(
+        "{}:{}:{}:{}:{}:{}",
+        row.0, row.1, row.2, row.3, row.4, row.5
+    )
+}
+
+/// Rebuilds only when the library changed since the previous run, so the
+/// 30-minute loop is cheap when nothing happened.
+async fn rebuild_events_if_changed(db: &SqlitePool) -> Result<EventStats, String> {
+    let fingerprint = events_fingerprint(db).await;
+    let previous: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(EVENT_FINGERPRINT_KEY)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if previous.as_deref() == Some(fingerprint.as_str()) {
+        return Ok(EventStats {
+            skipped: true,
+            ..EventStats::default()
+        });
+    }
+
+    let stats = rebuild_events(db).await?;
+
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(EVENT_FINGERPRINT_KEY)
+    .bind(&fingerprint)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(stats)
+}
+
 /// rebuild_events - Recomputes automatic trips & events for the whole library.
 pub async fn rebuild_events(db: &SqlitePool) -> Result<EventStats, String> {
     let err = |e: sqlx::Error| e.to_string();
     let rows = sqlx::query(
         "SELECT id, filename, CAST(date_taken AS TEXT) AS taken, CAST(upload_date AS TEXT) AS uploaded, \
                 event_id, COALESCE(NULLIF(TRIM(location), ''), NULLIF(TRIM(city), '')) AS place, \
-                COALESCE(is_favorite, 0) AS fav \
+                COALESCE(is_favorite, 0) AS fav, COALESCE(mime_type, '') AS mime \
          FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0",
     )
     .fetch_all(db)
@@ -228,6 +373,12 @@ pub async fn rebuild_events(db: &SqlitePool) -> Result<EventStats, String> {
         }
         current_of.insert(id, current);
         let filename: String = r.try_get("filename").unwrap_or_default();
+        let mime: String = r.try_get("mime").unwrap_or_default();
+        if is_non_camera_capture(&filename, Some(&mime)) {
+            // Keeping it out of `candidates` also detaches it from any old
+            // automatic event further below.
+            continue;
+        }
         let taken: Option<String> = r.try_get("taken").ok().flatten();
         let uploaded: Option<String> = r.try_get("uploaded").ok().flatten();
         match effective_capture_time(taken.as_deref(), uploaded.as_deref(), &filename) {
@@ -242,8 +393,9 @@ pub async fn rebuild_events(db: &SqlitePool) -> Result<EventStats, String> {
         }
     }
 
+    let home = most_common_place(&candidates);
     let groups = group_events(candidates);
-    let mut tx = db.begin().await.map_err(err)?;
+    let mut tx = crate::db::begin_write(db).await.map_err(err)?;
     let mut claimed: HashSet<i64> = HashSet::new();
     let mut desired: HashMap<i64, i64> = HashMap::new();
     let ts = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M:%S").to_string();
@@ -266,11 +418,7 @@ pub async fn rebuild_events(db: &SqlitePool) -> Result<EventStats, String> {
         let (start, end) = (group[0].at, group[group.len() - 1].at);
         let place = most_common_place(group);
         let title = event_title(start, end, place.as_deref());
-        let kind = if start.date() == end.date() {
-            "day"
-        } else {
-            "trip"
-        };
+        let kind = event_kind(start, end, place.as_deref(), home.as_deref());
         let cover = group
             .iter()
             .find(|p| p.is_favorite)
@@ -295,20 +443,22 @@ pub async fn rebuild_events(db: &SqlitePool) -> Result<EventStats, String> {
                 .map_err(err)?;
                 id
             }
-            None => sqlx::query(
-                "INSERT INTO events (title, event_type, start_date, end_date, location, cover_photo_id, is_auto) \
-                 VALUES (?, ?, ?, ?, ?, ?, 1)",
-            )
-            .bind(&title)
-            .bind(kind)
-            .bind(ts(start))
-            .bind(ts(end))
-            .bind(&place)
-            .bind(cover)
-            .execute(&mut *tx)
-            .await
-            .map_err(err)?
-            .last_insert_rowid(),
+            None => {
+                let insert_result = sqlx::query(
+                    "INSERT INTO events (title, event_type, start_date, end_date, location, cover_photo_id, is_auto) \
+                     VALUES (?, ?, ?, ?, ?, ?, 1)",
+                )
+                .bind(&title)
+                .bind(kind)
+                .bind(ts(start))
+                .bind(ts(end))
+                .bind(&place)
+                .bind(cover)
+                .execute(&mut *tx)
+                .await
+                .map_err(err)?;
+                crate::db::last_insert_id(&insert_result)
+            }
         };
         claimed.insert(event_id);
         for p in group {
@@ -554,7 +704,7 @@ pub async fn classify_new_photos(db: &SqlitePool) -> Result<Value, String> {
         if rows.is_empty() {
             break;
         }
-        let mut tx = db.begin().await.map_err(err)?;
+        let mut tx = crate::db::begin_write(db).await.map_err(err)?;
         for r in rows {
             let photo_id: i64 = r.try_get("id").map_err(err)?;
             let blob: Vec<u8> = r.try_get("embedding_blob").unwrap_or_default();
@@ -579,10 +729,11 @@ pub async fn classify_new_photos(db: &SqlitePool) -> Result<Value, String> {
                 .map_err(err)?;
                 *found.entry(key).or_default() += 1;
             }
-            sqlx::query(
-                "INSERT INTO photo_category_scan (photo_id, engine, scanned_at) VALUES (?, ?, CURRENT_TIMESTAMP) \
+            sqlx::query(&format!(
+                "INSERT INTO photo_category_scan (photo_id, engine, scanned_at) VALUES (?, ?, {}) \
                  ON CONFLICT(photo_id) DO UPDATE SET engine = excluded.engine, scanned_at = excluded.scanned_at",
-            )
+                crate::db::now()
+            ))
             .bind(photo_id)
             .bind(engine)
             .execute(&mut *tx)
@@ -601,7 +752,7 @@ pub async fn classify_new_photos(db: &SqlitePool) -> Result<Value, String> {
 pub async fn refresh(db: &SqlitePool) -> Value {
     // Real capture dates first, so new trips land on the right day.
     let dates = crate::services::capture_dates::repair_placeholder_dates(db).await;
-    let events = match rebuild_events(db).await {
+    let events = match rebuild_events_if_changed(db).await {
         Ok(stats) => json!(stats),
         Err(e) => {
             warn!("[AutoAlbums] event rebuild failed: {}", e);
@@ -704,6 +855,152 @@ mod tests {
         assert_eq!(groups[1].len(), 9);
     }
 
+    fn with_place(mut group: Vec<TimedPhoto>, place: &str) -> Vec<TimedPhoto> {
+        for p in &mut group {
+            p.place = Some(place.to_string());
+        }
+        group
+    }
+
+    #[test]
+    fn different_places_do_not_merge_into_one_trip() {
+        let mut all = with_place(photos("2024-03-01 10:00:00", 8, 5, 1), "Goa");
+        all.extend(with_place(
+            photos("2024-03-02 10:00:00", 8, 5, 100),
+            "Mumbai",
+        ));
+        assert_eq!(group_events(all).len(), 2);
+
+        let mut same = with_place(photos("2024-03-01 10:00:00", 8, 5, 1), "Goa");
+        same.extend(with_place(photos("2024-03-02 10:00:00", 8, 5, 100), "Goa"));
+        assert_eq!(group_events(same).len(), 1);
+    }
+
+    #[test]
+    fn home_sessions_do_not_chain_across_days() {
+        // Five consecutive days at home (close enough to merge) plus enough
+        // spread-out days for the place to be recognised as home.
+        let mut all = Vec::new();
+        let base = at("2024-03-01 10:00:00");
+        let offsets = [0, 1, 2, 3, 4, 40, 70, 100, 130, 160, 190, 220];
+        for (i, day) in offsets.iter().enumerate() {
+            all.extend(with_place(
+                photos(
+                    &(base + chrono::Duration::days(*day))
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string(),
+                    8,
+                    5,
+                    i as i64 * 100,
+                ),
+                "Home",
+            ));
+        }
+        assert_eq!(
+            group_events(all).len(),
+            12,
+            "everyday photos must not become one life-long event"
+        );
+    }
+
+    #[test]
+    fn a_group_that_stays_home_is_a_day_even_across_midnight() {
+        assert_eq!(
+            event_kind(
+                at("2024-03-01 10:00:00"),
+                at("2024-03-03 18:00:00"),
+                Some("Home"),
+                Some("Home")
+            ),
+            "day"
+        );
+        assert_eq!(
+            event_kind(
+                at("2024-03-01 10:00:00"),
+                at("2024-03-03 18:00:00"),
+                Some("Goa"),
+                Some("Home")
+            ),
+            "trip"
+        );
+        assert_eq!(
+            event_kind(
+                at("2024-03-01 10:00:00"),
+                at("2024-03-01 18:00:00"),
+                None,
+                None
+            ),
+            "day"
+        );
+    }
+
+    #[test]
+    fn screenshots_and_documents_are_not_event_material() {
+        assert!(is_non_camera_capture(
+            "Screenshot_2021-12-18-14-23-53.jpg",
+            Some("image/jpeg")
+        ));
+        assert!(is_non_camera_capture(
+            "IMG-20240101-WA0003.jpg",
+            Some("image/jpeg")
+        ));
+        assert!(is_non_camera_capture("ticket.pdf", Some("application/pdf")));
+        assert!(!is_non_camera_capture("IMG_0014.JPG", Some("image/jpeg")));
+        assert!(!is_non_camera_capture("clip.mp4", Some("video/mp4")));
+    }
+
+    #[tokio::test]
+    async fn rebuild_is_idempotent_then_skips_until_something_changes() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        for i in 0..8 {
+            sqlx::query(
+                "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, date_taken, mime_type) \
+                 VALUES (?, ?, ?, 8, 8, 1.0, ?, 'image/jpeg')",
+            )
+            .bind(format!("idem-{i}"))
+            .bind(format!("IMG_{i}.JPG"))
+            .bind(format!("/tmp/idem-{i}.jpg"))
+            .bind(format!("2024-03-01 10:0{i}:00"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let first = rebuild_events(&pool).await.unwrap();
+        assert_eq!(first.events, 1);
+        assert_eq!(first.photos_in_events, 8);
+        let event_ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM events WHERE is_auto = 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(event_ids.len(), 1);
+
+        // A second pass must not rewrite anything nor churn event ids.
+        let second = rebuild_events(&pool).await.unwrap();
+        assert_eq!(second.photos_updated, 0);
+        assert_eq!(second.events_removed, 0);
+        assert_eq!(second.events, 1);
+        let again: Vec<i64> = sqlx::query_scalar("SELECT id FROM events WHERE is_auto = 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(again, event_ids);
+
+        // The cached entry point stores a fingerprint and then skips.
+        assert!(!rebuild_events_if_changed(&pool).await.unwrap().skipped);
+        assert!(rebuild_events_if_changed(&pool).await.unwrap().skipped);
+
+        // Any new photo invalidates it.
+        sqlx::query(
+            "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, date_taken) \
+             VALUES ('idem-new', 'IMG_new.JPG', '/tmp/idem-new.jpg', 8, 8, 1.0, '2024-04-10 09:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!rebuild_events_if_changed(&pool).await.unwrap().skipped);
+    }
+
     #[test]
     fn titles_read_naturally() {
         assert_eq!(
@@ -743,7 +1040,7 @@ mod tests {
     }
 
     async fn insert_photo(db: &SqlitePool, name: &str, taken: &str) -> i64 {
-        sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO photos (filename, path, width, height, aspect_ratio, date_taken, upload_date, is_trash, is_locked) \
              VALUES (?, ?, 100, 100, 1.0, ?, '2026-12-13 10:00:00', 0, 0)",
         )
@@ -752,8 +1049,8 @@ mod tests {
         .bind(taken)
         .execute(db)
         .await
-        .unwrap()
-        .last_insert_rowid()
+        .unwrap();
+        crate::db::last_insert_id(&insert_result)
     }
 
     #[tokio::test]
@@ -804,11 +1101,12 @@ mod tests {
         assert_eq!(assigned, 0);
 
         // Photos in a manual event are left alone.
-        let manual = sqlx::query("INSERT INTO events (title, is_auto) VALUES ('Wedding', 0)")
-            .execute(&db)
-            .await
-            .unwrap()
-            .last_insert_rowid();
+        let manual_result =
+            sqlx::query("INSERT INTO events (title, is_auto) VALUES ('Wedding', 0)")
+                .execute(&db)
+                .await
+                .unwrap();
+        let manual = crate::db::last_insert_id(&manual_result);
         sqlx::query("UPDATE photos SET event_id = ? WHERE id = ?")
             .bind(manual)
             .bind(ids[5])

@@ -52,9 +52,17 @@ prism view /path/to/vacation.jpg
 
 ## Setting Prism Quick Look as Default Media Viewer in Linux
 
-1. Copy the desktop entry into your local applications directory:
+1. Create a desktop entry in your local applications directory (there is no bundled
+   `scripts/prism-view.desktop`; the launcher is `scripts/prism-view`):
    ```bash
-   cp scripts/prism-view.desktop ~/.local/share/applications/
+   cat > ~/.local/share/applications/prism-view.desktop <<'EOF'
+   [Desktop Entry]
+   Type=Application
+   Name=Prism Quick Look
+   Exec=/home/vardhmans/Projects/Prism/scripts/prism-view %f
+   MimeType=image/jpeg;image/png;image/webp;image/heic;image/gif;image/avif;video/mp4;video/quicktime;video/webm;video/x-matroska;
+   NoDisplay=true
+   EOF
    update-desktop-database ~/.local/share/applications/
    ```
 
@@ -73,12 +81,11 @@ prism view /path/to/vacation.jpg
 
 ## Source Architecture
 
-- **Frontend Component**: [`frontend/components/QuickLook/QuickLookView.tsx`](file:///home/vardhmans/Work/Projects/Prism/frontend/components/QuickLook/QuickLookView.tsx)
-- **App Router Gate**: [`frontend/App.tsx`](file:///home/vardhmans/Work/Projects/Prism/frontend/App.tsx)
+- **Frontend Component**: [`frontend/components/QuickLook/QuickLookView.tsx`](file:///home/vardhmans/Projects/Prism/frontend/components/QuickLook/QuickLookView.tsx)
+- **App Router Gate**: [`frontend/App.tsx`](file:///home/vardhmans/Projects/Prism/frontend/App.tsx)
 - **Backend API Routes**:
-  - `GET /api/v1/quicklook/info?path=...`: [`backend_rust/src/routes/quicklook.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/quicklook.rs)
+  - `GET /api/v1/quicklook/info?path=...`: [`backend_rust/src/routes/quicklook.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/quicklook.rs)
   - `GET /api/v1/quicklook/stream?path=...`: RFC 9110 HTTP Range 206 partial streaming
   - `POST /api/v1/quicklook/open-in-prism`: In-place library import & handoff
-- **CLI Subcommand**: [`cli/src/main.rs`](file:///home/vardhmans/Work/Projects/Prism/cli/src/main.rs) (`prism view <path>`)
-- **Desktop Entry**: [`scripts/prism-view.desktop`](file:///home/vardhmans/Work/Projects/Prism/scripts/prism-view.desktop)
-- **Launcher Script**: [`scripts/prism-view`](file:///home/vardhmans/Work/Projects/Prism/scripts/prism-view)
+- **CLI Subcommand**: [`cli/src/main.rs`](file:///home/vardhmans/Projects/Prism/cli/src/main.rs) (`prism view <path>`)
+- **Launcher Script**: [`scripts/prism-view`](file:///home/vardhmans/Projects/Prism/scripts/prism-view) (no `.desktop` file is shipped; create one as shown above)

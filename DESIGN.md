@@ -164,11 +164,11 @@ The aesthetic is built upon an **Editorial Minimalist & Atmospheric Translucency
 The palette is anchored in warm-toned carbon blacks and architectural stone hues, illuminated by crisp warm-white ink and balanced with ethereal atmospheric accents.
 
 ### Canvas & Surface Hierarchy
-- **Canvas Root**: `#0c0a09` (Deep obsidian black with an amber undertone).
-- **Sub-canvas / Recessed**: `#12100e` (Deep charcoal ground for gutters and deep bays).
-- **Surface Level 1 (Cards, panels)**: `#1c1917` (Rich volcanic stone).
-- **Surface Level 2 (Elevated, flyouts, hover targets)**: `#24201d` (Warm illuminated obsidian).
-- **Hairline Borders**: `#292524` (Subtle boundary), ramping to `#332e2b` for active/hover states.
+- **Canvas Root**: `#151312` (Warm obsidian black; the app background, `basalt-900` / `background`).
+- **Sub-canvas / Recessed**: `#181514` (Deeper ground for gutters and bays, `basalt-850`).
+- **Surface Level 1 (Cards, panels)**: `#1c1917` (Rich volcanic stone, `basalt-800`; `surface` is `#1d1b1a`).
+- **Surface Level 2 (Elevated, flyouts, hover targets)**: `#23201e` (Warm illuminated obsidian, `basalt-750`; `surfaceHover` is `#262423`).
+- **Hairline Borders**: `#292524` (Subtle boundary), ramping to `#474745` for active/hover states.
 
 ### Ink & Typography
 - **Primary Ink**: `#f5f5f4` (Crisp warm alabaster for displays, headers, and high-emphasis reading).
@@ -177,9 +177,9 @@ The palette is anchored in warm-toned carbon blacks and architectural stone hues
 
 ### Atmospheric Glow Orbs (Ambient Accents)
 These diffuse chromatic gradients are applied strictly as backdrop elements at massive blur radii (120px–180px) and low opacity (6%–12%):
-- **Ethereal Mint**: `#86efac` (Faint bioluminescence, used for operational readiness or gentle focus).
-- **Dusk Lavender**: `#c084fc` (Creative intelligence, voice synthesis status, high-culture markers).
-- **Sunken Peach**: `#fdba74` (Warm human interaction, audio timeline playheads, tactile highlights).
+- **Ethereal Mint**: `#2dd4bf` (Faint bioluminescence, used for operational readiness or gentle focus).
+- **Dusk Lavender**: `#818cf8` (Creative intelligence, voice synthesis status, high-culture markers).
+- **Sunken Peach**: `#f97316` (Warm human interaction, audio timeline playheads, tactile highlights).
 
 ## Typography
 
@@ -209,9 +209,9 @@ Rather than conventional drop shadows, visual depth is sculpted through **tonal 
 ### Atmospheric Layers
 1. **Under-Canvas Orbs**: Beneath the UI plane sit radial gradient blur layers (400px–600px width, 120px blur, 8% opacity in mint, lavender, and peach). These create depth behind dark panes without illuminating the entire screen.
 2. **Surface Elevation (Tiers)**:
-   - *Ground (0)*: `#0c0a09` with no borders.
+   - *Ground (0)*: `#151312` with no borders.
    - *Resting Card (1)*: `#1c1917` with a 1px border of `#292524`.
-   - *Elevated Card / Modal (2)*: `#24201d` with a 1px border of `#332e2b` and a faint tinted ambient drop shadow (`0 20px 40px -15px rgba(0, 0, 0, 0.7)`).
+   - *Elevated Card / Modal (2)*: `#23201e` with a 1px border of `#474745` and a faint tinted ambient drop shadow (`0 20px 40px -15px rgba(0, 0, 0, 0.7)`).
 3. **Frosted Translucency (Overlays & Floating Bars)**:
    - Navigation and control bars use an elevated glass surface: `rgba(28, 25, 23, 0.8)` paired with `backdrop-filter: blur(16px)` and a subtle `rgba(255, 255, 255, 0.05)` top hairline highlight.
 
@@ -226,21 +226,21 @@ The design system employs an intentional contrast between **crisp, architectural
 
 ### Buttons
 - **Primary Action**: Pill-shaped (`rounded-full`), `#f5f5f4` fill with `#0c0a09` typography. Provides undeniable contrast on dark canvases. Hover brings subtle luminescence via a `0 0 20px rgba(245, 245, 244, 0.2)` bloom.
-- **Secondary Action**: Pill-shaped, transparent interior, wrapped in a 1px hairline border (`#332e2b`) with `#f5f5f4` ink. On hover, background shifts to `#24201d` with border transition to `#a8a29e`.
+- **Secondary Action**: Pill-shaped, transparent interior, wrapped in a 1px hairline border (`#474745`) with `#f5f5f4` ink. On hover, background shifts to `#24201d` with border transition to `#a8a29e`.
 - **Ghost Action**: Pill-shaped, zero border, `#a8a29e` text, transitioning to `#f5f5f4` text with `#1c1917` background fill on hover.
 
 ### Badges & Chips
-- **Status & Attribute Badges**: Pill-shaped, minimal padding (`py-1 px-3`), text in `label-sm`. Backgrounds are low-luminosity tints of volcanic stone (`#24201d`) framed by `#292524`.
-- **Atmospheric Glowing Indicator**: A 6px glowing micro-orb rendered in mint (`#86efac`), lavender (`#c084fc`), or peach (`#fdba74`) positioned adjacent to status text.
+- **Status & Attribute Badges**: Pill-shaped, minimal padding (`py-1 px-3`), text in `label-sm`. Backgrounds are low-luminosity tints of volcanic stone (`#23201e`) framed by `#292524`.
+- **Atmospheric Glowing Indicator**: A 6px glowing micro-orb rendered in mint (`#2dd4bf`), lavender (`#818cf8`), or peach (`#f97316`) positioned adjacent to status text.
 
 ### Cards & Media Frames
 - Constructed on `#1c1917` with a 1px uniform border in `#292524`. Internal padding conforms to `space-lg` (24px).
 - Images and media viewports inside cards sit flush or with a uniform 8px inset border, maintaining sharp 12px internal radii.
-- Interactive cards transition to a `#24201d` surface with border lightened to `#332e2b` under a 200ms ease curve.
+- Interactive cards transition to a `#23201e` surface with border lightened to `#474745` under a 200ms ease curve.
 
 ### Input Fields & Controls
-- **Text Inputs**: Pill-shaped or subtle rounded rects (`0.75rem`). Background `#12100e`, border `#292524`, text `#f5f5f4`, placeholder `#78716c`. On focus: border shifts cleanly to `#d6d3d1` with no aggressive default browser rings.
-- **Checkboxes & Radios**: 16px square or circular toggles in `#12100e` with a 1px border in `#332e2b`. Active selection fills with `#f5f5f4` and displays obsidian checkmarks/dots.
+- **Text Inputs**: Pill-shaped or subtle rounded rects (`0.75rem`). Background `#181514`, border `#292524`, text `#f5f5f4`, placeholder `#78716c`. On focus: border shifts cleanly to `#d6d3d1` with no aggressive default browser rings.
+- **Checkboxes & Radios**: 16px square or circular toggles in `#181514` with a 1px border in `#474745`. Active selection fills with `#f5f5f4` and displays obsidian checkmarks/dots.
 
 ### Lists & Row Items
 - Divided by 1px warm horizontal lines (`#292524`). Row items feature generous vertical padding (`space-md` / 16px) with title in serif (`headline-sm`) and metadata tracked out in Inter (`body-sm`, `#a8a29e`).

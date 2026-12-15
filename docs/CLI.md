@@ -28,6 +28,8 @@ prism [OPTIONS] <COMMAND>
 | Option | Description |
 |--------|-------------|
 | `--api-url <URL>` | Backend base URL (default: `http://127.0.0.1:8269`). Also via `PRISM_API_URL` env var |
+| `--api-key <KEY>` | Sent as `X-API-Key`. Also via `PRISM_API_KEY` env var |
+| `--auth-token <TOKEN>` | Sent as `Authorization: Bearer <TOKEN>`. Also via `PRISM_AUTH_TOKEN` env var |
 | `--json` | Print raw JSON instead of human-readable tables |
 | `-v, --verbose` | Show request URL and full error detail |
 
@@ -37,9 +39,11 @@ The default `--api-url` is `http://127.0.0.1:8269`, and the server trusts its ow
 address, so the CLI needs no credential when it runs on the machine hosting the library — the
 same as before.
 
-Pointing it at **another** machine is not supported yet: the CLI does not send a session token or
-an `X-API-Key`, and every gated route on a remote server answers `401`. Run the CLI on the server
-itself, or use `curl` with a token from `POST /api/v1/auth/login`:
+Pointing it at **another** machine works once you supply a credential: pass a session token with
+`--auth-token` (or `PRISM_AUTH_TOKEN`) or an API key with `--api-key` (or `PRISM_API_KEY`). The CLI
+sends the token as `Authorization: Bearer …` and the key as `X-API-Key` on every request. Without
+one of them, every gated route on a remote server answers `401`. You can also mint a token by hand
+from `POST /api/v1/auth/login`:
 
 ```bash
 TOKEN=$(curl -s -X POST http://<server>:8269/api/v1/auth/login \
@@ -203,6 +207,21 @@ prism albums
 3 album(s).
 ```
 
+### view
+Open a photo or video in a standalone Quick Look window.
+
+```bash
+prism view <PATH>
+```
+
+If `scripts/prism-view` is present it is used; otherwise the CLI opens the media at
+`http://localhost:3005/?view=quicklook&path=<PATH>` in a browser app window.
+
+**Example:**
+```bash
+prism view ~/Pictures/IMG_042.jpg
+```
+
 ### import
 Import a directory tree and scan for photos.
 
@@ -311,6 +330,8 @@ prism stats --json
 | Variable | Description |
 |----------|-------------|
 | `PRISM_API_URL` | Backend URL (default: `http://127.0.0.1:8269`) |
+| `PRISM_API_KEY` | API key sent as `X-API-Key` |
+| `PRISM_AUTH_TOKEN` | Session token sent as `Authorization: Bearer <TOKEN>` |
 
 ## Error Handling
 

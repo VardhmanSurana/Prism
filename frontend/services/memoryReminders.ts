@@ -166,6 +166,48 @@ async function showNotification(title: string, body: string): Promise<boolean> {
   return true;
 }
 
+export type FrequencyResult = 'saved' | 'blocked';
+
+/** setReminderFrequency - Saves the choice, asking for permission first when turning on. */
+export async function setReminderFrequency(value: ReminderFrequency): Promise<FrequencyResult> {
+  if (value !== 'off' && !(await requestReminderPermission())) return 'blocked';
+  saveReminderPrefs({ ...getReminderPrefs(), frequency: value });
+  return 'saved';
+}
+
+/**
+ * sendTestReminder - Shows today's memory as a notification right away,
+ * ignoring quiet hours, so the user can see what reminders look like.
+ * Returns false when notifications are blocked.
+ */
+export async function sendTestReminder(): Promise<boolean> {
+  if (!(await requestReminderPermission())) return false;
+  let memory: DailyMemory | null = null;
+  try {
+    memory = await fetchTodayMemory();
+  } catch {
+    /* fall through to the generic message */
+  }
+  return memory
+    ? showNotification(memory.title, notificationBody(memory))
+    : showNotification('Prism memories', "This is how a memory reminder will look.");
+}
+
+export async function fetchHiddenCount(): Promise<number> {
+  const res = await apiClient.get<{ count: number }>('/api/v1/memories/hidden');
+  return res?.count ?? 0;
+}
+
+export async function restoreHiddenMemories(): Promise<number> {
+  const res = await apiClient.post<{ restored: number }>('/api/v1/memories/restore', {});
+  try {
+    localStorage.removeItem(DISMISSED_KEY);
+  } catch {
+    /* ignore */
+  }
+  return res?.restored ?? 0;
+}
+
 /** checkMemoryReminder - Sends today's reminder if one is due. */
 export async function checkMemoryReminder(now: Date = new Date()): Promise<boolean> {
   const prefs = getReminderPrefs();

@@ -66,15 +66,12 @@ impl Analyzer for SiglipAnalyzer {
 
         match result {
             Ok(Ok(embedding)) if !embedding.is_empty() => {
-                let json = serde_json::to_string(&embedding).unwrap_or_default();
                 let blob: Vec<u8> = embedding.iter().flat_map(|f| f.to_le_bytes()).collect();
-                let write =
-                    sqlx::query("UPDATE photos SET embedding = ?, embedding_blob = ? WHERE id = ?")
-                        .bind(&json)
-                        .bind(&blob)
-                        .bind(photo_id)
-                        .execute(db)
-                        .await;
+                let write = sqlx::query("UPDATE photos SET embedding_blob = ? WHERE id = ?")
+                    .bind(&blob)
+                    .bind(photo_id)
+                    .execute(db)
+                    .await;
                 if let Err(e) = write {
                     warn!(
                         "[Scheduler] SigLIP DB write failed for photo_id={}: {}",

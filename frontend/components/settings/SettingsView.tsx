@@ -13,6 +13,8 @@ import {
   X,
   Folder,
   Film,
+  CalendarHeart,
+  Send,
 } from 'lucide-react';
 import { API_BASE } from '../../constants';
 import { useUtilities } from '../../hooks/utilities';
@@ -26,9 +28,12 @@ import { ModelManager } from '../utilities/ModelManager';
 import { SecuritySettings } from '../utilities/SecuritySettings';
 import { AdvancedSettings } from '../utilities/AdvancedSettings';
 import { VideoTranscodingSettings } from './VideoTranscodingSettings';
+import { MemorySettings } from './MemorySettings';
+import { BackupSettings } from './BackupSettings';
+import { EmbeddingEngineCard } from './EmbeddingEngineCard';
 import { Dropdown } from '../ui/Dropdown';
 
-export type SettingsTabId = 'appearance' | 'people' | 'video' | 'engine' | 'models' | 'security' | 'advanced';
+export type SettingsTabId = 'appearance' | 'memories' | 'backup' | 'people' | 'video' | 'engine' | 'models' | 'security' | 'advanced';
 
 interface SettingsViewProps {
   initialTab?: SettingsTabId;
@@ -51,6 +56,22 @@ const TABS: TabDef[] = [
     description: 'Visual theme, accent palette, typography, gallery density, and display preferences.',
     icon: Palette,
     tag: 'UI & Theme',
+  },
+  {
+    id: 'memories',
+    label: 'Memories',
+    displayLabel: 'Daily Memories & Reminders',
+    description: 'How often to be reminded of a memory, a test reminder, and memories you have hidden.',
+    icon: CalendarHeart,
+    tag: 'Reminders',
+  },
+  {
+    id: 'backup',
+    label: 'Backup & Offsite',
+    displayLabel: 'Telegram Offsite Backup',
+    description: 'Opt-in copy of your originals to a private Telegram channel, as documents, split when large.',
+    icon: Send,
+    tag: 'Opt-in',
   },
   {
     id: 'people',
@@ -352,6 +373,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                 </div>
               )}
 
+              {activeTab === 'memories' && (
+                <div className="space-y-6 animate-in fade-in duration-200">
+                  <MemorySettings />
+                </div>
+              )}
+
+              {activeTab === 'backup' && (
+                <div className="space-y-6 animate-in fade-in duration-200">
+                  <BackupSettings />
+                </div>
+              )}
+
               {activeTab === 'people' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <div className="p-5 rounded-2xl bg-[#211f1e] border border-white/5">
@@ -559,6 +592,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
 
               {activeTab === 'models' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
+                  <EmbeddingEngineCard />
                   <ModelManager />
                 </div>
               )}

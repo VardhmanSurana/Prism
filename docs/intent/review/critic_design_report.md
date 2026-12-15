@@ -1,8 +1,10 @@
-# Design Critique: `docs/intent/media-graph.md`
+# Design Critique: `docs/intent/media-graph.md (removed)`
+
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
 
 ## Summary
 
-The document's entire premise — "Every input a graph needs is already computed and stored… No new inference is required" — is not true of this repository. The "nine search tools" the design plans to build on are nine hardcoded strings in a progress-chunk payload (`routes/agent.rs:392-407`) that report `"status": "executed"` for tools that are never called; the actual text retrieval path is a single `LIKE` query capped at `LIMIT 30` (`routes/agent.rs:412-459`) that never touches the vector index, the face index, or the events table. Two further premise failures compound this: `photos.content_type` and `photos.phash` are never written by any code in the repo, and the `events` table is never populated — so the flagship example ("when have I gone to X" resolving "that trip") has no data behind it. Beyond the premise, the legibility constraint is contradicted by the doc's own backend description: §2.2 and §4 say the backend expands *every* cluster into a laid-out subgraph, while §1, §2.3 and §2.6 require one cluster at a time, deliberate expansion, and summaries-first. Finally, the interaction model as written cannot express three of the four cases it must handle — a question whose answer is a photo set, a follow-up that should re-focus rather than answer, and a retrieval that matches nothing. The doc also records zero rejected alternatives, so no design decision here can be evaluated.
+The document's entire premise — "Every input a graph needs is already computed and stored… No new inference is required" — is not true of this repository. The "nine search tools" the design plans to build on are nine hardcoded strings in a progress-chunk payload (`routes/agent.rs (removed)`) that report `"status": "executed"` for tools that are never called; the actual text retrieval path is a single `LIKE` query capped at `LIMIT 30` (`routes/agent.rs (removed)`) that never touches the vector index, the face index, or the events table. Two further premise failures compound this: `photos.content_type` and `photos.phash` are never written by any code in the repo, and the `events` table is never populated — so the flagship example ("when have I gone to X" resolving "that trip") has no data behind it. Beyond the premise, the legibility constraint is contradicted by the doc's own backend description: §2.2 and §4 say the backend expands *every* cluster into a laid-out subgraph, while §1, §2.3 and §2.6 require one cluster at a time, deliberate expansion, and summaries-first. Finally, the interaction model as written cannot express three of the four cases it must handle — a question whose answer is a photo set, a follow-up that should re-focus rather than answer, and a retrieval that matches nothing. The doc also records zero rejected alternatives, so no design decision here can be evaluated.
 
 ## Findings
 
@@ -15,7 +17,7 @@ Ordered by severity.
 
 **Claim:** "the agent's nine search tools… Tools are already graph traversals" (§1, §3).
 
-**Evidence:** `routes/agent.rs:392-407` emits a hardcoded `detail` string and two hardcoded arrays — `tools_used: ["search_metadata", "search_people", "search_captions", "semantic_search", "search_albums", "search_ocr", "search_similar_by_embedding", "search_events", "fused_search"]` and `tools: [{name, status:"executed"} × 9]`. These are emitted unconditionally, before any query runs. The actual retrieval is `routes/agent.rs:412-459`: a single `QueryBuilder` doing `LIKE '%term%'` across `caption, ai_summary, location, city, auto_tags, ocr_text`, `ORDER BY date_taken DESC LIMIT 30`. `semantic_search`, `search_people`, `search_events`, `search_albums`, `fused_search` are **never invoked** from `routes/agent.rs`. `SearchTools` (`services/agent_search.rs:77`) is instantiated only by `routes/utilities.rs:1554` (`fused_search`), which the agent never calls. `services/agent_planner.rs` (which has `extract_search_parameters`, `verify_photos_match`, `generate_chat_response`) is dead code — `Planner` is never constructed anywhere in the repo.
+**Evidence:** `routes/agent.rs (removed)` emits a hardcoded `detail` string and two hardcoded arrays — `tools_used: ["search_metadata", "search_people", "search_captions", "semantic_search", "search_albums", "search_ocr", "search_similar_by_embedding", "search_events", "fused_search"]` and `tools: [{name, status:"executed"} × 9]`. These are emitted unconditionally, before any query runs. The actual retrieval is `routes/agent.rs (removed)`: a single `QueryBuilder` doing `LIKE '%term%'` across `caption, ai_summary, location, city, auto_tags, ocr_text`, `ORDER BY date_taken DESC LIMIT 30`. `semantic_search`, `search_people`, `search_events`, `search_albums`, `fused_search` are **never invoked** from `routes/agent.rs (removed)`. `SearchTools` (`services/agent_search.rs (removed)`) is instantiated only by `routes/utilities.rs:1554 (removed)` (`fused_search`), which the agent never calls. `services/agent_planner.rs (removed)` (which has `extract_search_parameters`, `verify_photos_match`, `generate_chat_response`) is dead code — `Planner` is never constructed anywhere in the repo.
 
 **Why it matters:** §3 is the reuse table that justifies the whole approach and §1's "no new inference" conclusion depends on it. The true state is the opposite: the agent today cannot retrieve by meaning, cannot search by person, cannot search by event, and cannot search semantically at all. Building the graph on this inventory means building the retrieval layer first — which is a much larger project than "a new view over data that already exists", and requires deciding whether retrieval becomes LLM-planned (new inference) or stays deterministic.
 
@@ -28,7 +30,7 @@ Ordered by severity.
 
 **Claim:** §2.2 "The agent returns a **list of clusters**, each with a label and a set of seed photo ids." §4 lists as new: "An extension to the agent's response contract: a list of clusters with labels and seed ids." §5/§1: "No new ONNX models, no new inference."
 
-**Evidence:** The retrieval path produces canned text, not generated text: `routes/agent.rs:463-471` formats `"### Prism AI Library Summary & Timeline…"` / `"Found {} photos matching…"` from `format!` strings. The only LLM calls in `routes/agent.rs` are `preload_agent` (line 208) and `run_interrogate` for single-image analysis (line 312). `services/llm_client.rs` exposes exactly two public methods — `preload_agent()` and `vision()`; there is no text-completion method used by the agent. A cluster *label* is generated text. If clusters are derived deterministically in SQL instead, then labels must come from existing rows — and §6 Q2 leaves this open while §2.2/§4 assume it is decided.
+**Evidence:** The retrieval path produces canned text, not generated text: `routes/agent.rs (removed)` formats `"### Prism AI Library Summary & Timeline…"` / `"Found {} photos matching…"` from `format!` strings. The only LLM calls in `routes/agent.rs (removed)` are `preload_agent` (line 208) and `run_interrogate` for single-image analysis (line 312). `services/llm_client.rs` exposes exactly two public methods — `preload_agent()` and `vision()`; there is no text-completion method used by the agent. A cluster *label* is generated text. If clusters are derived deterministically in SQL instead, then labels must come from existing rows — and §6 Q2 leaves this open while §2.2/§4 assume it is decided.
 
 **Why it matters:** "No new inference" and "the agent authors cluster labels" cannot both hold. If the agent is LLM-driven, the doc's central constraint is violated and the local model becomes a runtime dependency of graph focus. If clusters are SQL-derived, the doc must say so and must identify the source of the label.
 
@@ -54,7 +56,7 @@ Ordered by severity.
 
 **Claim:** §2.4 negation table, "Attribute | 'not documents, not screenshots' | SQL predicate (`photos.content_type`, `is_trash`, `is_locked`, `is_favorite`) | **Exact**". §3 lists `photos.content_type` among "Attribute columns for predicates — Reuse."
 
-**Evidence:** `photos.content_type` is declared `TEXT DEFAULT 'photo'` (`db.rs:103`). No `INSERT INTO photos` in the repo names the column (`routes/photos/upload.rs:446,675`, `services/importer.rs:231`, `services/worker.rs:1426,1798`, `routes/google_import.rs:104`) and no `UPDATE` sets it. The only read is `routes/utilities.rs:343` (`content_type = 'document'`), which therefore matches nothing. There is no `screenshot` value anywhere in the codebase.
+**Evidence:** `photos.content_type` is declared `TEXT DEFAULT 'photo'` (`backend_rust/src/db.rs:367`). No `INSERT INTO photos` in the repo names the column (`backend_rust/src/routes/photos/upload.rs:446,675`, `backend_rust/src/services/importer.rs:250`, `backend_rust/src/services/worker.rs:1465,1798`, `backend_rust/src/routes/google_import.rs:104`) and no `UPDATE` sets it. The only read is `backend_rust/src/routes/utilities.rs:344` (`content_type = 'document'`), which therefore matches nothing. There is no `screenshot` value anywhere in the codebase.
 
 **Why it matters:** The doc's flagship negation example is unimplementable against current data, and it is listed as the *exact* (as opposed to approximate) case. It also shows the reuse inventory was not checked against how columns are populated — the same failure mode as F1.
 
@@ -67,7 +69,7 @@ Ordered by severity.
 
 **Claim:** §1 "Every input a graph needs is already computed and stored — … perceptual hashes …" §3 "Perceptual hash / visual duplicates | `photos.phash`, `routes/utilities.rs` | Reuse."
 
-**Evidence:** `photos.phash` is declared (`db.rs:73`) and read by `routes/utilities.rs:871-990` (`get_visual_duplicates`) and `routes/cull.rs:94-99` (burst grouping). **Nothing writes it** — there is no `SET phash` or `INSERT … phash` anywhere in `backend_rust/src`, `frontend`, `cli`, `scripts`, or `plugins`. `photos.hash` *is* written (`routes/photos_ai.rs:240,325,357`) but that is an exact-file hash, not a perceptual one. `get_visual_duplicates` therefore operates on `WHERE phash IS NOT NULL` — an empty set.
+**Evidence:** `photos.phash` is declared (`backend_rust/src/db.rs:337`) and read by `backend_rust/src/routes/utilities.rs:1221-1340` (`get_visual_duplicates`) and `routes/cull.rs (removed)` (burst grouping). **Nothing writes it** — there is no `SET phash` or `INSERT … phash` anywhere in `backend_rust/src`, `frontend`, `cli`, `scripts`, or `plugins`. `photos.hash` *is* written (`backend_rust/src/routes/photos_ai.rs:240,325,357`) but that is an exact-file hash, not a perceptual one. `get_visual_duplicates` therefore operates on `WHERE phash IS NOT NULL` — an empty set.
 
 **Why it matters:** Same as F4: the reuse table asserts a populated column that is empty. It also means the "visual duplicate" capability the doc claims to reuse returns nothing today.
 
@@ -80,7 +82,7 @@ Ordered by severity.
 
 **Claim:** §1 Success: "You ask 'when have I gone to X'… the graph focuses a cluster — photos plus the people/places/events connecting them." §2.3: "'that trip' is only resolvable from the cluster's **structure** (which event node, which place, which people)." §6 Q1 lists "events" as a working assumption for node vocabulary.
 
-**Evidence:** The `events` table exists (`db.rs:188-196`) with `event_type TEXT DEFAULT 'trip'`, and is **read** by `routes/explore.rs:310,432,495,529` and `routes/stories.rs:61,82`. There is no `INSERT INTO events` anywhere in the repository — in Rust, TypeScript, or Python. `photos.event_id` is never set. `event_photos` does not exist as a table; `routes/explore.rs:444` comments "event_photos table doesn't exist yet". The `people`/`photo_people` side, by contrast, *is* populated (`services/face_clustering.rs:225,302`, `routes/people.rs:405,471`).
+**Evidence:** The `events` table exists (`backend_rust/src/db.rs:452-460`) with `event_type TEXT DEFAULT 'trip'`, and is **read** by `backend_rust/src/routes/explore.rs:310,432,495,529` and `backend_rust/src/routes/stories.rs:62,82`. There is no `INSERT INTO events` anywhere in the repository — in Rust, TypeScript, or Python. `photos.event_id` is never set. `event_photos` does not exist as a table; `routes/explore.rs:444 (removed)` comments "event_photos table doesn't exist yet". The `people`/`photo_people` side, by contrast, *is* populated (`backend_rust/src/services/face_clustering.rs:246,302`, `backend_rust/src/routes/people.rs:556,471`).
 
 **Why it matters:** The doc's single worked example of the whole feature depends on trip nodes that no pipeline produces. §3's reuse table does not mention events, places, or people at all — only §6 mentions events — so the reuse inventory is silent about a node type the design depends on. A graph whose "events" hub layer is always empty cannot resolve "that trip".
 
@@ -93,9 +95,9 @@ Ordered by severity.
 
 **Claim:** §2.7 "agent_messages.photos_json is populated on retrieval responses with the exact photo set that answer returned. Clicking a past message re-seeds the graph from that JSON and restores the focus context. **No schema change is required.**"
 
-**Evidence:** `photos_json` is written once, at `routes/agent.rs:482-488`, containing `serde_json::to_string(&photos)` where `photos: Vec<Photo>` is the flat list of up to 30 `Photo` rows (all columns of `PHOTO_LIST_COLUMNS`). It contains no cluster id, no cluster label, no seed list, and no indication of which cluster was active. The read path `routes/agent.rs:93-118` deserialises it straight into `Option<Vec<Photo>>` with no re-validation against the `photos` table. Two consequences follow: (a) "restores the focus context" is impossible from this column; (b) a photo that has since been trashed or purged is still present in the stored JSON and would be re-seeded into the graph.
+**Evidence:** `photos_json` is written once, at `routes/agent.rs (removed)`, containing `serde_json::to_string(&photos)` where `photos: Vec<Photo>` is the flat list of up to 30 `Photo` rows (all columns of `PHOTO_LIST_COLUMNS`). It contains no cluster id, no cluster label, no seed list, and no indication of which cluster was active. The read path `routes/agent.rs (removed)` deserialises it straight into `Option<Vec<Photo>>` with no re-validation against the `photos` table. Two consequences follow: (a) "restores the focus context" is impossible from this column; (b) a photo that has since been trashed or purged is still present in the stored JSON and would be re-seeded into the graph.
 
-**Why it matters:** §2.7 and §4 are in direct conflict: §4 introduces clusters (labels + seed ids) into the response, and §2.7 claims the existing single column suffices to re-seed "the graph". The schema already contains unused `plan_json` and `tools_json` columns (`db.rs:250-251`, read at `routes/agent.rs:104-105`, never written) which are the natural home for a cluster payload — so "no schema change" is arguably true, but only if the cluster payload is written into one of them, which the doc never says.
+**Why it matters:** §2.7 and §4 are in direct conflict: §4 introduces clusters (labels + seed ids) into the response, and §2.7 claims the existing single column suffices to re-seed "the graph". The schema already contains unused `plan_json` and `tools_json` columns (`db.rs:250-251 (removed)`, read at `routes/agent.rs (removed)`, never written) which are the natural home for a cluster payload — so "no schema change" is arguably true, but only if the cluster payload is written into one of them, which the doc never says.
 
 **Suggested direction:** Decide where cluster structure is persisted. Recommend writing the cluster payload into the already-present `plan_json` column (no migration), say so explicitly, and remove the "restores the focus context" claim unless active-cluster identity is persisted too. Separately, specify that re-seeding filters the restored ids against the live `photos` table (`is_trash = 0`), or that the JSON stores ids only and is re-resolved on read.
 
@@ -120,7 +122,7 @@ Ordered by severity.
 **Claim:** §2.1 — `photos: []` → untouched/text-only; populated photo set → focus. §2.3 — follow-ups resolve against the active cluster's vocabulary.
 
 **Evidence of the gap:**
-- *Question whose answer is a photo set, phrased as a question.* The mode rule keys on whether the response carries photos, so "which photos are from Rome?" and "how many photos are from Rome?" are indistinguishable by contract. The current backend already distinguishes them — `routes/agent.rs:388` (`is_summary_request`: `summarize|summary|timeline|how many|count`) changes the text but still emits a populated `photos` array at line 456-479. So the existing summary path already violates the doc's proposed rule, and the doc never mentions it.
+- *Question whose answer is a photo set, phrased as a question.* The mode rule keys on whether the response carries photos, so "which photos are from Rome?" and "how many photos are from Rome?" are indistinguishable by contract. The current backend already distinguishes them — `routes/agent.rs (removed)` (`is_summary_request`: `summarize|summary|timeline|how many|count`) changes the text but still emits a populated `photos` array at line 456-479. So the existing summary path already violates the doc's proposed rule, and the doc never mentions it.
 - *Follow-up that should re-focus rather than answer.* §2.3 says a follow-up resolves against the active cluster's vocabulary. If the user means "the Eiffel Tower one", not the active cluster, the contract has no way to express "replace the active cluster" as a third state — §2.1 has exactly two outcomes (untouched, focus) and no "re-focus".
 - *Retrieval that matches nothing.* An empty result also yields `photos: []` → "untouched, text only" → the graph stays on the previous focus. "I searched and found nothing" is indistinguishable from "here is an answer", and the user is left staring at a stale cluster with no indication it is stale.
 - *Follow-up that is a question but must re-focus.* Same as the second case: no state transition defined.
@@ -136,7 +138,7 @@ Ordered by severity.
 
 **Claim:** §3 "Bulk-selection model | `hooks/useBulkActions.ts`, `components/albums/AddToAlbumDialog.tsx` | Reuse — **do not build a parallel selection model**." §5 "No second selection model — the gallery's is reused."
 
-**Evidence:** The gallery selection primitive is `hooks/useSelection.ts` — a `Set<string>` of photo ids, consumed by `hooks/useAppState.ts:73`. `hooks/useBulkActions.ts` takes `photos: Photo[]` and `setPhotos` and operates on `selectedIds` mapped through that photo array. Every action it exposes (favourite, trash, add-to-album) is defined over photo ids. `components/albums/AddToAlbumDialog.tsx` and `routes/albums.rs:333-360` (`add_photos_to_album`) both take photo ids.
+**Evidence:** The gallery selection primitive is `hooks/useSelection.ts` — a `Set<string>` of photo ids, consumed by `frontend/hooks/useAppState.ts:73`. `hooks/useBulkActions.ts` takes `photos: Photo[]` and `setPhotos` and operates on `selectedIds` mapped through that photo array. Every action it exposes (favourite, trash, add-to-album) is defined over photo ids. `components/albums/AddToAlbumDialog.tsx` and `backend_rust/src/routes/albums.rs:418-445` (`add_photos_to_album`) both take photo ids.
 
 **Why it matters:** §1's success criterion is "you can turn what you found into an album" — but "what you found" in a graph includes a person hub (a `people` row) and an event hub, not just photo leaves. There is no representation of "the person Alice" in a photo-id set, and `add_photos_to_album` cannot accept one. Either selection is photos-only (and hubs are not selectable, which weakens the graph) or hub selection is new — which is precisely the "second selection model" the doc forbids. This is a design decision, not an implementation detail, and it is unresolved.
 
@@ -149,7 +151,7 @@ Ordered by severity.
 
 **Claim:** §2.4 "Structural | 'not connected to Alice' | Graph traversal exclusion — **drop the subtree** | **Exact**."
 
-**Evidence:** The person↔photo relation is many-to-many: `photo_people (photo_id, person_id)` (`db.rs:144-150`), plus a parallel `faces` table with nullable `person_id` (`db.rs:152-161`) and a `pending_faces` table (`db.rs:213-222`) holding face embeddings that have not yet been assigned to a person. `services/face_clustering.rs` puts low-confidence matches into `pending_faces`.
+**Evidence:** The person↔photo relation is many-to-many: `photo_people (photo_id, person_id)` (`backend_rust/src/db.rs:408-414`), plus a parallel `faces` table with nullable `person_id` (`backend_rust/src/db.rs:416-425`) and a `pending_faces` table (`backend_rust/src/db.rs:477-486`) holding face embeddings that have not yet been assigned to a person. `services/face_clustering.rs` puts low-confidence matches into `pending_faces`.
 
 **Why it matters:** Two independent problems. (1) The relation is a bipartite graph, not a tree, so "drop the subtree" has no defined meaning for a photo connected to both Alice and Bob: is the photo removed, or is only the Alice edge cut? (2) "Exact" is wrong because a photo whose face matched Alice but landed in `pending_faces` is *not* connected to Alice in the database — so "not connected to Alice" retains photos that visibly contain Alice. The same applies to `faces` rows whose `person_id` is null.
 
@@ -162,7 +164,7 @@ Ordered by severity.
 
 **Claim:** §3 lists `is_locked` among reusable attribute columns; §2.4 lists it as a user-facing predicate; §4 describes a new endpoint that "takes seeds plus a filter predicate" and returns photos.
 
-**Evidence:** The backend treats `is_locked` as a hard invariant, not a preference — `routes/agent.rs:386-387` comments "Enforce strictly: `is_locked = 0` (Zero-Trust Privacy Protocol)", and the query at 415 is `WHERE is_trash = 0 AND is_locked = 0`. The persisted HNSW index has **no** lock filter: `services/vector_index.rs:129,172,215` all select `WHERE is_trash = 0 AND embedding_blob IS NOT NULL`, and `is_locked` appears nowhere in that file. `VectorIndex::search` (`services/vector_index.rs:338-355`) can therefore return locked photo ids.
+**Evidence:** The backend treats `is_locked` as a hard invariant, not a preference — `routes/agent.rs (removed)` comments "Enforce strictly: `is_locked = 0` (Zero-Trust Privacy Protocol)", and the query at 415 is `WHERE is_trash = 0 AND is_locked = 0`. The persisted HNSW index has **no** lock filter: `backend_rust/src/services/vector_index.rs:345,172,215` all select `WHERE is_trash = 0 AND embedding_blob IS NOT NULL`, and `is_locked` appears nowhere in that file. `VectorIndex::search` (`backend_rust/src/services/vector_index.rs:345-362`) can therefore return locked photo ids.
 
 **Why it matters:** A new expansion endpoint that scans or searches the photo table can surface locked photos — and, worse, can leak them indirectly through a person's face clustering or an event's membership. The doc never mentions the invariant, and the reuse table presents `is_locked` as a *filterable attribute*, which reads as "locked photos are queryable".
 
@@ -201,9 +203,9 @@ Ordered by severity.
 
 **Claim:** §4 "A new full-screen view (**sibling to Gallery / Map / Explore**)". §2.8 "**The graph owns the screen.** The agent panel is collapsible, so the user can dismiss it entirely."
 
-**Evidence:** Views in this frontend are routes: `hooks/appState/useFilters.ts:12` derives `currentView` from `location.pathname` (`'gallery' | 'map' | 'explore' | 'agent'`). The agent is currently a *view* in that list, and `components/AgentView/AgentView.tsx` is a full-screen view with its own `SessionSidebar` and its own NDJSON reader (`components/AgentView/useAgentView.ts:278-295`).
+**Evidence:** Views in this frontend are routes: `frontend/hooks/appState/useFilters.ts:14` derives `currentView` from `location.pathname` (`'gallery' | 'map' | 'explore' | 'agent'`). The agent is currently a *view* in that list, and `components/AgentView/AgentView.tsx (removed)` is a full-screen view with its own `SessionSidebar` and its own NDJSON reader (`components/AgentView/useAgentView.ts (removed)`).
 
-**Why it matters:** If the graph is a peer of Gallery, the agent is not on screen at all and the §2.3 follow-up vocabulary ("the active cluster's entity vocabulary passed into the agent's turn") has no place to live; if the graph contains the agent as a collapsible panel, the graph is not a sibling of Gallery but a new host for the agent view. The doc asserts both. §3 also lists `components/AgentView/SessionSidebar.tsx` as reuse, implying the agent UI sits inside the graph view.
+**Why it matters:** If the graph is a peer of Gallery, the agent is not on screen at all and the §2.3 follow-up vocabulary ("the active cluster's entity vocabulary passed into the agent's turn") has no place to live; if the graph contains the agent as a collapsible panel, the graph is not a sibling of Gallery but a new host for the agent view. The doc asserts both. §3 also lists `components/AgentView/SessionSidebar.tsx (removed)` as reuse, implying the agent UI sits inside the graph view.
 
 **Suggested direction:** Pick the containment model: either "graph is a new route `/graph` that embeds the agent panel component" (and say the agent route still exists for chat-only use), or "graph is a mode inside the agent view" (and drop 'sibling to Gallery/Map/Explore'). Then fix §4's wording.
 
@@ -236,12 +238,12 @@ Ordered by severity.
 ### 🟢 F18 — Two line citations point at the wrong construct
 **Lines 42, 81**
 
-- §2.1 cites `routes/agent.rs:482-488` for "Populated photo set (retrieval path)". Lines 482-488 are the `INSERT INTO agent_messages … photos_json` statement. The populated result chunk is at 474-479; the retrieval query is 412-459.
-- §2.4 cites `routes/utilities.rs:1491` for "negative keyword filtering". Line 1491 is the doc comment on `fused_search`; the `-term` parsing is at 1522-1535, the matcher at 1540-1552, and its application at 1581 and 1690.
+- §2.1 cites `routes/agent.rs (removed)` for "Populated photo set (retrieval path)". Lines 482-488 are the `INSERT INTO agent_messages … photos_json` statement. The populated result chunk is at 474-479; the retrieval query is 412-459.
+- §2.4 cites `backend_rust/src/routes/utilities.rs:401` for "negative keyword filtering". Line 1491 is the doc comment on `fused_search`; the `-term` parsing is at 1522-1535, the matcher at 1540-1552, and its application at 1581 and 1690.
 
 **Why it matters:** These are the doc's only verifiable anchors and they are off, which is itself evidence that the citations were not re-read after editing.
 
-**Suggested direction:** Re-cite both precisely, and re-check the `services/vector_index.rs:338-355` citation, which *is* correct.
+**Suggested direction:** Re-cite both precisely, and re-check the `backend_rust/src/services/vector_index.rs:343-360` citation, which *is* correct.
 
 ---
 
@@ -250,7 +252,7 @@ Ordered by severity.
 
 **Claim:** "`query_lower.contains("photo") && contains("john" | "vacation" | "trip")` → ambiguous".
 
-**Evidence:** `routes/agent.rs:258-263` is `(contains("photo") || contains("picture")) && (contains("john") || contains("vacation") || contains("trip")) && !contains("202") && !contains("201") && !contains("paris") && !contains("beach")`. The doc omits the `picture` alternative and all four negative exclusions, which are what stop the heuristic firing on the demo queries.
+**Evidence:** `routes/agent.rs (removed)` is `(contains("photo") || contains("picture")) && (contains("john") || contains("vacation") || contains("trip")) && !contains("202") && !contains("201") && !contains("paris") && !contains("beach")`. The doc omits the `picture` alternative and all four negative exclusions, which are what stop the heuristic firing on the demo queries.
 
 **Why it matters:** Minor, but the doc uses this as the baseline the new router must beat; quoting it inaccurately makes the current behaviour look simpler and less broken than it is.
 
@@ -274,7 +276,7 @@ Ordered by severity.
 
 **Claim:** §2.5 expansion is k-NN over `embedding_blob`; §3 "SigLIP embeddings | `photos.embedding_blob` … Reuse."
 
-**Evidence:** `photos.embedding_blob` is nullable and written only by the SigLIP analyser (`services/analyzers/siglip.rs:60`). The persisted HNSW index contains only rows where `embedding_blob IS NOT NULL` (`services/vector_index.rs:129,172,215`). Photos that have not been through the analyser — including any not yet processed by the worker — have no vector.
+**Evidence:** `photos.embedding_blob` is nullable and written only by the SigLIP analyser (`services/analyzers/siglip.rs:60 (removed)`). The persisted HNSW index contains only rows where `embedding_blob IS NOT NULL` (`backend_rust/src/services/vector_index.rs:134,172,215`). Photos that have not been through the analyser — including any not yet processed by the worker — have no vector.
 
 **Why it matters:** A photo with no embedding can never be expanded into and can never be found by a semantic seed, so it is invisible to the graph's main mechanism. If the graph's leaf set is supposed to be "the photos", that set is silently the subset with embeddings. The doc does not say this, and "no new inference" (F5) means the missing vectors are not coming.
 

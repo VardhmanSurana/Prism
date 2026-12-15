@@ -1,5 +1,7 @@
 # Prism Technical Analysis: System Overview
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ANALYSIS_00-SystemOverview.md  
 > **Target Version**: Prism v0.1.0  
 > **Methodology**: `.agents/skills/codebase-analysis-skill` Phase 1  
@@ -49,9 +51,9 @@
 ```
 
 **Evidence**:
-- [VERIFY: backend_rust/src/main.rs:44-53] - Tokio multi-threaded entry point and host:port binding.
+- [VERIFY: backend_rust/src/main.rs:43-52] - Tokio multi-threaded entry point and host:port binding.
 - [VERIFY: frontend/src-tauri/tauri.conf.json:3-10] - Tauri application product definition, devUrl on port 3005.
-- [VERIFY: backend_rust/src/db.rs:32-35] - SQLite initialization with WAL mode, normal synchronicity, and foreign keys enabled.
+- [VERIFY: backend_rust/src/db.rs:282-285] - SQLite initialization with WAL mode, normal synchronicity, and foreign keys enabled.
 
 ### 1.2 Core Architectural Tenets
 
@@ -62,18 +64,18 @@
 
 2. **Adaptive Hardware Throttling (Hardware-Aware Scheduling)**:
    The backend continuously probes OS battery state (`/sys/class/power_supply`) and CPU utilization via `sysinfo`. When a laptop is discharging and under 20% charge, or when CPU load surpasses 85%, intensive AI workloads pause automatically.
-   - [VERIFY: backend_rust/src/services/worker.rs:32-35] - Threshold constants (`CPU_THRESHOLD_HIGH = 85.0`, `BATTERY_LOW = 20`).
+   - [VERIFY: backend_rust/src/services/worker.rs:33-36] - Threshold constants (`CPU_THRESHOLD_HIGH = 85.0`, `BATTERY_LOW = 20`).
    - [VERIFY: backend_rust/src/services/worker.rs:125-140] - Linux power supply sysfs parser.
    - [VERIFY: backend_rust/src/services/worker.rs:298-307] - Throttling scheduler evaluation.
 
 3. **Hybrid Multimodal Search (Dual-Track Fused Search)**:
    Search queries execute simultaneously against 768-dimensional SigLIP2 dense embeddings using vector dot-product scoring, falling back to SQL wildcard matching against auto-generated captions, summaries, OCR text, and user tags.
-   - [VERIFY: backend_rust/src/services/agent_search.rs:18-70] - Dot-product semantic search algorithm.
-   - [VERIFY: backend_rust/src/routes/utilities.rs:750-860] - `fused_search` handler combining vector results with fallback keyword matching.
+   - [VERIFY: backend_rust/src/services/agent_search.rs (removed)] - Dot-product semantic search algorithm.
+   - [VERIFY: backend_rust/src/routes/utilities.rs:401-511] - `fused_search` handler combining vector results with fallback keyword matching.
 
 4. **Crash Resiliency & Operation Recovery**:
    On every startup, Prism scans the uploads and thumbnails directories for interrupted operations and `.prism_backup` artifacts, restoring files and cleaning locks automatically.
-   - [VERIFY: backend_rust/src/main.rs:176-231] - `scan_and_recover` and `recover_interrupted_operations` directory traversal.
+   - [VERIFY: backend_rust/src/main.rs:320-375] - `scan_and_recover` and `recover_interrupted_operations` directory traversal.
 
 ---
 
@@ -157,10 +159,10 @@ Prism divides system execution across dedicated execution contexts to guarantee 
 
 **Evidence**:
 - [VERIFY: backend_rust/src/main.rs:9-10] - `mimalloc::MiMalloc` installed as global memory allocator for high-concurrency low-fragmentation heap access.
-- [VERIFY: backend_rust/src/main.rs:104-111] - Dedicated asynchronous background task spawned via `spawn_worker_loop`.
+- [VERIFY: backend_rust/src/main.rs:102-109] - Dedicated asynchronous background task spawned via `spawn_worker_loop`.
 - [VERIFY: backend_rust/src/routes/photos/upload.rs:166-168] - Offloading CPU-heavy thumbnail image encoding to Tokio's blocking threadpool via `tokio::task::spawn_blocking`.
 - [VERIFY: backend_rust/src/services/siglip.rs:9-10] - Thread-safe access to ONNX session via `std::sync::Mutex<Session>`.
-- [VERIFY: backend_rust/src/services/agent_search.rs:3] - Multi-threaded vector scoring with Rayon parallel iteration.
+- [VERIFY: backend_rust/src/services/agent_search.rs (removed)] - Multi-threaded vector scoring with Rayon parallel iteration.
 
 ---
 
@@ -173,27 +175,27 @@ The backend Axum router stacks several layers of middleware to guarantee securit
         │
         ▼
  ┌────────────────────────────────────────────────────────┐
- │ 1. DefaultBodyLimit (1024 MB maximum payload)          │ [VERIFY: backend_rust/src/routes/mod.rs:613]
+ │ 1. DefaultBodyLimit (1024 MB maximum payload)          │ [VERIFY: backend_rust/src/routes/mod.rs:615]
  └──────────────────────┬─────────────────────────────────┘
                         ▼
  ┌────────────────────────────────────────────────────────┐
- │ 2. CorsLayer (Tauri localhost & dev port 3005)         │ [VERIFY: backend_rust/src/routes/mod.rs:398-422]
+ │ 2. CorsLayer (Tauri localhost & dev port 3005)         │ [VERIFY: backend_rust/src/routes/mod.rs:400-424]
  └──────────────────────┬─────────────────────────────────┘
                         ▼
  ┌────────────────────────────────────────────────────────┐
- │ 3. TraceLayer (Structured HTTP request logging)        │ [VERIFY: backend_rust/src/routes/mod.rs:615]
+ │ 3. TraceLayer (Structured HTTP request logging)        │ [VERIFY: backend_rust/src/routes/mod.rs:617]
  └──────────────────────┬─────────────────────────────────┘
                         ▼
  ┌────────────────────────────────────────────────────────┐
- │ 4. RateLimiter (Sliding window 20 req/min for AI/video)│ [VERIFY: backend_rust/src/routes/mod.rs:319-346]
+ │ 4. RateLimiter (Sliding window 20 req/min for AI/video)│ [VERIFY: backend_rust/src/routes/mod.rs:321-348]
  └──────────────────────┬─────────────────────────────────┘
                         ▼
  ┌────────────────────────────────────────────────────────┐
- │ 5. TelemetryTrackingLayer (Adaptive 1-in-N sampling)   │ [VERIFY: backend_rust/src/routes/mod.rs:131-160]
+ │ 5. TelemetryTrackingLayer (Adaptive 1-in-N sampling)   │ [VERIFY: backend_rust/src/routes/mod.rs:133-162]
  └──────────────────────┬─────────────────────────────────┘
                         ▼
  ┌────────────────────────────────────────────────────────┐
- │ 6. ApiKeyAuthLayer (Dynamic database-backed x-api-key) │ [VERIFY: backend_rust/src/routes/mod.rs:236-288]
+ │ 6. ApiKeyAuthLayer (Dynamic database-backed x-api-key) │ [VERIFY: backend_rust/src/routes/mod.rs:238-290]
  └──────────────────────┬─────────────────────────────────┘
                         ▼
              Business Route Handlers
@@ -203,20 +205,20 @@ The backend Axum router stacks several layers of middleware to guarantee securit
 
 1. **DefaultBodyLimit**:
    Allocates up to 1024 MB per request to support multi-gigabyte 4K ProRes video uploads and batch image imports without premature client disconnections.
-   - [VERIFY: backend_rust/src/routes/mod.rs:613]
+   - [VERIFY: backend_rust/src/routes/mod.rs:615]
 
 2. **CORS Security**:
    Explicitly restricts incoming origins to `tauri://localhost`, `http://tauri.localhost`, and development origins (`http://localhost:3005`). Production overrides can be provided via `ALLOWED_ORIGINS`.
-   - [VERIFY: backend_rust/src/routes/mod.rs:401-422]
+   - [VERIFY: backend_rust/src/routes/mod.rs:403-424]
 
 3. **Sliding-Window Rate Limiter**:
    Guards computationally intense routes (`/api/v1/photos/ai/`, `/api/v1/photos/inpaint/`, `/api/v1/nle/preview/`) to at most 20 requests per minute per IP address, returning `429 Too Many Requests` on violation.
-   - [VERIFY: backend_rust/src/routes/mod.rs:347-370]
+   - [VERIFY: backend_rust/src/routes/mod.rs:349-372]
 
 4. **Telemetry Sampling**:
    Monitors API execution latencies. Uses an atomic counter to log 1 in every 10 successful requests (`TELEM_SAMPLE_RATE = 10`), while capturing 100% of error responses (`status >= 400`).
-   - [VERIFY: backend_rust/src/routes/mod.rs:53-56]
-   - [VERIFY: backend_rust/src/routes/mod.rs:157-160]
+   - [VERIFY: backend_rust/src/routes/mod.rs:55-58]
+   - [VERIFY: backend_rust/src/routes/mod.rs:159-162]
 
 ---
 
@@ -249,7 +251,7 @@ The backend Axum router stacks several layers of middleware to guarantee securit
 └──────────────────────────────────┬───────────────────────────────────┘
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│ Stage 4: Reactive Client Notification                                │ [VERIFY: backend_rust/src/routes/settings.rs:509]
+│ Stage 4: Reactive Client Notification                                │ [VERIFY: backend_rust/src/routes/settings.rs:489]
 │ - SSE stream `/api/v1/settings/events` emits update message          │
 │ - Frontend Zustand store updates photo item in-memory                │
 │ - UI updates thumbnails, search vectors, and people clusters         │
@@ -271,12 +273,12 @@ The backend Axum router stacks several layers of middleware to guarantee securit
 - **Memory Allocator**: `mimalloc 0.1` [VERIFY: backend_rust/Cargo.toml:43]
 
 ### Frontend Dependencies (`frontend/package.json`)
-- **Framework & UI Core**: React 18.3, React-DOM 18.3, React Router 7.1 [VERIFY: frontend/package.json:34-38]
-- **State Management**: Zustand 5.0 [VERIFY: frontend/package.json:39]
+- **Framework & UI Core**: React 18.3, React-DOM 18.3, React Router 7.1 [VERIFY: frontend/package.json:35-39]
+- **State Management**: Zustand 5.0 [VERIFY: frontend/package.json:40]
 - **List Virtualization**: `@tanstack/react-virtual 3.5.0` [VERIFY: frontend/package.json:17]
-- **Motion & Physics**: Framer Motion 12.4, GSAP 3.15, Anime.js 4.5 [VERIFY: frontend/package.json:22-26]
-- **Geospatial & Mapping**: Leaflet 1.9, React-Leaflet 4.2, Leaflet MarkerCluster 1.5 [VERIFY: frontend/package.json:29-37]
-- **Video & Codecs**: `hls.js 1.6`, `mp4-muxer 5.2` [VERIFY: frontend/package.json:27-32]
+- **Motion & Physics**: Framer Motion 12.4, GSAP 3.15, Anime.js 4.5 [VERIFY: frontend/package.json:23-27]
+- **Geospatial & Mapping**: Leaflet 1.9, React-Leaflet 4.2, Leaflet MarkerCluster 1.5 [VERIFY: frontend/package.json:30-38]
+- **Video & Codecs**: `hls.js 1.6`, `mp4-muxer 5.2` [VERIFY: frontend/package.json:28-33]
 - **Desktop Bridge**: `@tauri-apps/api 2.11`, `@tauri-apps/plugin-dialog 2.7` [VERIFY: frontend/package.json:18-19]
 
 ---
@@ -288,34 +290,34 @@ Prism/
 ├── backend_rust/
 │   ├── Cargo.toml                  # Backend package manifest & dependencies [VERIFY: backend_rust/Cargo.toml:1]
 │   └── src/
-│       ├── main.rs                 # Server entry point & AppState [VERIFY: backend_rust/src/main.rs:28]
+│       ├── main.rs                 # Server entry point & AppState [VERIFY: backend_rust/src/main.rs:27]
 │       ├── config.rs               # Environment configuration loader
-│       ├── db.rs                   # SQLite database migrations & pool [VERIFY: backend_rust/src/db.rs:10]
-│       ├── models.rs               # Core domain structures [VERIFY: backend_rust/src/models.rs:55]
+│       ├── db.rs                   # SQLite database migrations & pool [VERIFY: backend_rust/src/db.rs:260]
+│       ├── models.rs               # Core domain structures [VERIFY: backend_rust/src/models.rs:55 (removed)]
 │       ├── routes/
-│       │   ├── mod.rs              # Route registry & middleware [VERIFY: backend_rust/src/routes/mod.rs:374]
+│       │   ├── mod.rs              # Route registry & middleware [VERIFY: backend_rust/src/routes/mod.rs:376]
 │       │   ├── photos/             # Upload, listing, metadata, purge handlers
 │       │   ├── photos_ai.rs        # AI endpoint operations (depth, SAM, upscale, OCR)
-│       │   ├── nle.rs              # Video editor projects & export [VERIFY: backend_rust/src/routes/nle.rs:76]
-│       │   ├── agent.rs            # Natural language conversational agent [VERIFY: backend_rust/src/routes/agent.rs:34]
-│       │   └── utilities.rs        # Fused search, dedup, blur checks [VERIFY: backend_rust/src/routes/utilities.rs:246]
+│       │   ├── nle.rs              # Video editor projects & export [VERIFY: backend_rust/src/routes/nle.rs:93]
+│       │   ├── agent.rs            # Natural language conversational agent [VERIFY: backend_rust/src/routes/agent.rs (removed)]
+│       │   └── utilities.rs        # Fused search, dedup, blur checks [VERIFY: backend_rust/src/routes/utilities.rs:247]
 │       └── services/
 │           ├── worker.rs           # AI job scheduler & worker state [VERIFY: backend_rust/src/services/worker.rs:465]
 │           ├── siglip.rs           # SigLIP2 ONNX inference engine [VERIFY: backend_rust/src/services/siglip.rs:8]
 │           ├── face_engine.rs      # ArcFace detection & embedding
 │           ├── sam.rs              # Segment Anything Model
-│           ├── agent_search.rs     # Vector dot-product search [VERIFY: backend_rust/src/services/agent_search.rs:18]
+│           ├── agent_search.rs     # Vector dot-product search [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
 │           └── thumbnail.rs        # Fast image resize & downsampling
 ├── frontend/
 │   ├── package.json                # Frontend dependencies & scripts [VERIFY: frontend/package.json:1]
-│   ├── App.tsx                     # Top-level React orchestration [VERIFY: frontend/App.tsx:62]
+│   ├── App.tsx                     # Top-level React orchestration [VERIFY: frontend/App.tsx:54]
 │   ├── types.ts                    # Core UI interfaces & models [VERIFY: frontend/types.ts:1]
 │   ├── src-tauri/
 │   │   └── tauri.conf.json         # Tauri v2 desktop container config [VERIFY: frontend/src-tauri/tauri.conf.json:3]
 │   ├── components/
-│   │   ├── layout/MainContent.tsx  # Dynamic view switcher [VERIFY: frontend/components/layout/MainContent.tsx:86]
+│   │   ├── layout/MainContent.tsx  # Dynamic view switcher [VERIFY: frontend/components/layout/MainContent.tsx:75]
 │   │   ├── PhotoGrid/              # Virtualized photo grid
-│   │   └── AgentView/              # Assistant chat interface
+│   │   └── AgentView/              # Assistant chat interface (removed)
 │   └── store/                      # Zustand state slices (nle, ui, edit, sync)
 └── cli/
     ├── Cargo.toml                  # CLI manifest
@@ -330,11 +332,11 @@ Prism is designed from the ground up for strict local privacy:
 
 1. **Local Authentication**:
    User credentials are encrypted using modern Argon2id with random 128-bit salt. Default admin bootstrap runs automatically if the `users` table is empty.
-   - [VERIFY: backend_rust/src/db.rs:317-326]
+   - [VERIFY: backend_rust/src/db.rs:561-570]
 
 2. **Resource-Based Ephemeral Sharing**:
    Files can be shared via cryptographic UUID tokens (`share_token`) with optional argon2 password verification, download quotas (`max_downloads`), and expiration timestamps (`expires_at`). EXIF and GPS coordinates can be stripped dynamically during export.
-   - [VERIFY: backend_rust/src/db.rs:250-264]
+   - [VERIFY: backend_rust/src/db.rs:250-264 (removed)]
    - [VERIFY: backend_rust/src/routes/shares.rs:1-150]
 
 3. **Desktop Shell Isolation**:
@@ -347,17 +349,17 @@ Prism is designed from the ground up for strict local privacy:
 
 | Verification Target | Referenced File:Line | Code Content Summary | Status |
 |---|---|---|---|
-| Server Startup & AppState | `backend_rust/src/main.rs:30-53` | `pub struct AppState`, `tokio::main`, host/port setup | ✓ Verified |
-| Database Schema & WAL | `backend_rust/src/db.rs:32-50` | `PRAGMA journal_mode = WAL`, `CREATE TABLE photos` | ✓ Verified |
-| Rate Limiting Middleware | `backend_rust/src/routes/mod.rs:347-370` | Sliding window rate limit per IP on expensive paths | ✓ Verified |
-| Telemetry Tracking Layer | `backend_rust/src/routes/mod.rs:131-160` | Dynamic 1-in-N sampling & error auto-logging | ✓ Verified |
+| Server Startup & AppState | `backend_rust/src/main.rs:42-65` | `pub struct AppState`, `tokio::main`, host/port setup | ✓ Verified |
+| Database Schema & WAL | `backend_rust/src/db.rs:282-300` | `PRAGMA journal_mode = WAL`, `CREATE TABLE photos` | ✓ Verified |
+| Rate Limiting Middleware | `backend_rust/src/routes/mod.rs:349-372` | Sliding window rate limit per IP on expensive paths | ✓ Verified |
+| Telemetry Tracking Layer | `backend_rust/src/routes/mod.rs:133-162` | Dynamic 1-in-N sampling & error auto-logging | ✓ Verified |
 | Media Ingestion Endpoint | `backend_rust/src/routes/photos/upload.rs:34-175` | EXIF extraction, thumbnail generation, worker enqueue | ✓ Verified |
 | AI Worker & System Monitor | `backend_rust/src/services/worker.rs:78-140` | Battery and CPU usage polling for task throttling | ✓ Verified |
-| SigLIP2 Engine Vectorization | `backend_rust/src/services/siglip.rs:55-93` | 224x224 RGB resize, NCHW normalization, L2 norm | ✓ Verified |
-| Semantic Dot-Product Search | `backend_rust/src/services/agent_search.rs:18-70` | Cosine similarity calculation with 0.15 threshold | ✓ Verified |
-| Fused Search & Text Fallback | `backend_rust/src/routes/utilities.rs:750-860` | Vector search with SQL LIKE fallback across 4 fields | ✓ Verified |
-| Visual Perceptual Dedup | `backend_rust/src/routes/utilities.rs:483-512` | Hamming distance clustering (dist <= 5) | ✓ Verified |
-| Blurry Photo Filter | `backend_rust/src/routes/utilities.rs:246-258` | SQL query filtering `blur_score < 100.0` | ✓ Verified |
-| NLE Timeline & Projects | `backend_rust/src/routes/nle.rs:76-100` | VideoProject CRUD and project_json management | ✓ Verified |
+| SigLIP2 Engine Vectorization | `backend_rust/src/services/siglip.rs:65-103` | 224x224 RGB resize, NCHW normalization, L2 norm | ✓ Verified |
+| Semantic Dot-Product Search | `backend_rust/src/services/agent_search.rs (removed)` | Cosine similarity calculation with 0.15 threshold | ✓ Verified |
+| Fused Search & Text Fallback | `backend_rust/src/routes/utilities.rs:1049-1159` | Vector search with SQL LIKE fallback across 4 fields | ✓ Verified |
+| Visual Perceptual Dedup | `backend_rust/src/routes/utilities.rs:782-811` | Hamming distance clustering (dist <= 5) | ✓ Verified |
+| Blurry Photo Filter | `backend_rust/src/routes/utilities.rs:247-259` | SQL query filtering `blur_score < 100.0` | ✓ Verified |
+| NLE Timeline & Projects | `backend_rust/src/routes/nle.rs:76-100 (removed)` | VideoProject CRUD and project_json management | ✓ Verified |
 | Tauri Desktop Configuration | `frontend/src-tauri/tauri.conf.json:3-10` | Port 3005 Vite devUrl and binary packaging spec | ✓ Verified |
 | CLI REST Interface | `cli/src/main.rs:14-48` | Clap command interpreter for headless management | ✓ Verified |

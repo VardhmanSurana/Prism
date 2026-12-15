@@ -41,7 +41,7 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
   - Strict Content Security Policy (CSP) isolating the frontend WebView.
 
 ### Pillar 2: The Modern React Frontend Surface
-- **Directory**: `frontend/src/`, `frontend/components/`
+- **Directory**: `frontend/` (source lives at the frontend root: `index.tsx`, `App.tsx`), `frontend/components/`
 - **Tech Stack**: React 18.3, TypeScript 5.8, Vite 6, Tailwind CSS 3, Zustand 5, TanStack Virtual 3, Framer Motion 12.
 - **Key Modules**:
   - **Virtualized Gallery**: Infinite-scrolling photogrid rendering collections with 100,000+ items smoothly at 60fps.
@@ -58,21 +58,20 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
 
 ### Pillar 4: In-Process AI & Shared Capability Registry
 - **Directory**: `backend_rust/src/services/`, `backend_rust/src/routes/capabilities.rs`, `backend_rust/src/routes/jobs.rs`
-- **Engine**: In-process ONNX Runtime (`ort` 2.0) with CPU, CUDA, and Metal execution providers.
+- **Engine**: In-process ONNX Runtime (`ort` 2.0.0-rc.15, `ndarray` + `cuda` features) with CPU and CUDA execution providers; GPU mode resolution yields only `cuda` or `cpu`.
 - **Capability Registry (`GET /api/v1/capabilities`)**:
   - Distinguishes the 3-state model lifecycle: `installed` (files on disk), `enabled` (feature toggle), and `resident_in_ram` (weights in memory).
   - Explicit RAM unloading (`POST /api/v1/capabilities/:feature/unload` & `/unload-all`) to return memory to the OS.
   - Progressive model onboarding via `CapabilitySheet`: missing models prompt an informative sheet explaining disk and hardware requirements with 1-click activation instead of errors.
 - **Durable Background Jobs (`GET /api/v1/jobs`)**:
   - Unified SQLite job queue managing model downloads, sequential photo indexing, thumbnail generation, video exports, and LAN transfers.
-  - Persistent frontend `ActivityCenter` in the header showing live progress bars, pause/resume, cancel, and failure retry.
+  - Dedicated frontend jobs surface (`frontend/components/utilities/jobs/JobsView.tsx`, reached from the Utilities view) with a worker status badge, summary tiles (processing/queued/…), per-job task queue cards, worker/stage pause and resume, cancel, and failure retry, backed by `jobsStore` polling every 5 seconds.
 - **Integrated Models**:
   - **SigLIP2 (`siglip.rs`)**: 768-dimensional multimodal vision embeddings enabling natural-language text search against images without any labels.
   - **Face Recognition (`face_engine.rs`)**: SCRFD ultra-fast face detection coupled with ArcFace 512-dim face recognition embeddings and cosine-distance clustering.
   - **PP-OCRv4 (`ocr_engine.rs`)**: On-device optical character recognition detecting and indexing text embedded within screenshots, receipts, and signs.
   - **Subject Segmentation (`segmentation.rs`, `sam.rs`)**: BiSeNet and MobileSAM neural background extraction and prompt-driven segmentation.
   - **Object Inpainting (`inpaint.rs`)**: LaMa neural diffusion model for non-destructive object erasure and defect correction.
-  - **Local LLM Agent (`agent_planner.rs`)**: Conversational photo assistant coordinating tool execution via local `llama-server`.
 
 ### Pillar 5: Local Network & Peer-to-Peer Mesh (EasyShare & Remote Server Pairing)
 - **Directory**: `backend_rust/src/services/lan_beacon.rs`, `backend_rust/src/routes/lan_sync.rs`, `frontend/components/network/ServerConnectionModal.tsx`
@@ -84,7 +83,7 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
   - **Ephemeral QR Links**: In-browser QR code generation pointing to the server's detected LAN IP address (`http://<LAN_IP>:8269/share/<token>`) for devices connected to the same Wi-Fi/Ethernet subnet, with automatic EXIF and GPS redaction.
 
 ### Pillar 6: Creative Suite & Non-Destructive Editing
-- **Directory**: `frontend/components/Editor/`, `frontend/components/video-editor/`
+- **Directory**: `frontend/components/Editor/ImageEditor/`, `frontend/components/Editor/VideoEditor/`
 - **Image Editor (19 Tools)**:
   - Non-destructive 32-bit floating point adjustment pipeline (Light, Color, RGB Curves, HSL, Presets, Selective Masking).
   - RAW camera format development engine (DNG, ARW, CR2, NEF) with Planckian Kelvin white balance and highlight recovery.
@@ -95,14 +94,14 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
   - In-browser WebCodecs hardware rendering with MP4-Muxer output.
 
 ### Pillar 7: Extensibility, Plugins & Model Packs
-- **Directory**: `plugins/`, `backend_rust/src/services/plugins.rs`, `backend_rust/src/services/packs.rs`
+- **Directory**: `frontend/components/plugins/` (plugin UI), `backend_rust/src/services/packs.rs`
 - **Plugin Architecture**:
   - Self-contained packages with `plugin.json` manifests declaring capabilities, UI components, static assets, and custom ONNX weights.
   - Dynamic UI injection into the Image Editor and Gallery without requiring application recompilation.
   - Granular sub-feature toggles enabling users to activate individual features while preserving system RAM.
 
 ### Pillar 8: Automation CLI & Headless Deployment
-- **Directory**: `cli/`, `docker-compose.yml`
+- **Directory**: `cli/`, `prism-server/docker-compose.yml`
 - **Native Rust CLI (`cli/src/main.rs`)**:
   - Direct terminal client for querying libraries, checking server health, managing plugins, and running batch imports.
   - Formatted terminal table outputs and machine-readable `--json` flags for pipeline scripting.
@@ -113,12 +112,12 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
 
 ## 4. Ecosystem Communication Protocols
 
-The Prism ecosystem relies on four explicit communication protocols:
+The Prism ecosystem relies on five explicit communication protocols:
 
 | Protocol | Transport | Endpoints / Ports | Purpose |
 |---|---|---|---|
 | **REST API** | HTTP/1.1 (JSON) | `127.0.0.1:8269/api/v1/*` | Photo CRUD, search, album grouping, share generation, settings |
-| **Server-Sent Events** | HTTP Streaming | `/api/v1/agent/chat`, `/events` | Real-time AI agent chat tokens and background batch processing progress |
+| **Server-Sent Events** | HTTP Streaming | `/api/v1/settings/events`, `/api/v1/telemetry/stream` | Real-time settings/background progress and telemetry event streaming |
 | **UDP LAN Beacon** | UDP Broadcast | Port `8272` (`255.255.255.255`) | Decentralized zero-config peer discovery and heartbeat presence |
 | **P2P Push Streaming** | HTTP/1.1 Multipart | `http://<peer_ip>:8269/api/v1/lan/push-to-peer` | High-speed direct media transfer between devices (EasyShare) |
 | **Native Shell IPC** | Tauri IPC Bridge | `window.__TAURI__.invoke` | File system operations, native dialogs, window controls |
@@ -142,6 +141,21 @@ The Prism ecosystem relies on four explicit communication protocols:
 ---
 
 ## 6. Repository & Workspace Map
+
+```
+Prism/
+├── frontend/            React 18 + TS + Vite SPA (index.tsx, App.tsx at root; components/, services/, store/)
+│   └── src-tauri/       Tauri v2 desktop shell (own lockfile)
+├── backend_rust/        Axum + sqlx SQLite backend (prism-backend-rust, own Cargo workspace)
+├── cli/                 prism-cli terminal client (separate crate)
+├── prism-server/        Docker deployment (docker-compose.yml)
+├── docs/                Ecosystem, specification, architecture and feature docs
+├── map/                 ICM system map of Prism nouns/verbs and change impact
+├── scripts/             Build, release and maintenance scripts
+├── run-web.sh           Runs backend (:8269) + Vite (:3005)
+├── run-desktop.sh       Runs the Tauri desktop shell
+└── package.json         Root pnpm package (wrappers only)
+```
 
 ---
 

@@ -285,7 +285,7 @@ impl SegmentationEngine {
             let mut data = vec![0.0f32; 3 * h * w];
             for (x, y, p) in rgb.enumerate_pixels() {
                 let idx = y as usize * w + x as usize;
-                data[0 * h * w + idx] = p[0] as f32 / 255.0;
+                data[idx] = p[0] as f32 / 255.0;
                 data[1 * h * w + idx] = p[1] as f32 / 255.0;
                 data[2 * h * w + idx] = p[2] as f32 / 255.0;
             }
@@ -394,7 +394,7 @@ impl SegmentationEngine {
         if model_def.input.layout.eq_ignore_ascii_case("NCHW") {
             for (x, y, p) in rgb.enumerate_pixels() {
                 let idx = y as usize * in_w + x as usize;
-                data[0 * in_h * in_w + idx] = ((p[0] as f32 / 255.0) - mean[0]) / std[0];
+                data[idx] = ((p[0] as f32 / 255.0) - mean[0]) / std[0];
                 data[1 * in_h * in_w + idx] = ((p[1] as f32 / 255.0) - mean[1]) / std[1];
                 data[2 * in_h * in_w + idx] = ((p[2] as f32 / 255.0) - mean[2]) / std[2];
             }
@@ -539,7 +539,7 @@ impl SegmentationEngine {
         let mut data = vec![0.0f32; 3 * h * w];
         for (x, y, p) in rgb.enumerate_pixels() {
             let idx = y as usize * w + x as usize;
-            data[0 * h * w + idx] = p[0] as f32 / 255.0;
+            data[idx] = p[0] as f32 / 255.0;
             data[1 * h * w + idx] = p[1] as f32 / 255.0;
             data[2 * h * w + idx] = p[2] as f32 / 255.0;
         }
@@ -661,7 +661,7 @@ impl SegmentationEngine {
         let mut data = vec![0.0f32; 3 * h * w];
         for (x, y, p) in rgb.enumerate_pixels() {
             let idx = y as usize * w + x as usize;
-            data[0 * h * w + idx] = p[0] as f32 / 255.0;
+            data[idx] = p[0] as f32 / 255.0;
             data[1 * h * w + idx] = p[1] as f32 / 255.0;
             data[2 * h * w + idx] = p[2] as f32 / 255.0;
         }

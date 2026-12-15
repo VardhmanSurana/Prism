@@ -1,0 +1,4 @@
+# Clippy configuration for prism-backend-rust.
+# `unwrap_used` is scoped to request handlers (routes/mod.rs); tests are
+# exempt because a failed assertion is the intended failure mode there.
+allow-unwrap-in-tests = true

@@ -40,8 +40,9 @@ cd prism-server
 cp .env.example .env
 ```
 
-No secrets need to be generated — encryption keys are created from OS entropy on first boot
-and stored encrypted at rest. Two settings are worth a look before you expose the container:
+No secrets need to be generated — the vault master key is created from OS entropy on first boot
+and written to `.prism-vault.key` beside the database with `0600` permissions (the key file itself is
+plaintext; only the secrets sealed with it are AES-256-GCM ciphertext). Two settings are worth a look before you expose the container:
 
 | Setting | Why |
 |---|---|
@@ -73,6 +74,8 @@ docker exec prism-server curl -X POST http://127.0.0.1:8269/api/v1/auth/recover-
   -H 'Content-Type: application/json' \
   -d '{"username":"admin","new_password":"your-new-password"}'
 ```
+
+`username` is optional; `new_password` is required.
 
 `PRISM_RESET_ADMIN_PASSWORD=x` on the next boot does the same thing without the shell.
 
@@ -145,8 +148,11 @@ Copy `.env.example` to `.env` and adjust:
 | `PRISM_ADMIN_PASSWORD` | *(unset)* | Only read while the user table is empty |
 | `PRISM_RESET_ADMIN_PASSWORD` | *(unset)* | Forces the first administrator's password and revokes its sessions |
 | `API_KEY` | *(empty)* | `X-API-Key` credential for scripts, enforced when key protection is on |
-| `GPU_MODE` | `cpu` | `cpu` or `cuda` |
+| `GPU_MODE` | `cpu` | `cpu` or `cuda` in the container (`auto` also accepted; it resolves to `cuda` only when a usable NVIDIA GPU is detected, otherwise `cpu`) |
 | `RUST_LOG` | `info` | Log verbosity |
+
+`MODELS_DIR`, `WEB_STATIC_DIR` and `DATABASE_URL` are not read from `.env`; `docker-compose.yml`
+sets them directly (`/data/models`, `/app/frontend/dist`, `sqlite:///data/db/prism.db`).
 
 Sign-in state lives in the database (`auth_sessions`), not in an environment variable, so
 restarting or recreating the container does not sign anyone out. `JWT_SECRET` appeared in

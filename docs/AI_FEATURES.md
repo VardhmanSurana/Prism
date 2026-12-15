@@ -12,12 +12,22 @@ AI features are organized into three tiers:
 
 ## In-process ML Models
 
-### SigLIP2 (Semantic Embeddings)
-- **Model**: `google/siglip2-base-patch16-224`
-- **Purpose**: Generate semantic embeddings for similarity search
+### EmbeddingGemma 2 (Semantic Embeddings, preferred)
+- **Model**: `embeddinggemma2` (downloaded under `models/llm/embeddinggemma2/`)
+- **Purpose**: Unified text, image, multi-frame video, audio, and composed search embeddings
 - **Dimensions**: 768-dim L2-normalized vectors
 - **Usage**: Text-to-image search, similar photo discovery
 - **Port**: None (runs in-process)
+
+### SigLIP2 (Semantic Embeddings, fallback)
+- **Model**: `onnx-community/siglip2-base-patch16-224-ONNX`
+- **Purpose**: Generate semantic embeddings for similarity search when EmbeddingGemma 2 is not installed
+- **Dimensions**: 768-dim L2-normalized vectors
+- **Usage**: Text-to-image search, similar photo discovery
+- **Port**: None (runs in-process)
+
+The embedding dispatcher uses EmbeddingGemma 2 whenever its ONNX weights are installed and falls
+back to SigLIP2 otherwise (`PRISM_EMBEDDING_MODEL` can force either).
 
 **Capabilities:**
 - Find photos by natural language description
@@ -27,6 +37,7 @@ AI features are organized into three tiers:
 
 ### face-id (Face Detection & Recognition)
 - **Models**: SCRFD (detection) + ArcFace w600k (embeddings)
+- **Primary detection model**: `scrfd_500m_kps.onnx` (falls back to `det_10g.onnx`)
 - **Purpose**: Detect faces and generate recognition embeddings
 - **Embeddings**: 512-d L2-normalized vectors
 - **Usage**: People tagging, face clustering
@@ -80,26 +91,19 @@ AI features are organized into three tiers:
 
 ## Local LLM Services
 
-### Agent Search (Port 9090)
-- **Model**: Gemma 4 E4B (gguf)
-- **Purpose**: Natural language photo search
-- **Usage**: AI assistant chat, semantic queries
+### Local LLM Service (Port 9090)
+- **Model**: Gemma 4 E4B (gguf) with the matching mmproj
+- **Purpose**: Natural language photo search **and** image understanding/captioning
+- **Usage**: AI assistant chat, semantic queries, auto-captioning, content analysis
+
+A single llama-server process serves both agent chat and vision requests; there is no separate
+vision port.
 
 **Capabilities:**
 - Understand natural language queries
 - Search photos by description
 - Answer questions about photo content
-- Generate search explanations
-
-### Vision/Captioning (Port 9091)
-- **Model**: Gemma 4 E4B
-- **Purpose**: Image understanding and captioning
-- **Usage**: Auto-captioning, content analysis
-
-**Capabilities:**
-- Generate image descriptions
-- Extract text from images (OCR)
-- Analyze image content
+- Generate image descriptions and analyze image content
 - Provide visual question answering
 
 ### OCR (In-Process PP-OCRv4)
@@ -117,55 +121,57 @@ AI features are organized into three tiers:
 
 ## Background Processing Pipeline
 
-### 4-Stage Pipeline
+### Background Pipeline
 
-The background worker processes newly imported photos through 4 stages:
+The background worker runs newly imported photos through a default pipeline of three stages:
 
 <p align="center">
   <img src="diagrams/semantic-search-pipeline.svg" alt="Multimodal AI Processing and Vector Pipeline" width="100%" />
 </p>
 
-**Stage 1: Face Detection**
-- Detect faces using SCRFD
-- Generate face embeddings with ArcFace
-- Store face data in database
-
-**Stage 2: OCR**
-- Extract text from images
-- Store text for full-text search
-- Enable document detection
-
-**Stage 3: SigLIP Embedding**
+**Stage 1: SigLIP Embedding** (`siglip`)
 - Generate semantic embedding
 - Enable similarity search
 - Power explore recommendations
 
-**Stage 4: Auto-Enhance** (Optional)
-- Analyze image histogram
-- Apply automatic adjustments
-- Store enhancement parameters
+**Stage 2: Face Detection** (`face`)
+- Detect faces using SCRFD
+- Generate face embeddings with ArcFace
+- Store face data in database
+
+**Stage 3: OCR** (`ocr_bbox`)
+- Extract text from images
+- Store text for full-text search
+- Enable document detection
+
+Captioning is a separate, opt-in pipeline (`vision`, `florence2`) that only runs for explicit
+`ai_caption` jobs enqueued from Utilities. Auto-enhance is not a pipeline stage.
 
 ### Priority System
 
-Each analyzer has a priority level:
-- **OCR**: Priority 0 (highest)
+Each analyzer has a priority level (higher runs first):
+- **OCR** (`ocr_bbox`): Priority 0
+- **Florence-2** (`florence2`): Priority 90
+- **Vision** (`vision`): Priority 100
 - **Face**: Priority 200
 - **SigLIP**: Priority 300
-- **Auto-Enhance**: Priority 400 (lowest)
 
 The system processes higher-priority analyzers first.
 
 ## Feature Flags
 
-AI features can be enabled/disabled via settings:
+AI features can be enabled/disabled via capability toggles stored as `feature_<name>_enabled`
+settings (default on when unset). The capability toggle endpoint is
+`POST /api/v1/capabilities/:feature/toggle`:
 
 ```bash
 # Enable/disable specific features
-prism config ai_agent_enabled true
-prism config ai_ocr_enabled true
-prism config ai_face_enabled true
-prism config ai_siglip_enabled true
+curl -X POST http://127.0.0.1:8269/api/v1/capabilities/ocr/toggle -d '{"enabled":true}'
+curl -X POST http://127.0.0.1:8269/api/v1/capabilities/face_recognition/toggle -d '{"enabled":true}'
+curl -X POST http://127.0.0.1:8269/api/v1/capabilities/semantic_search/toggle -d '{"enabled":true}'
 ```
+
+Other capability names include `object_detection` and `magic_eraser`.
 
 ## Model Setup
 
@@ -180,25 +186,24 @@ models/
 │   ├── siglip2_text.onnx
 │   └── tokenizer.json
 ├── face/
-│   ├── det_10g.onnx          # SCRFD detection
-│   └── w600k_mbf.onnx        # ArcFace embeddings
+│   ├── scrfd_500m_kps.onnx   # SCRFD detection (det_10g.onnx is a fallback)
+│   ├── w600k_mbf.onnx        # ArcFace embeddings
+│   └── face_parsing.onnx     # Face parsing
 ├── segmentation/
-│   ├── segformer.onnx         # Semantic segmentation
-│   └── face_parsing.onnx      # Face parsing
+│   └── semantic.onnx         # Semantic segmentation
 └── inpainting/
-    └── lama.onnx              # LaMa inpainting
+    └── lama_fp32.onnx        # LaMa inpainting
 ```
 
-### Optional LLM Services
+### Optional LLM Service
 
-For advanced AI features, run llama-server instances:
+For advanced AI features, run a single llama-server instance on port 9090:
 
 ```bash
-# Agent search (port 9090)
-llama-server -m models/llm/gemma-4-e4b.gguf --port 9090
-
-# Vision/captioning (port 9091)
-llama-server -m models/llm/gemma-4-e4b.gguf --port 9091
+llama-server \
+  -m models/llm/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf \
+  --mmproj models/llm/mmproj-BF16-E4B.gguf \
+  --port 9090
 ```
 
 ## GPU Acceleration
@@ -231,10 +236,10 @@ export GPU_MODE=cpu
 - **GPU**: ~0.5-1 second per photo (full pipeline)
 
 ### Batch Processing
-The background queue processes photos in parallel:
-- Default: 4 concurrent workers
-- Configurable via settings
+The background queue is driven by one scheduler loop that dispatches jobs in parallel:
+- Up to `WORKER_CONCURRENCY` jobs at once (default 2, env-overridable, clamped to 1–8)
 - Automatic retry on failure
+- Individual stages can be paused from Utilities / the jobs API
 
 ## Troubleshooting
 

@@ -1,6 +1,8 @@
-# Comprehension Test Review: `docs/intent/media-graph.md`
+# Comprehension Test Review: `docs/intent/media-graph.md (removed)`
 
-**Reviewed file:** `docs/intent/media-graph.md` (lines 1–205, full file)
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
+**Reviewed file:** `docs/intent/media-graph.md (removed)` (lines 1–205, full file)
 **Test:** Could a competent engineer with no prior conversation, and no knowledge of this project's history, read this document and correctly explain what the system does and how it works?
 **Result:** **Fail.** The document describes a coherent and mostly well-argued design, but it does not supply enough definition for a cold reader to reconstruct the mechanism. Six load-bearing concepts are left undefined, and two of the document's own confirmed decisions (the "two response modes" and the "cluster list") cannot both be understood from the text as written.
 
@@ -84,7 +86,7 @@ So "restores the focus context" cannot mean what §2.3 requires it to mean. At b
 
 **What a reader experiences:** §2.1 defines the modes by the shape of the payload: `photos: []` → untouched; "populated photo set" → focus. But §2.2 and §4 change the contract's unit of output: the agent returns "a list of clusters with labels and seed ids, alongside the existing `photos` array". So a future response can carry clusters and an empty `photos` array. The table in §2.1 gives no rule for that case. Does a cluster-bearing response with no photos focus the graph, or is it a "pure answer"? The document does not say, and the modes are presented as the load-bearing distinction of the whole feature.
 
-Two further problems in the same subsection. First, "single-image interrogation" (line 41) appears in the table as one of the `photos: []` cases but is never defined anywhere; a reader can guess it means "ask about one attached image", but cannot tell whether an attached-image question returns one photo (populated → focus, i.e. the graph zooms to a single image?) or zero photos. Under a literal reading of the table, interrogating one image would put the graph into focus mode on a one-node cluster. Second, the pointer to the backend is misleading: the table cites `routes/agent.rs:482-488` for the populated-photo-set path, but that range is the `INSERT INTO agent_messages ... photos_json` statement; the `{type:"result", text, photos}` chunk is emitted just above it, around 474–478. The reader who follows the citation to verify the claim finds a different thing.
+Two further problems in the same subsection. First, "single-image interrogation" (line 41) appears in the table as one of the `photos: []` cases but is never defined anywhere; a reader can guess it means "ask about one attached image", but cannot tell whether an attached-image question returns one photo (populated → focus, i.e. the graph zooms to a single image?) or zero photos. Under a literal reading of the table, interrogating one image would put the graph into focus mode on a one-node cluster. Second, the pointer to the backend is misleading: the table cites `routes/agent.rs (removed)` for the populated-photo-set path, but that range is the `INSERT INTO agent_messages ... photos_json` statement; the `{type:"result", text, photos}` chunk is emitted just above it, around 474–478. The reader who follows the citation to verify the claim finds a different thing.
 
 **What it should say:** state the mode rule in terms of the new contract — e.g. "a response with no clusters is a text answer; a response with one or more clusters focuses, regardless of whether the legacy `photos` array is populated" — define "single-image interrogation" or drop it, and correct the code pointer.
 
@@ -164,13 +166,13 @@ Two further problems in the same subsection. First, "single-image interrogation"
 
 **Lines:** 112, 148
 
-§2.7 says "`SessionSidebar` exists in `AgentView.tsx`"; §3 correctly lists `components/AgentView/SessionSidebar.tsx`. §2.7 should cite the file §3 cites.
+§2.7 says "`SessionSidebar` exists in `AgentView.tsx`"; §3 correctly lists `components/AgentView/SessionSidebar.tsx (removed)`. §2.7 should cite the file §3 cites.
 
 ### 🟢 Nit 2 — The code pointer for the "populated photo set" row does not show what the row claims
 
 **Lines:** 42
 
-`routes/agent.rs:482-488` is the `INSERT INTO agent_messages (... photos_json)` statement. The `{type:"result", text, photos}` chunk that the table is describing is emitted immediately above, around 474–478. Either cite that range or say "the result chunk emitted at the end of the retrieval handler".
+`routes/agent.rs (removed)` is the `INSERT INTO agent_messages (... photos_json)` statement. The `{type:"result", text, photos}` chunk that the table is describing is emitted immediately above, around 474–478. Either cite that range or say "the result chunk emitted at the end of the retrieval handler".
 
 ### 🟢 Nit 3 — The quoted heuristic does not match the code it describes
 

@@ -136,6 +136,13 @@ export const Lightbox: React.FC<LightboxProps> = ({
   }, [onNext, logAction, photo.id]);
 
   const isVideo = photo.type === 'video' || photo.file_type === 'video';
+  // Playback state reported by the player, tagged with the photo it belongs to
+  // so a stale "playing" cannot leak across navigation.
+  const [videoPlayback, setVideoPlayback] = useState<{
+    photoId: Photo['id'];
+    playing: boolean;
+  } | null>(null);
+  const isVideoPlaying = isVideo && videoPlayback?.photoId === photo.id && videoPlayback.playing;
 
   const highRes = useImageHighRes({ photo });
   const { isMobile } = usePlatform();
@@ -533,11 +540,14 @@ export const Lightbox: React.FC<LightboxProps> = ({
         return;
       }
       if (e.key === 'ArrowRight') {
+        // A playing video owns the arrows for scrubbing.
+        if (isVideoPlaying) return;
         e.preventDefault();
         handleNext();
         return;
       }
       if (e.key === 'ArrowLeft') {
+        if (isVideoPlaying) return;
         e.preventDefault();
         handlePrev();
         return;
@@ -546,7 +556,7 @@ export const Lightbox: React.FC<LightboxProps> = ({
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);  }, [onClose, handleNext, handlePrev, zoomScale, isEditing, isNLEOpen, isVideo,
     slideshowActive, toggleSlideshowPlay, handleStopSlideshow, handleStartSlideshow,
-    canStartSlideshow, isFaceTaggingActive, isOcrActive,
+    canStartSlideshow, isFaceTaggingActive, isOcrActive, isVideoPlaying,
   ]);
 
   // Stop slideshow when entering editor
@@ -694,6 +704,9 @@ export const Lightbox: React.FC<LightboxProps> = ({
                   autoPlay={slideshowActive ? slideshowPlaying : true}
                   onEnded={handleVideoEnded}
                   hideControls={slideshowActive}
+                  onPlayingChange={(playing) =>
+                    setVideoPlayback({ photoId: photo.id, playing })
+                  }
                 />
               ) : (
                 <ImageDisplay

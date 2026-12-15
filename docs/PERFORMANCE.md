@@ -27,7 +27,7 @@ remains · **Open** = known, deliberately not changed yet.
 | Visual duplicates | `utilities.rs` `get_visual_duplicates` | O(n²): ~5×10⁹ pairs at 100k, two hex parses per pair, on a Tokio worker | **Fixed** | Multi-index hashing (6 blocks, pigeonhole-exact for Hamming ≤ 5), parse once, union-find clusters, `spawn_blocking`. Roughly ~10⁷ candidate ops at 100k |
 | Deep pagination | `photos/listing.rs:69` | `LIMIT ? OFFSET ?` is O(offset) | **Open** | Keyset pagination (`date_taken,id < ?`) — requires frontend cursor support |
 | Listing column list | `models.rs` `PHOTO_LIST_COLUMNS` | `SELECT *` made SQLite read `embedding`, `embedding_blob`, `ocr_bboxes` and `adjustments_json` overflow pages for every row, even though no listing consumer reads them | **Fixed** | Named projection on the gallery, explore, agent and cull reads. Single-photo detail keeps `SELECT *` because export/XMP do need the full row. 24 `SELECT * FROM photos` remain: 16 are deliberate full-row updates, 8 are small bounded listings (*Open*, see priority matrix) |
-| Explore aggregations | `routes/explore.rs` | `explore_insights`, `explore_themes` and the season/timeline feeds run `SELECT *` with **no LIMIT** and materialise the entire library into `Vec<Photo>` | **Mitigated** | Same narrow projection cuts this to a fraction of the bytes. Pushing the `HashMap` counting into SQL `GROUP BY` is the real fix — a 100k library still allocates 100k rows per request |
+| Explore aggregations | `routes/explore.rs` | Originally `explore_insights`, `explore_themes` and the season/timeline feeds ran `SELECT *` with **no LIMIT**. Insights and themes now use `PHOTO_LIST_COLUMNS` (`explore.rs:111,209`) and the timeline feed has `LIMIT 60` (`explore.rs:257-259`); the season feed still runs `SELECT *` unbounded | **Partially resolved** | The narrow projection cuts the bytes for insights/themes and the timeline feed is now bounded. Pushing the `HashMap` counting into SQL `GROUP BY` remains the real fix for insights/themes — a 100k library still allocates 100k rows per request |
 | Trash purge | `utilities.rs` `purge_trash` | Loaded every trashed row in full to use one field | **Fixed** | `SELECT id` — the loop only needs the id |
 | Search | `utilities.rs` `fused_search` | `LIKE '%term%'` over 5 columns = full scan per term | **Fixed** | FTS5 **trigram** external-content index (`photos_fts`) + sync triggers. Substring semantics preserved; 1–2 char patterns still scan |
 | Per-stage job writes | `services/worker.rs` | `current_stage` UPDATE ran for every planned stage, including analyzers that `should_run` was about to skip | **Mitigated** | The write now happens only when an analyzer actually executes, so skipped stages cost nothing. One commit per executing stage remains; keeping progress in memory and flushing once per job is the rest |
@@ -75,7 +75,7 @@ remains · **Open** = known, deliberately not changed yet.
 |------|----------|---------|--------|-----------------------|
 | Shell re-renders | `hooks/appState/useFilters.ts` | `setCurrentView` recreated each render → `onNavigate` unstable → `React.memo(MainContent)` never bailed out | **Fixed** | `useCallback`; shell no longer re-renders on unrelated App state |
 | NLE playback | `VideoEditor/*`, `PreviewArea` | Whole store destructured; playhead updated every animation frame re-rendered the editor | **Fixed** | Playhead subscribed inside `PreviewArea` and an isolated `TimelinePlayhead`; panels use field selectors; active clips keyed by visible clip ids; keyboard listener no longer re-bound per frame |
-| Map time-lapse | `MapView/index.tsx` | Progress committed at 60 Hz; each commit re-filtered photos and rebuilt every Leaflet marker | **Mitigated** | Committed at 10 Hz (~6× less marker churn). Incremental marker diffing is still the proper fix |
+| Map time-lapse | `MapView/index.tsx` | Progress committed at 60 Hz; each commit re-filtered photos and rebuilt every Leaflet marker | **Mitigated** | Committed at 4 Hz (`commitIntervalMs = 250`, `MapView/index.tsx:339-341`; 60 Hz thrashes Leaflet). Incremental marker diffing is still the proper fix |
 | Map markers | `MapView/components/PhotoMarkers.tsx` | Effect depends on `geoPhotos` identity and callback props; full teardown/rebuild | **Open** | Keyed marker map (add/remove diff), memoised `divIcon`, stable callbacks |
 | Gallery filtering | `hooks/usePhotoSorting.ts` | Filter + sort every accumulated photo in the client | **Open** | Server-side filter/sort + query cache; today cost grows with scroll depth |
 | Photo updates | `usePhotos.ts`, `App.tsx` | `photo_updated` had two subscribers, each re-mapping the whole gallery array and cache-busting the same thumbnail twice per save. A third subscription (`update_photo`) had no emitter at all | **Fixed** | Single handler in `usePhotos`; `App` keeps only `onPhotoLocationUpdate` (a live prop). The Lightbox already pushes the cache-busted payload into `selectedPhoto` via `onPhotoSelect`, so nothing was lost |
@@ -222,7 +222,7 @@ same library and machine.
 
 ### Earlier pass (pragmas, Florence skip, FTS5, HNSW persistence, visual dedup)
 
-- Backend: `cargo check --all-targets` clean; **88/88 tests pass**, including new
+- Backend: `cargo check --all-targets` clean; **201 `#[test]`/`#[tokio::test]` attributes** across `backend_rust/src` at last count, including new
   `test_fts_index_tracks_searchable_columns` and `test_vector_index_persists_and_reloads`.
 - Frontend: `tsc --noEmit` clean. `eslint` reports one pre-existing React Compiler
   memoization error in `PreviewArea` (present at `HEAD`) and warnings in untouched code.
@@ -232,7 +232,7 @@ same library and machine.
 
 ### Projection and response pass
 
-- Backend: `cargo check --all-targets` clean; **88/88 tests pass** again after the projection,
+- Backend: `cargo check --all-targets` clean; **201 `#[test]`/`#[tokio::test]` attributes** across `backend_rust/src` at last count, after the projection,
   `Accept-Ranges`, `worker.rs` stage-write and `purge_trash` changes.
 - Frontend: `tsc --noEmit` clean. Tests **244 passed / 9 failed** — the same counts and the same
   two files as before (`store/__tests__/mobileStore.test.ts`,

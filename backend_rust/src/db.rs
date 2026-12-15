@@ -1,14 +1,311 @@
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Error, Pool, Sqlite};
-use std::str::FromStr;
 use tracing::info;
 use uuid::Uuid;
 
+mod backend;
+mod dialect;
+pub use backend::Db;
+#[allow(unused_imports)]
+pub use dialect::DialectConstruct;
+pub use dialect::{seconds_modifier, Dialect};
+
+/// Current UTC timestamp as SQL text (dialect-aware, no braces).
+pub fn now() -> &'static str {
+    Dialect::current().now()
+}
+
+/// Case-insensitive LIKE for the current dialect.
+pub fn like() -> &'static str {
+    Dialect::current().like()
+}
+
+/// Id of the row the last insert created (dialect-aware).
+pub fn last_insert_id(result: &sqlx::sqlite::SqliteQueryResult) -> i64 {
+    Dialect::current().last_insert_id(result)
+}
+
+/// Rewrite `INSERT OR IGNORE INTO ...` for the current dialect.
+pub fn insert_ignore(sql: &str) -> String {
+    Dialect::current().insert_prefix(sql, DialectConstruct::InsertOrIgnore)
+}
+
+/// Rewrite `INSERT OR REPLACE INTO ...` for the current dialect.
+pub fn insert_replace(sql: &str) -> String {
+    Dialect::current().insert_prefix(sql, DialectConstruct::InsertOrReplace)
+}
+// Portable query adapters for the future Postgres backend. Modules adopt them
+// incrementally, so not every one is used yet.
+#[allow(unused_imports)]
+pub use backend::{Bind, Row, Stmt};
+
 pub type DbPool = Pool<Sqlite>;
 
-/// Bump whenever schema tables, columns, or indexes change so existing
-/// databases run `create_tables` once and fast-path subsequent boots.
-const CURRENT_SCHEMA_VERSION: i32 = 3;
+/// Begin a write transaction with `BEGIN IMMEDIATE`.
+///
+/// sqlx's default `begin()` issues a deferred `BEGIN`: the transaction takes no
+/// lock until its first read or write. A transaction that reads and then writes
+/// must *upgrade* its lock, and if another connection committed in between,
+/// SQLite fails immediately with `SQLITE_BUSY` (a snapshot conflict) instead of
+/// waiting on the busy timeout. Taking the writer slot up front makes concurrent
+/// writers queue on `busy_timeout` instead of failing mid-transaction.
+pub async fn begin_write(pool: &DbPool) -> Result<sqlx::Transaction<'static, Sqlite>, Error> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
+
+/// Highest schema version this build understands. Bump it only by appending
+/// an entry to `MIGRATIONS`.
+const CURRENT_SCHEMA_VERSION: i32 = 5;
+
+/// Version that `create_tables` produces from scratch. Everything up to and
+/// including this number is the historical baseline; every later change must
+/// be an explicit, named step in `MIGRATIONS`.
+const BASELINE_VERSION: i32 = 3;
+
+/// One named step of a migration. Statements run inside a transaction that
+/// also records the step in `schema_migrations`; steps must therefore be
+/// idempotent (guarded creates, conditional backfills) because a crash
+/// between committing the step and writing `PRAGMA user_version` replays it.
+enum MigrationStep {
+    Sql(&'static str),
+    /// `ALTER TABLE ... DROP COLUMN`, skipped when the column is already gone
+    /// (a replayed step after a crash must not fail).
+    DropColumn {
+        table: &'static str,
+        column: &'static str,
+    },
+    /// Copies the legacy JSON `embedding` TEXT payload into the packed f32
+    /// `embedding_blob` column for rows that only have the JSON form.
+    BackfillEmbeddingBlob,
+}
+
+struct Migration {
+    version: i32,
+    name: &'static str,
+    steps: &'static [MigrationStep],
+}
+
+/// Append-only list of schema changes. Never edit, reorder or reuse an entry
+/// that has shipped: databases in the field have already recorded it in
+/// `schema_migrations` and will skip it forever.
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 4,
+        name: "photos.embedding_text_to_blob",
+        // The JSON column duplicated the packed blob, was written on every SigLIP
+        // run and read by exactly one COUNT query. Backfill, then retire it.
+        steps: &[
+            MigrationStep::BackfillEmbeddingBlob,
+            MigrationStep::DropColumn {
+                table: "photos",
+                column: "embedding",
+            },
+        ],
+    },
+    Migration {
+        version: 5,
+        name: "telegram_backup_queue",
+        // Durable upload queue for the opt-in Telegram backup. One row per
+        // uploaded part; parts of one file share `content_sha256` and are
+        // reassembled in `part_index` order on restore.
+        steps: &[
+            MigrationStep::Sql(
+                "CREATE TABLE IF NOT EXISTS backup_items (\
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                    destination TEXT NOT NULL DEFAULT 'telegram', \
+                    photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL, \
+                    content_sha256 TEXT NOT NULL, \
+                    file_name TEXT NOT NULL, \
+                    mime_type TEXT, \
+                    file_size INTEGER NOT NULL, \
+                    part_index INTEGER NOT NULL DEFAULT 0, \
+                    part_total INTEGER NOT NULL DEFAULT 1, \
+                    remote_message_id INTEGER, \
+                    remote_file_id TEXT, \
+                    remote_unique_id TEXT, \
+                    status TEXT NOT NULL DEFAULT 'pending', \
+                    attempts INTEGER NOT NULL DEFAULT 0, \
+                    last_error TEXT, \
+                    uploaded_at DATETIME, \
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \
+                    UNIQUE(destination, content_sha256, part_index)\
+                )",
+            ),
+            MigrationStep::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_backup_items_status \
+                 ON backup_items(destination, status, id)",
+            ),
+            MigrationStep::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_backup_items_photo \
+                 ON backup_items(photo_id)",
+            ),
+        ],
+    },
+];
+
+/// run_migrations - Brings the database up to `CURRENT_SCHEMA_VERSION`.
+///
+/// Databases below the baseline are created/repaired by `create_tables` once,
+/// then adopted at `BASELINE_VERSION`. Each later step runs in its own
+/// transaction and is recorded in `schema_migrations`. A database newer than
+/// this build is refused instead of being silently written by older code.
+async fn run_migrations(pool: &DbPool) -> Result<(), Error> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (\
+            version INTEGER PRIMARY KEY, \
+            name TEXT NOT NULL, \
+            applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\
+         )",
+    )
+    .execute(pool)
+    .await?;
+
+    let user_version: i32 = sqlx::query_scalar(&Dialect::current().user_version_stmt(None))
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+
+    if user_version > CURRENT_SCHEMA_VERSION {
+        return Err(Error::Protocol(format!(
+            "database schema version {user_version} is newer than this build supports ({CURRENT_SCHEMA_VERSION}); upgrade Prism instead of downgrading it"
+        )));
+    }
+
+    let mut version = user_version;
+    if version < BASELINE_VERSION {
+        create_tables(pool).await?;
+        version = BASELINE_VERSION;
+        set_user_version(pool, version).await?;
+    } else {
+        // Returning boot: restore FTS triggers/index if a restore path dropped
+        // them. Cheap: every statement is `IF NOT EXISTS`.
+        create_search_index(pool).await;
+    }
+    sqlx::query(&insert_ignore(
+        "INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?, 'baseline')",
+    ))
+    .bind(version)
+    .execute(pool)
+    .await?;
+
+    for migration in MIGRATIONS {
+        if migration.version <= version {
+            continue;
+        }
+        debug_assert!(migration.version <= CURRENT_SCHEMA_VERSION);
+        apply_migration(pool, migration).await?;
+        // Written after the step commits, so a crash replays the (idempotent)
+        // step rather than skipping it.
+        set_user_version(pool, migration.version).await?;
+        version = migration.version;
+        info!(
+            "Applied schema migration {} ({})",
+            migration.version, migration.name
+        );
+    }
+
+    Ok(())
+}
+
+async fn set_user_version(pool: &DbPool, version: i32) -> Result<(), Error> {
+    sqlx::query(&Dialect::current().user_version_stmt(Some(version)))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn apply_migration(pool: &DbPool, migration: &Migration) -> Result<(), Error> {
+    let mut tx = begin_write(pool).await?;
+    for step in migration.steps {
+        match step {
+            MigrationStep::Sql(statement) => {
+                sqlx::query(statement).execute(&mut *tx).await?;
+            }
+            MigrationStep::DropColumn { table, column } => {
+                if column_exists(&mut tx, table, column).await? {
+                    sqlx::query(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            MigrationStep::BackfillEmbeddingBlob => {
+                backfill_embedding_blob(&mut tx).await?;
+            }
+        }
+    }
+    sqlx::query(&insert_ignore(
+        "INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?, ?)",
+    ))
+    .bind(migration.version)
+    .bind(migration.name)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// column_exists - Whether `table` has `column`, read inside the migration
+/// transaction so a replayed step sees the committed schema.
+async fn column_exists(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    table: &str,
+    column: &str,
+) -> Result<bool, Error> {
+    // PRAGMA table_info does not accept bound parameters.
+    let rows: Vec<(i64, String)> = sqlx::query_as(&format!("PRAGMA table_info({table})"))
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(rows.iter().any(|(_, name)| name == column))
+}
+
+/// backfill_embedding_blob - Packs legacy JSON embeddings into `embedding_blob`.
+///
+/// Runs in batches so a large library does not hold every 768-float payload in
+/// memory at once. Unparsable legacy rows are logged and cleared so the batch
+/// query makes progress; the column is dropped right after this step anyway.
+async fn backfill_embedding_blob(tx: &mut sqlx::Transaction<'_, Sqlite>) -> Result<(), Error> {
+    // A replayed step (or a database where the column was retired already)
+    // has nothing to copy.
+    if !column_exists(tx, "photos", "embedding").await? {
+        return Ok(());
+    }
+    const BATCH: i64 = 500;
+    loop {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, embedding FROM photos \
+             WHERE embedding_blob IS NULL AND embedding IS NOT NULL AND embedding != '' \
+             LIMIT ?",
+        )
+        .bind(BATCH)
+        .fetch_all(&mut **tx)
+        .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+
+        for (id, json) in rows {
+            match serde_json::from_str::<Vec<f32>>(&json) {
+                Ok(values) if !values.is_empty() => {
+                    let blob: Vec<u8> = values.iter().flat_map(|f| f.to_le_bytes()).collect();
+                    sqlx::query("UPDATE photos SET embedding_blob = ? WHERE id = ?")
+                        .bind(blob)
+                        .bind(id)
+                        .execute(&mut **tx)
+                        .await?;
+                }
+                _ => {
+                    tracing::warn!(
+                        "Dropping unreadable legacy embedding for photo {id} during migration"
+                    );
+                    sqlx::query("UPDATE photos SET embedding = NULL WHERE id = ?")
+                        .bind(id)
+                        .execute(&mut **tx)
+                        .await?;
+                }
+            }
+        }
+    }
+}
 
 /// init_db - Initializes SQLite pool and runs migrations.
 pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
@@ -25,19 +322,13 @@ pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
         }
     }
 
-    let options = SqliteConnectOptions::from_str(database_url)?
-        .create_if_missing(true)
-        // These must live on the connect options, not in a one-off `PRAGMA`
-        // query: executing a pragma through the pool only configures whichever
-        // single connection happens to serve that query. Every other pooled
-        // connection would silently keep SQLite's defaults (notably
-        // `synchronous = FULL`, which fsyncs on every commit).
-        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
-        .busy_timeout(std::time::Duration::from_secs(10))
-        // 128 MiB page cache and a 256 MiB memory map for read-heavy listing.
-        .pragma("cache_size", "-131072")
-        .pragma("mmap_size", "268435456")
-        .pragma("temp_store", "MEMORY");
+    // Shared with `db::backend` so every pool (app, tests, tooling) gets the
+    // same pragmas. They must live on the connect options, not in a one-off
+    // `PRAGMA` query: executing a pragma through the pool only configures
+    // whichever single connection happens to serve that query. Every other
+    // pooled connection would silently keep SQLite's defaults (notably
+    // `synchronous = FULL`, which fsyncs on every commit).
+    let options = backend::sqlite_connect_options(database_url)?;
 
     let pool = SqlitePoolOptions::new()
         .max_connections(10)
@@ -49,25 +340,9 @@ pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
         .execute(&pool)
         .await?;
 
-    // Fast-path returning boots: only run full DDL/migration checks when
-    // `PRAGMA user_version` is behind `CURRENT_SCHEMA_VERSION`.
-    let user_version: i32 = sqlx::query_scalar("PRAGMA user_version;")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(0);
-    if user_version < CURRENT_SCHEMA_VERSION {
-        create_tables(&pool).await?;
-        sqlx::query(&format!(
-            "PRAGMA user_version = {};",
-            CURRENT_SCHEMA_VERSION
-        ))
-        .execute(&pool)
-        .await?;
-    } else {
-        // Returning boot: still restore any missing FTS sync triggers. Cheap —
-        // every statement is `IF NOT EXISTS` and the backfill is an `EXISTS`.
-        create_search_index(&pool).await;
-    }
+    // Upgrade in ordered, recorded steps; fast-path returning boots that are
+    // already current.
+    run_migrations(&pool).await?;
 
     // Repair a drifted search index before anything can write. Done in the
     // foreground because a drifted index makes every `DELETE FROM photos`
@@ -79,9 +354,10 @@ pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
     // stays off the startup path.
     let bg_pool = pool.clone();
     tokio::spawn(async move {
-        if let Ok(health_status) = sqlx::query_scalar::<_, String>("PRAGMA quick_check;")
-            .fetch_one(&bg_pool)
-            .await
+        if let Ok(health_status) =
+            sqlx::query_scalar::<_, String>(Dialect::current().quick_check_stmt())
+                .fetch_one(&bg_pool)
+                .await
         {
             info!(
                 "Database health status (PRAGMA quick_check): {}",
@@ -710,7 +986,7 @@ async fn ensure_uuids(pool: &DbPool) -> Result<(), Error> {
         return Ok(());
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
 
     for photo_id in unassigned_photos {
         let u = Uuid::new_v4().to_string();
@@ -792,7 +1068,7 @@ async fn ensure_file_sizes(pool: &DbPool) -> Result<(), Error> {
         return Ok(());
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     for (id, size) in measured {
         let _ = sqlx::query("UPDATE photos SET file_size = ? WHERE id = ?")
             .bind(size)
@@ -823,7 +1099,7 @@ async fn migrate_background_jobs_if_needed(pool: &DbPool) -> Result<(), Error> {
 
     if photo_id_not_null || missing_title {
         info!("Migrating background_jobs table to support generic job tracking...");
-        let mut tx = pool.begin().await?;
+        let mut tx = begin_write(pool).await?;
 
         sqlx::query(
             r#"
@@ -884,4 +1160,152 @@ async fn migrate_background_jobs_if_needed(pool: &DbPool) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    /// A v3 database that only has the legacy JSON `embedding` column is
+    /// upgraded: the payload is packed into `embedding_blob` and the duplicate
+    /// column is retired.
+    #[tokio::test]
+    async fn legacy_embedding_text_is_packed_and_dropped() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        // Recreate the pre-v4 shape.
+        sqlx::query("ALTER TABLE photos ADD COLUMN embedding TEXT")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO photos (filename, path, width, height, aspect_ratio, embedding) \
+             VALUES ('a.jpg', '/tmp/a.jpg', 1, 1, 1.0, '[1.0,2.0]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA user_version = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM schema_migrations WHERE version = 4")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        run_migrations(&pool).await.unwrap();
+
+        let blob: Option<Vec<u8>> = sqlx::query_scalar("SELECT embedding_blob FROM photos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let blob = blob.unwrap();
+        let floats: Vec<f32> = blob
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
+        assert_eq!(floats, vec![1.0, 2.0]);
+
+        let still_present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name = 'embedding'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(still_present, 0, "legacy embedding column must be dropped");
+        let version: i32 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    }
+
+    /// Re-running an already-applied migration (crash between commit and the
+    /// `user_version` write) must not fail on the dropped column.
+    #[tokio::test]
+    async fn migration_replay_is_idempotent() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sqlx::query("PRAGMA user_version = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_migrations(&pool).await.unwrap();
+        run_migrations(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backup_queue_table_exists_after_init() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name IN ('backup_items', 'schema_migrations')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(tables, 2);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_database_from_a_newer_build() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sqlx::query("PRAGMA user_version = 999")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(run_migrations(&pool).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod begin_write_tests {
+    use super::{begin_write, init_db};
+
+    /// A file-backed DB shared by two connections: `BEGIN IMMEDIATE` must make
+    /// the second writer wait for the first instead of failing on a lock
+    /// upgrade. With a deferred `BEGIN` the second `UPDATE` would fail
+    /// immediately with SQLITE_BUSY after reading.
+    #[tokio::test]
+    async fn begin_write_serializes_concurrent_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("test.db").display());
+        let pool = init_db(&url).await.unwrap();
+
+        let mut first = begin_write(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            .execute(&mut *first)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO t (v) VALUES (1)")
+            .execute(&mut *first)
+            .await
+            .unwrap();
+
+        // Second writer blocks on the busy timeout until the first commits.
+        let pool2 = pool.clone();
+        let second = tokio::spawn(async move {
+            let mut tx = begin_write(&pool2).await.map_err(|e| e.to_string())?;
+            sqlx::query("INSERT INTO t (v) VALUES (2)")
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+            Ok::<(), String>(())
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        first.commit().await.unwrap();
+
+        second
+            .await
+            .unwrap()
+            .expect("second writer should succeed after the first commits");
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+    }
 }

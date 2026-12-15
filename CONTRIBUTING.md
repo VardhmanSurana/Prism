@@ -17,14 +17,14 @@ Thank you for your interest in contributing to Prism! This document provides gui
 
 ## Code of Conduct
 
-Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before contributing. We expect all contributors to follow it.
+Please keep discussions respectful, constructive, and inclusive. We expect all contributors to be considerate in issues, pull requests, and reviews.
 
 ## Getting Started
 
 ### Prerequisites
 
 - **Rust** (latest stable) — [Install Rust](https://rustup.rs/)
-- **Node.js** (v18+) — [Install Node.js](https://nodejs.org/)
+- **Node.js** (v22+) — [Install Node.js](https://nodejs.org/)
 - **pnpm** — [Install pnpm](https://pnpm.io/)
 - **SQLite** — Usually pre-installed
 - **ffmpeg** (optional) — For video features
@@ -41,6 +41,13 @@ Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before contributing. We ex
    ```bash
    git remote add upstream https://github.com/originalusername/prism.git
    ```
+
+### Repository layout
+
+There is no shared JS workspace: `frontend/` is its own pnpm project with its own
+`pnpm-lock.yaml`, `backend_rust/` is its own Cargo workspace, and `cli/` is a separate crate.
+Local state (`prism.db*`, `uploads/`, `thumbnails/`, `backend_rust/models/`,
+`.prism-vault.key`) is gitignored — never commit it.
 
 ## Development Setup
 
@@ -130,7 +137,8 @@ const PhotoItem: React.FC<PhotoProps> = ({ photo, onSelect }) => {
 - **Formatting** — Use `cargo fmt`
 - **Error Handling** — Use `Result<T, E>` with proper error types
 - **Documentation** — Add doc comments for public items
-- **Tests** — Add tests for new functionality
+- **Tests** — Add tests for new functionality (unit tests next to the module in `backend_rust/src`, or in `backend_rust/src/tests.rs`; frontend tests as `*.test.ts(x)` picked up by `vitest`)
+- **Schema changes** — Edit `create_tables` in `backend_rust/src/db.rs` and bump `CURRENT_SCHEMA_VERSION`; there are no migration files
 
 ```rust
 /// Get a photo by ID

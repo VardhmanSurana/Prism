@@ -111,7 +111,7 @@ curl -X POST http://127.0.0.1:8269/api/v1/auth/recover-admin \
   -H 'Content-Type: application/json' -d '{"new_password":"…"}'
 ```
 
-**`GET|POST /api/v1/auth/users`**, **`DELETE /api/v1/auth/users/:id`** — admin-only account
+**`GET|POST /api/v1/auth/users`**, **`DELETE /api/v1/auth/users/:user_id`** — admin-only account
 management. `POST` takes `{ username, password, email?, role? }`; deleting an account cascades
 to its sessions. Replaces the old unauthenticated `/api/v1/register`.
 
@@ -250,6 +250,20 @@ POST /api/v1/capabilities/:feature/toggle
 }
 ```
 
+## System Endpoints (continued)
+
+### Hardware Profile
+```http
+GET /api/v1/system/hardware
+```
+Detected CPU/GPU/RAM/VRAM and the active compute backend.
+
+### Sample Images
+```http
+GET /api/v1/sample-images/:filename
+```
+Serves a bundled sample image (public, no credential needed).
+
 ## Durable Background Jobs
 
 Unified queue tracking all long-running tasks: neural model downloads, photo sequential analysis, thumbnail backfills, and video exports.
@@ -318,6 +332,27 @@ POST /api/v1/jobs/pause
 POST /api/v1/jobs/resume
 ```
 
+### Pause Stage
+```http
+POST /api/v1/jobs/pause-stage
+Content-Type: application/json
+
+{ "stage": "face_detection" }
+```
+
+### Resume Stage
+```http
+POST /api/v1/jobs/resume-stage
+Content-Type: application/json
+
+{ "stage": "face_detection" }
+```
+
+### Prioritize Album
+```http
+POST /api/v1/jobs/prioritize-album/:album_id
+```
+
 ## Photo Endpoints
 
 ### List Photos
@@ -374,6 +409,29 @@ GET /api/v1/photos/:id/file
 GET /api/v1/photos/:id/thumbnail
 ```
 
+### Serve Animated Photo/Video
+```http
+GET /api/v1/photos/:id/animated
+```
+Returns the animated rendition (Live Photo motion / animated image) for a photo.
+
+### Serve Motion Clip
+```http
+GET /api/v1/photos/:id/motion
+```
+Returns the extracted motion video paired with a Live Photo.
+
+### Serve Face Crop
+```http
+GET /api/v1/photos/:id/face-crop
+```
+Crops one face out of a photo; takes the face query parameters.
+
+### Get Photo Faces
+```http
+GET /api/v1/photos/:id/faces
+```
+
 ### Upload Photo
 ```http
 POST /api/v1/photos/upload
@@ -388,6 +446,13 @@ Content-Type: multipart/form-data
 POST /api/v1/photos/upload-blob
 Content-Type: application/octet-stream
 ```
+
+### Import From URL
+```http
+POST /api/v1/photos/import-url
+Content-Type: application/json
+```
+Downloads a remote file and imports it into the library.
 
 ### Expand Directory
 ```http
@@ -416,6 +481,27 @@ POST /api/v1/photos/:id/trash
 ### Restore Photo
 ```http
 POST /api/v1/photos/:id/restore
+```
+
+### Purge Photo
+```http
+DELETE /api/v1/photos/:uuid/purge
+```
+Permanently removes ALL app-side data for a photo (rows, faces, album links, jobs, thumbnails, proxies, masks, vault artifacts). Lookup is by UUID only; the original media file is not deleted.
+
+### Rename Photo
+```http
+PUT /api/v1/photos/:id/rename
+Content-Type: application/json
+
+{ "filename_stem": "new-name" }
+```
+Renames the file on disk (extension preserved) and in the `photos` table.
+
+### Update Photo Metadata
+```http
+PUT /api/v1/photos/:id/metadata
+Content-Type: application/json
 ```
 
 ### Update Location
@@ -500,6 +586,61 @@ Content-Type: application/json
 }
 ```
 
+### Process Magic Eraser
+```http
+POST /api/v1/photos/magic-eraser/process
+Content-Type: application/json
+```
+Same handler and payload as inpainting.
+
+### Process Depth Map
+```http
+POST /api/v1/photos/depth/process
+Content-Type: application/json
+```
+
+### Upscale Photo
+```http
+POST /api/v1/photos/enhance/upscale
+Content-Type: application/json
+```
+
+### Face Restore
+```http
+POST /api/v1/photos/enhance/face-restore
+Content-Type: application/json
+```
+
+### Denoise Photo
+```http
+POST /api/v1/photos/denoise
+Content-Type: application/json
+```
+
+### Caption Photo
+```http
+POST /api/v1/photos/caption
+Content-Type: application/json
+```
+
+### Detect Objects
+```http
+POST /api/v1/photos/detect
+Content-Type: application/json
+```
+
+### SAM Select
+```http
+POST /api/v1/photos/sam/select
+Content-Type: application/json
+```
+
+### List Directory
+```http
+POST /api/v1/photos/directory
+Content-Type: application/json
+```
+
 ### Get AI Summary
 ```http
 GET /api/v1/photos/:id/summary
@@ -520,6 +661,13 @@ Content-Type: application/json
 ```http
 POST /api/v1/photos/:id/lock
 ```
+
+### Unload Inpaint / Magic Eraser Sessions
+```http
+POST /api/v1/photos/inpaint/unload
+POST /api/v1/photos/magic-eraser/unload
+```
+Drops the loaded editor ONNX sessions and frees their RAM/VRAM.
 
 ### Unlock Photo
 ```http
@@ -556,6 +704,17 @@ Content-Type: application/json
 ```http
 POST /api/v1/photos/xmp/import
 Content-Type: application/json
+```
+
+### XMP Upload Import
+```http
+POST /api/v1/photos/xmp/upload-import
+Content-Type: application/json
+```
+
+### XMP Check
+```http
+GET /api/v1/photos/xmp/check/:photo_id
 ```
 
 ### Export Photos
@@ -672,6 +831,24 @@ POST /api/v1/albums/smart/refresh
 Rebuilds trips & events and sorts new photos into content albums now. This also runs in the
 background 90 s after start-up and every 30 minutes.
 
+### Get Smart Album Photos By ID
+```http
+GET /api/v1/albums/smart/photos?album_id=1&limit=50
+```
+Returns photos for an album id passed as a query parameter (`album_id`, optional `limit`).
+
+### Reclassify All Photos
+```http
+POST /api/v1/albums/smart/reclassify
+```
+Re-runs content classification over every non-trashed photo that has no `auto_tags` yet.
+
+### Memory Highlights
+```http
+GET /api/v1/albums/memories/highlights
+```
+Returns up to 20 recent non-trashed photos as a highlight reel.
+
 ## Memories Endpoints
 
 ### Today's Memory
@@ -693,6 +870,13 @@ Content-Type: application/json
 ```
 That memory is never shown again (stored in `memory_hidden`).
 
+### Hidden Memories
+```http
+GET /api/v1/memories/hidden
+POST /api/v1/memories/restore
+```
+`GET` returns `{"count": n}`; `POST` clears `memory_hidden` and returns `{"restored": n}`.
+
 ## People Endpoints
 
 ### List People
@@ -705,11 +889,52 @@ GET /api/v1/people
 GET /api/v1/people/:id/photos
 ```
 
+### Delete Person
+```http
+DELETE /api/v1/people/:id
+```
+
+### Trigger Clustering
+```http
+POST /api/v1/people/cluster
+```
+Queues unscanned photos for face detection, then re-clusters faces into people.
+
+### Rescan All Faces
+```http
+POST /api/v1/people/rescan-all
+```
+Re-runs face detection for every non-trashed, unlocked photo.
+
+### Merge People
+```http
+POST /api/v1/people/merge
+Content-Type: application/json
+
+{ "source_ids": [2, 3], "target_id": 1 }
+```
+
+### List Pending Faces
+```http
+GET /api/v1/people/pending-faces
+```
+Unassigned faces across the whole library.
+
+### People Settings
+```http
+GET /api/v1/people/settings
+PUT /api/v1/people/settings
+Content-Type: application/json
+```
+Reads or updates clustering parameters (e.g. `match_threshold`).
+
 ### Rename Person
 ```http
 PUT /api/v1/people/:id/name
+POST /api/v1/people/:id/name
 Content-Type: application/json
 ```
+Both methods hit the same handler.
 
 **Body:**
 ```json
@@ -776,6 +1001,12 @@ GET /api/v1/explore/seasons
 GET /api/v1/explore/activity
 ```
 
+### Capture Activity
+```http
+GET /api/v1/explore/capture-activity?days=30
+```
+Activity histogram of when photos were captured (`days` clamps to 0–3650; 0 = all time).
+
 ## NLE (Video Editor) Endpoints
 
 ### List Projects
@@ -805,6 +1036,19 @@ Content-Type: application/json
 DELETE /api/v1/nle/projects/:id
 ```
 
+### Relink Project Media
+```http
+POST /api/v1/nle/projects/:id/relink
+Content-Type: application/json
+```
+Re-points a project's clips at new media paths.
+
+### Package Project
+```http
+POST /api/v1/nle/projects/:id/package
+```
+Bundles the project and the media it references into a transferable package directory.
+
 ### Analyze Video Clip
 ```http
 POST /api/v1/nle/clips/analyze
@@ -825,9 +1069,63 @@ POST /api/v1/nle/clips/proxy
 Content-Type: application/json
 ```
 
+### Get Proxy Status
+```http
+GET /api/v1/nle/clips/proxy/:job_id
+```
+
+### Probe Video
+```http
+POST /api/v1/nle/clips/probe
+Content-Type: application/json
+
+{ "source_path": "/path/to/video.mp4" }
+```
+
+### Key Clip (Background Removal)
+```http
+POST /api/v1/nle/clips/key
+Content-Type: application/json
+```
+Starts a CorridorKey job and returns its job id.
+
+### Cancel Key Job
+```http
+DELETE /api/v1/nle/clips/key/:job_id
+```
+
+### Keyer Runtime Status
+```http
+GET /api/v1/nle/keyer/runtime
+```
+
+### Install Keyer Runtime
+```http
+POST /api/v1/nle/keyer/install
+```
+Starts (or short-circuits) a runtime engine install; returns the install job.
+
+### Keyer Job
+```http
+GET /api/v1/nle/keyer/jobs/:job_id
+```
+
 ### Thumbnail Strip
 ```http
 POST /api/v1/nle/clips/thumbnail-strip
+Content-Type: application/json
+```
+
+### Timeline Thumbnail Strip
+```http
+POST /api/v1/nle/timeline/thumbnail-strip
+Content-Type: application/json
+```
+Same handler as the clip thumbnail strip.
+
+### Timeline Thumbnails
+```http
+POST /api/v1/nle/clips/timeline-thumbnails
 Content-Type: application/json
 ```
 
@@ -849,15 +1147,16 @@ POST /api/v1/nle/preview/frame
 Content-Type: application/json
 ```
 
+### Preview Segment
+```http
+POST /api/v1/nle/preview/segment
+Content-Type: application/json
+```
+Renders a time-ranged segment of a video for preview playback.
+
 ### Export Project
 ```http
 POST /api/v1/nle/export
-Content-Type: application/json
-```
-
-### Export XML
-```http
-POST /api/v1/nle/export/xml
 Content-Type: application/json
 ```
 
@@ -866,10 +1165,27 @@ Content-Type: application/json
 GET /api/v1/nle/export/:job_id
 ```
 
+### Cancel Export
+```http
+DELETE /api/v1/nle/export/:job_id
+```
+
 ### Download Export
 ```http
 GET /api/v1/nle/export/:job_id/download
 ```
+
+### Stream Video
+```http
+GET /api/v1/nle/stream?path=/path/to/video.mp4
+```
+Range-aware media streaming. Also served at `GET /transcode` and `GET /hls/playlist`.
+
+### Stream Transcode
+```http
+GET /api/v1/nle/stream-transcode?path=/path/to/video.mp4
+```
+Streams through an on-the-fly transcode pipeline.
 
 ## Privacy Endpoints
 
@@ -915,6 +1231,29 @@ Content-Type: application/json
 ### SSE Events
 ```http
 GET /api/v1/settings/events
+```
+
+### Get Advanced Settings
+```http
+GET /api/v1/settings/advanced
+```
+
+### Save Advanced Settings
+```http
+POST /api/v1/settings/advanced
+Content-Type: application/json
+```
+
+### Trigger Face Sync
+```http
+POST /api/v1/settings/trigger-face-sync
+```
+Kicks off a face-detection sync in the background.
+
+### Save Onboarding Settings
+```http
+POST /api/v1/settings/onboarding
+Content-Type: application/json
 ```
 
 ### Get Folders Settings
@@ -1032,6 +1371,136 @@ POST /api/v1/settings/telemetry
 Content-Type: application/json
 ```
 
+### Security Settings
+```http
+GET /api/v1/settings/security
+POST /api/v1/settings/security
+Content-Type: application/json
+```
+Reads or updates API-key protection settings. The key itself lives in the encrypted vault.
+
+### Generate API Key
+```http
+POST /api/v1/settings/security/generate
+```
+
+### Reveal API Key
+```http
+GET /api/v1/settings/security/reveal
+```
+Returns the current API key from the vault.
+
+### Embedding Engine
+```http
+GET /api/v1/settings/embedding
+```
+Reports the active embedding engine plus embedded/queued counts.
+
+### Reindex Embeddings
+```http
+POST /api/v1/settings/embedding/reindex
+Content-Type: application/json
+```
+Re-embeds the library with the active engine.
+
+### Webhooks
+```http
+GET  /api/v1/settings/webhooks
+POST /api/v1/settings/webhooks
+DELETE /api/v1/settings/webhooks/:id
+POST /api/v1/settings/webhooks/test
+```
+`POST /test` dispatches a `test.ping` event to every registered webhook.
+
+## Maps Endpoints
+
+### Map Tile
+```http
+GET /api/v1/maps/tiles/:provider/:z/:x/:y
+```
+Serves a cached tile (`z` ≤ 19) for the given provider, fetching and caching it on first request.
+
+### Cache Stats
+```http
+GET /api/v1/maps/cache/stats
+```
+
+### Cache Progress
+```http
+GET /api/v1/maps/cache/progress
+```
+
+### Clear Cache
+```http
+POST /api/v1/maps/cache/clear
+```
+
+### Cache Photos
+```http
+POST /api/v1/maps/cache/photos
+Content-Type: application/json
+```
+Pre-downloads tiles covering the geotagged photos.
+
+### Cache Area
+```http
+POST /api/v1/maps/cache/area
+Content-Type: application/json
+```
+Pre-downloads tiles for a bounding box / area.
+
+## QuickLook Endpoints
+
+### Info
+```http
+GET /api/v1/quicklook/info?path=/path/to/file.jpg
+```
+Metadata about a local file for the macOS QuickLook extension.
+
+### Stream
+```http
+GET /api/v1/quicklook/stream?path=/path/to/file.jpg
+```
+Streams the file contents (range-aware) for QuickLook previews.
+
+### Open In Prism
+```http
+POST /api/v1/quicklook/open-in-prism
+Content-Type: application/json
+
+{ "path": "/path/to/file.jpg" }
+```
+
+## Telegram Backup Endpoints
+
+```http
+GET  /api/v1/backups/telegram          # current backup settings (secrets redacted)
+PUT  /api/v1/backups/telegram          # { enabled, bot_token?, chat_id?, ... } partial patch, token stored in the vault
+POST /api/v1/backups/telegram/test     # verifies token/chat without sending anything
+POST /api/v1/backups/telegram/run      # runs a backup now (requires enabled config)
+POST /api/v1/backups/telegram/retry    # retries failed uploads and wakes the runner
+GET  /api/v1/backups/telegram/status   # last run / queue status
+```
+
+## Models Endpoints
+
+```http
+GET    /api/v1/models              # { models: [...] } known neural models
+GET    /api/v1/models/progress     # { progress: [...] } download progress for all models
+POST   /api/v1/models/download/:id # starts a download
+POST   /api/v1/models/cancel/:id   # cancels an in-flight download
+DELETE /api/v1/models/:id          # deletes the installed model files
+```
+
+## Model Packs Endpoints
+
+```http
+GET  /api/v1/packs                    # { packs: [...] } bundled model packs
+POST /api/v1/packs/refresh            # re-scans packs and refreshes the model registry
+POST /api/v1/packs/verify/:id         # verifies a pack model file on disk
+POST /api/v1/packs/acknowledge-license # { acknowledged: true, ... } records a license acceptance
+```
+
 ## Utilities Endpoints
 
 ### Get Duplicates
@@ -1058,6 +1527,18 @@ GET /api/v1/utilities/diagnostics
 ```http
 GET /api/v1/utilities/logs
 ```
+
+### Browser Locations
+```http
+GET /api/v1/utilities/browser-locations
+```
+Lists common places to browse for media (home, Pictures, mounted volumes) for the folder picker.
+
+### Removable Devices
+```http
+GET /api/v1/utilities/removable-devices
+```
+Lists currently attached removable disks.
 
 ### List Directory Contents
 ```http
@@ -1101,6 +1582,13 @@ Content-Type: application/json
 GET /api/v1/utilities/search/fused?q=sunset&limit=25
 ```
 
+### Multimodal Search
+```http
+POST /api/v1/utilities/search/multimodal
+Content-Type: application/json
+```
+Accepts a text query and/or reference image and searches by combined embedding.
+
 ### Purge Trash
 ```http
 POST /api/v1/utilities/purge-trash
@@ -1114,7 +1602,58 @@ POST /api/v1/utilities/background-jobs/start
 POST /api/v1/utilities/background-jobs/stop
 POST /api/v1/utilities/background-jobs/pause
 POST /api/v1/utilities/background-jobs/resume
+POST /api/v1/utilities/background-jobs/pause-stage
+POST /api/v1/utilities/background-jobs/resume-stage
+POST /api/v1/utilities/background-jobs/prioritize-album/:album_id
 ```
+`pause-stage` / `resume-stage` take `{ "stage": "face_detection" }`; `prioritize-album` moves
+that album's queued jobs to the front of the queue.
+
+### Enqueue AI Captions
+```http
+POST /api/v1/utilities/ai-captions
+Content-Type: application/json
+
+{ "scope": "uncaptioned" }
+```
+Queues caption generation jobs (`scope` defaults to `uncaptioned`).
+
+### Backup List
+```http
+GET /api/v1/utilities/backup/list
+```
+Lists rows from `library_backups` (filename, path, size, integrity, created_at).
+
+### Google Takeout Import
+```http
+POST /api/v1/utilities/google-import
+Content-Type: multipart/form-data
+```
+Imports a Google Takeout archive upload.
+
+### Open In OS Explorer
+```http
+POST /api/v1/utilities/open-in-os-explorer
+Content-Type: application/json
+
+{ "path": "/home/user/Pictures" }
+```
+Reveals the file (or its folder) in the OS file manager.
+
+### Export Metadata
+```http
+POST /api/v1/utilities/export-metadata
+```
+Streams a metadata export of the library as a file download.
+
+### Video Transcode Settings
+```http
+GET    /api/v1/utilities/video-transcode-settings
+PUT    /api/v1/utilities/video-transcode-settings
+DELETE /api/v1/utilities/video-transcode-settings/cache
+```
+Reads/updates the proxy transcode settings (with detected encoder and cache stats); `DELETE`
+clears the video proxy cache and returns the files/size freed.
 
 ### System State
 ```http
@@ -1132,6 +1671,12 @@ GET /api/v1/telemetry/summary
 ```http
 GET /api/v1/telemetry/events
 ```
+
+### Get Telemetry Timeseries
+```http
+GET /api/v1/telemetry/timeseries?window_minutes=15
+```
+Bucketed counters over a window (default 15 minutes, clamped to 5–60).
 
 ### Clear Telemetry Events
 ```http
@@ -1190,6 +1735,16 @@ POST /api/v1/lan/peers/:peer_id/import
 ### Get Manifest
 ```http
 GET /api/v1/lan/manifest
+```
+
+### Get Photo Metadata From Peer
+```http
+GET /api/v1/lan/photos/:photo_id/metadata
+```
+
+### Get Photo File From Peer
+```http
+GET /api/v1/lan/photos/:photo_id/file
 ```
 
 ## Stories Endpoints
@@ -1321,60 +1876,6 @@ GET /api/v1/video/export/:job_id/download
 ```http
 POST /api/v1/video/subtitles/generate
 Content-Type: application/json
-```
-
-## Agent (AI Chat) Endpoints
-
-### List Sessions
-```http
-GET /api/v1/agent/sessions
-```
-
-### Create Session
-```http
-POST /api/v1/agent/sessions
-```
-
-### Get Session
-```http
-GET /api/v1/agent/sessions/:id
-```
-
-### Rename Session
-```http
-PATCH /api/v1/agent/sessions/:id
-Content-Type: application/json
-```
-
-### Delete Session
-```http
-DELETE /api/v1/agent/sessions/:id
-```
-
-### Upload Image
-```http
-POST /api/v1/agent/upload_image
-Content-Type: multipart/form-data
-```
-
-### Preload Model
-```http
-POST /api/v1/agent/preload
-```
-
-### Chat
-```http
-POST /api/v1/agent/chat
-Content-Type: application/json
-```
-
-**Body:**
-```json
-{
-  "session_id": "uuid",
-  "message": "Find photos from Paris",
-  "attached_image": null
-}
 ```
 
 ## Shares Endpoints
@@ -1526,6 +2027,23 @@ Content-Type: application/json
 }
 ```
 
+
+## Top-Level Routes
+
+These sit outside `/api/v1` and are gated by prefix (see Authentication above):
+
+```http
+GET    /                      # service banner { name, version, status } (public; SPA shell when frontend/dist exists)
+GET    /health                # health check (public)
+GET    /local?path=...        # serves a local media file (optional thumbnail=true&size=...)
+GET    /transcode?path=...    # same streaming handler as /nle/stream
+GET    /hls/playlist?path=... # same streaming handler as /nle/stream
+GET    /thumbnails/*          # static thumbnail files (gated prefix)
+GET    /admin                 # admin dashboard HTML
+GET    /admin/health          # admin JSON health summary (photos, users, albums)
+GET    /swagger-ui            # Swagger UI (public)
+GET    /api-docs/openapi.json # OpenAPI document (public)
+```
 
 ## Error Responses
 

@@ -501,9 +501,9 @@ pub async fn repair_exif_orientations_once(db: crate::db::DbPool, thumb_dir: Pat
         }
     }
 
-    let _ = sqlx::query(
+    let _ = sqlx::query(&crate::db::insert_replace(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('exif_orientation_migrated', '1')",
-    )
+    ))
     .execute(&db)
     .await;
 

@@ -239,13 +239,19 @@ pub async fn cancel_job(
         }
     }
 
-    sqlx::query(
-        "UPDATE background_jobs SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-    )
+    sqlx::query(&format!(
+        "UPDATE background_jobs SET status = 'cancelled', updated_at = {} WHERE id = ?",
+        crate::db::now()
+    ))
     .bind(id)
     .execute(&state.db)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to cancel job: {}", e)))?;
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to cancel job: {}", e),
+        )
+    })?;
 
     Ok(Json(json!({
         "success": true,
@@ -259,9 +265,10 @@ pub async fn retry_job(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let affected = sqlx::query(
-        "UPDATE background_jobs SET status = 'pending', attempt_count = 0, last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-    )
+    let affected = sqlx::query(&format!(
+        "UPDATE background_jobs SET status = 'pending', attempt_count = 0, last_error = NULL, updated_at = {} WHERE id = ?",
+        crate::db::now()
+    ))
     .bind(id)
     .execute(&state.db)
     .await

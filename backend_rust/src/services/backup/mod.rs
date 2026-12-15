@@ -1,0 +1,572 @@
+//! Opt-in Telegram backup: settings, durable upload queue and file planning.
+//!
+//! Nothing here runs unless the user explicitly enables the destination in
+//! Settings. Originals are uploaded as documents (byte-for-byte) into a
+//! private channel; files larger than one Bot API download are split into
+//! parts that share a sha256 and are reassembled in order.
+
+pub mod runner;
+pub mod telegram;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::FromRow;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use tracing::warn;
+
+use crate::db::DbPool;
+use crate::services::secrets;
+use telegram::MAX_UPLOAD_MB;
+
+pub use runner::spawn_backup_runner;
+pub use telegram::{TelegramClient, TelegramError};
+
+/// Vault key for the bot token; the token is never stored in plain settings.
+pub const TOKEN_SECRET: &str = "telegram_bot_token";
+
+const SETTING_ENABLED: &str = "telegram_backup_enabled";
+const SETTING_CHAT_ID: &str = "telegram_backup_chat_id";
+const SETTING_MAX_MB: &str = "telegram_backup_max_upload_mb";
+const SETTING_INCLUDE_VIDEOS: &str = "telegram_backup_include_videos";
+
+/// Maximum upload attempts per part before it is parked as `failed`.
+pub const MAX_ATTEMPTS: i64 = 5;
+
+#[derive(Debug, Clone)]
+pub struct TelegramBackupConfig {
+    pub enabled: bool,
+    pub chat_id: String,
+    pub bot_token: Option<String>,
+    pub max_upload_mb: u32,
+    pub include_videos: bool,
+}
+
+impl TelegramBackupConfig {
+    /// Enabled *and* configured: the only state in which uploads may run.
+    pub fn is_ready(&self) -> bool {
+        self.enabled
+            && !self.chat_id.trim().is_empty()
+            && self
+                .bot_token
+                .as_deref()
+                .is_some_and(|token| !token.trim().is_empty())
+    }
+
+    pub fn part_size_bytes(&self) -> u64 {
+        u64::from(self.max_upload_mb.clamp(1, MAX_UPLOAD_MB)) * 1024 * 1024
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelegramBackupPatch {
+    pub enabled: bool,
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub bot_token: Option<String>,
+    #[serde(default = "default_max_upload_mb")]
+    pub max_upload_mb: u32,
+    #[serde(default = "default_include_videos")]
+    pub include_videos: bool,
+}
+
+fn default_max_upload_mb() -> u32 {
+    MAX_UPLOAD_MB
+}
+
+fn default_include_videos() -> bool {
+    true
+}
+
+async fn get_setting(db: &DbPool, key: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn put_setting(db: &DbPool, key: &str, value: &str) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(db)
+    .await
+    .map_err(|e| format!("failed to save {key}: {e}"))?;
+    Ok(())
+}
+
+pub async fn load_config(db: &DbPool, master_key: &[u8; 32]) -> TelegramBackupConfig {
+    TelegramBackupConfig {
+        enabled: get_setting(db, SETTING_ENABLED).await.as_deref() == Some("true"),
+        chat_id: get_setting(db, SETTING_CHAT_ID).await.unwrap_or_default(),
+        bot_token: secrets::get_secret(db, master_key, TOKEN_SECRET)
+            .await
+            .filter(|token| !token.trim().is_empty()),
+        max_upload_mb: get_setting(db, SETTING_MAX_MB)
+            .await
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(MAX_UPLOAD_MB)
+            .clamp(1, MAX_UPLOAD_MB),
+        include_videos: get_setting(db, SETTING_INCLUDE_VIDEOS).await.as_deref() != Some("false"),
+    }
+}
+
+pub async fn is_enabled(db: &DbPool) -> bool {
+    get_setting(db, SETTING_ENABLED).await.as_deref() == Some("true")
+}
+
+pub async fn save_config(
+    db: &DbPool,
+    master_key: &[u8; 32],
+    patch: &TelegramBackupPatch,
+) -> Result<(), String> {
+    put_setting(
+        db,
+        SETTING_ENABLED,
+        if patch.enabled { "true" } else { "false" },
+    )
+    .await?;
+    put_setting(db, SETTING_CHAT_ID, patch.chat_id.trim()).await?;
+    put_setting(
+        db,
+        SETTING_MAX_MB,
+        &patch.max_upload_mb.clamp(1, MAX_UPLOAD_MB).to_string(),
+    )
+    .await?;
+    put_setting(
+        db,
+        SETTING_INCLUDE_VIDEOS,
+        if patch.include_videos {
+            "true"
+        } else {
+            "false"
+        },
+    )
+    .await?;
+
+    if let Some(token) = patch.bot_token.as_deref().map(str::trim) {
+        if !token.is_empty() {
+            secrets::set_secret(db, master_key, TOKEN_SECRET, token).await?;
+        }
+    }
+    Ok(())
+}
+
+/// One manifest per uploaded part. It is the only way back: bots cannot list a
+/// channel's history, so the caption is the index a restore reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartManifest {
+    pub prism: u32,
+    pub sha256: String,
+    pub name: String,
+    pub size: u64,
+    pub part: i64,
+    pub parts: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+}
+
+impl PartManifest {
+    pub fn for_item(item: &QueuedItem) -> Self {
+        Self {
+            prism: 1,
+            sha256: item.content_sha256.clone(),
+            name: item.file_name.clone(),
+            size: item.file_size.max(0) as u64,
+            part: item.part_index,
+            parts: item.part_total.max(1),
+            mime: item.mime_type.clone(),
+        }
+    }
+
+    /// `prism-backup {json}`, kept under Telegram's 1024-character caption
+    /// limit by capping the file name *before* serialising, so the JSON stays
+    /// parseable.
+    pub fn to_caption(&self) -> String {
+        let mut fitted = self.clone();
+        fitted.name = fitted.name.chars().take(120).collect();
+        format!(
+            "prism-backup {}",
+            serde_json::to_string(&fitted).unwrap_or_default()
+        )
+    }
+}
+
+/// Splits `size` bytes into parts no larger than `max_part`, returning
+/// `(offset, length)` per part. Always at least one part (zero-length files).
+pub fn plan_parts(size: u64, max_part: u64) -> Vec<(u64, u64)> {
+    let max_part = max_part.max(1);
+    let total = if size == 0 {
+        1
+    } else {
+        size.div_ceil(max_part)
+    };
+    let chunk = size.div_ceil(total);
+    (0..total)
+        .map(|index| {
+            let offset = index * chunk;
+            (offset, size.saturating_sub(offset).min(chunk))
+        })
+        .collect()
+}
+
+/// Span of part `index` for a file of `size` split into `total` parts. Derived
+/// from the stored total instead of the current setting so changing the part
+/// size later cannot corrupt an in-flight queue.
+pub fn part_span(size: u64, total: i64, index: i64) -> (u64, u64) {
+    let total = total.max(1) as u64;
+    let chunk = size.div_ceil(total);
+    let offset = (index.max(0) as u64) * chunk;
+    (offset, size.saturating_sub(offset).min(chunk))
+}
+
+pub fn hex_digest(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut size = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size += read as u64;
+    }
+    Ok((hex_digest(hasher.finalize().as_slice()), size))
+}
+
+pub fn read_part(path: &Path, offset: u64, length: u64) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buffer = Vec::with_capacity(length as usize);
+    file.take(length).read_to_end(&mut buffer)?;
+    Ok(buffer)
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct EnqueueSummary {
+    pub scanned: usize,
+    pub queued: usize,
+    pub skipped: usize,
+}
+
+struct Candidate {
+    id: i64,
+    path: String,
+    filename: String,
+    mime_type: Option<String>,
+}
+
+/// Queues every library item that has no live backup row yet. Only called when
+/// the destination is enabled (or from an explicit "Back up now"), so imports
+/// never start uploading on their own.
+pub async fn enqueue_candidates(
+    db: &DbPool,
+    config: &TelegramBackupConfig,
+    limit: i64,
+) -> Result<EnqueueSummary, String> {
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT p.id, p.path, p.filename, p.mime_type
+         FROM photos p
+         WHERE p.is_trash = 0 AND p.is_locked = 0
+           AND (? = 1 OR p.file_type != 'video')
+           AND NOT EXISTS (
+               SELECT 1 FROM backup_items b
+               WHERE b.photo_id = p.id AND b.destination = 'telegram'
+                 AND b.status IN ('pending', 'uploading', 'uploaded', 'verified')
+           )
+         ORDER BY p.id ASC
+         LIMIT ?",
+    )
+    .bind(i64::from(config.include_videos))
+    .bind(limit)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("failed to list backup candidates: {e}"))?;
+
+    let mut summary = EnqueueSummary::default();
+    for (id, raw_path, filename, mime_type) in rows {
+        summary.scanned += 1;
+        let candidate = Candidate {
+            id,
+            path: raw_path,
+            filename,
+            mime_type,
+        };
+        match enqueue_one(db, config, &candidate).await {
+            Ok(queued) => summary.queued += queued,
+            Err(error) => {
+                warn!(
+                    "Skipping photo {} for Telegram backup: {error}",
+                    candidate.id
+                );
+                summary.skipped += 1;
+            }
+        }
+    }
+    Ok(summary)
+}
+
+async fn enqueue_one(
+    db: &DbPool,
+    config: &TelegramBackupConfig,
+    candidate: &Candidate,
+) -> Result<usize, String> {
+    let Some(path) = crate::routes::photos::resolve_photo_path(&candidate.path) else {
+        return Err("source file is missing".to_string());
+    };
+    let path_for_hash = path.clone();
+    let (sha256, size) = tokio::task::spawn_blocking(move || hash_file(&path_for_hash))
+        .await
+        .map_err(|e| format!("hashing task failed: {e}"))?
+        .map_err(|e| format!("could not hash source file: {e}"))?;
+    if size == 0 {
+        return Err("source file is empty".to_string());
+    }
+
+    let parts = plan_parts(size, config.part_size_bytes()).len() as i64;
+    let mut tx = crate::db::begin_write(db)
+        .await
+        .map_err(|e| format!("failed to open queue transaction: {e}"))?;
+    let mut inserted = 0usize;
+    for index in 0..parts {
+        let result = sqlx::query(&crate::db::insert_ignore(
+            "INSERT OR IGNORE INTO backup_items
+                (destination, photo_id, content_sha256, file_name, mime_type,
+                 file_size, part_index, part_total, status)
+             VALUES ('telegram', ?, ?, ?, ?, ?, ?, ?, 'pending')",
+        ))
+        .bind(candidate.id)
+        .bind(&sha256)
+        .bind(&candidate.filename)
+        .bind(candidate.mime_type.as_deref())
+        .bind(size as i64)
+        .bind(index)
+        .bind(parts)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to queue backup part: {e}"))?;
+        inserted += result.rows_affected() as usize;
+    }
+    tx.commit()
+        .await
+        .map_err(|e| format!("failed to commit backup queue: {e}"))?;
+    Ok(inserted)
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct QueuedItem {
+    pub id: i64,
+    pub path: String,
+    pub file_name: String,
+    pub mime_type: Option<String>,
+    pub file_size: i64,
+    pub part_index: i64,
+    pub part_total: i64,
+    pub content_sha256: String,
+}
+
+pub async fn next_pending(db: &DbPool) -> Option<QueuedItem> {
+    sqlx::query_as::<_, QueuedItem>(
+        "SELECT b.id, p.path, b.file_name, b.mime_type, b.file_size,
+                b.part_index, b.part_total, b.content_sha256
+         FROM backup_items b
+         JOIN photos p ON p.id = b.photo_id
+         WHERE b.destination = 'telegram' AND b.status = 'pending'
+         ORDER BY b.id ASC
+         LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Rows whose source photo was purged can never upload; park them instead of
+/// failing forever.
+pub async fn skip_orphans(db: &DbPool) {
+    let _ = sqlx::query(
+        "UPDATE backup_items
+         SET status = 'skipped', last_error = 'source photo no longer exists'
+         WHERE destination = 'telegram' AND status = 'pending'
+           AND (photo_id IS NULL OR NOT EXISTS (
+               SELECT 1 FROM photos WHERE photos.id = backup_items.photo_id
+           ))",
+    )
+    .execute(db)
+    .await;
+}
+
+pub async fn mark_uploaded(db: &DbPool, id: i64, sent: &telegram::SentDocument) {
+    let _ = sqlx::query(&format!(
+        "UPDATE backup_items
+         SET status = 'uploaded', remote_message_id = ?, remote_file_id = ?,
+             remote_unique_id = ?, uploaded_at = {}, last_error = NULL
+         WHERE id = ?",
+        crate::db::now()
+    ))
+    .bind(sent.message_id)
+    .bind(&sent.file_id)
+    .bind(&sent.file_unique_id)
+    .bind(id)
+    .execute(db)
+    .await;
+}
+
+/// Records a failure and decides between retry and parking.
+pub async fn mark_failed(db: &DbPool, id: i64, error: &str) {
+    let _ = sqlx::query(
+        "UPDATE backup_items
+         SET attempts = attempts + 1, last_error = ?,
+             status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END
+         WHERE id = ?",
+    )
+    .bind(error)
+    .bind(MAX_ATTEMPTS)
+    .bind(id)
+    .execute(db)
+    .await;
+}
+
+/// A non-retryable failure (bad token, wrong chat, rejected file): park it
+/// immediately instead of retrying five times.
+pub async fn mark_failed_permanently(db: &DbPool, id: i64, error: &str) {
+    let _ = sqlx::query(
+        "UPDATE backup_items SET attempts = attempts + 1, last_error = ?, status = 'failed' WHERE id = ?",
+    )
+    .bind(error)
+    .bind(id)
+    .execute(db)
+    .await;
+}
+
+pub async fn retry_failed(db: &DbPool) -> u64 {
+    sqlx::query(
+        "UPDATE backup_items SET status = 'pending', attempts = 0, last_error = NULL
+         WHERE destination = 'telegram' AND status = 'failed'",
+    )
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected())
+    .unwrap_or(0)
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct BackupStatus {
+    pub pending: i64,
+    pub uploaded: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub bytes_uploaded: i64,
+    pub last_error: Option<String>,
+}
+
+pub async fn backup_status(db: &DbPool) -> BackupStatus {
+    let mut status = BackupStatus::default();
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT status, COUNT(*), COALESCE(SUM(file_size), 0)
+         FROM backup_items WHERE destination = 'telegram'
+         GROUP BY status",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for (state, count, bytes) in rows {
+        match state.as_str() {
+            "pending" | "uploading" => status.pending += count,
+            "uploaded" | "verified" => {
+                status.uploaded += count;
+                status.bytes_uploaded += bytes;
+            }
+            "failed" => status.failed += count,
+            "skipped" => status.skipped += count,
+            _ => {}
+        }
+    }
+    status.last_error = sqlx::query_scalar(
+        "SELECT last_error FROM backup_items
+         WHERE destination = 'telegram' AND last_error IS NOT NULL
+         ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_cover_the_file_exactly_once() {
+        for size in [0u64, 1, 19, 20, 21, 40, 41, 25 * 1024 * 1024] {
+            let parts = plan_parts(size, 20);
+            let covered: u64 = parts.iter().map(|(_, length)| length).sum();
+            assert_eq!(covered, size, "size {size} must be fully covered");
+            assert!(parts.iter().all(|(_, length)| *length <= 20));
+        }
+        assert_eq!(plan_parts(41, 20), vec![(0, 14), (14, 14), (28, 13)]);
+    }
+
+    #[test]
+    fn part_span_matches_the_plan() {
+        let size = 25 * 1024 * 1024;
+        let plan = plan_parts(size, 20 * 1024 * 1024);
+        let total = plan.len() as i64;
+        for (index, expected) in plan.into_iter().enumerate() {
+            assert_eq!(part_span(size, total, index as i64), expected);
+        }
+    }
+
+    #[test]
+    fn zero_size_is_one_empty_part() {
+        assert_eq!(plan_parts(0, 20), vec![(0, 0)]);
+    }
+
+    #[test]
+    fn manifest_roundtrips_and_fits_a_caption() {
+        let item = QueuedItem {
+            id: 1,
+            path: "/tmp/a.jpg".into(),
+            file_name: "x".repeat(400),
+            mime_type: Some("image/jpeg".into()),
+            file_size: 1234,
+            part_index: 0,
+            part_total: 2,
+            content_sha256: "a".repeat(64),
+        };
+        let caption = PartManifest::for_item(&item).to_caption();
+        assert!(caption.chars().count() <= 1024);
+        let json = caption.trim_start_matches("prism-backup ");
+        let parsed: PartManifest = serde_json::from_str(json).expect("manifest stays valid JSON");
+        assert_eq!(parsed.sha256, item.content_sha256);
+        assert_eq!(parsed.parts, 2);
+    }
+
+    #[test]
+    fn config_ready_requires_enable_token_and_chat() {
+        let mut config = TelegramBackupConfig {
+            enabled: true,
+            chat_id: "-1001".into(),
+            bot_token: Some("token".into()),
+            max_upload_mb: 20,
+            include_videos: true,
+        };
+        assert!(config.is_ready());
+        config.enabled = false;
+        assert!(!config.is_ready());
+    }
+}

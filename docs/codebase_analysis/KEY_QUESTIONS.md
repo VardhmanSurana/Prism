@@ -1,5 +1,7 @@
 # Prism Architectural Decisions & Operations Q&A
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: KEY_QUESTIONS.md  
 > **Module**: System Architecture, Security & Trade-Offs  
 > **Methodology**: `.agents/skills/codebase-analysis-skill` Phase 6  
@@ -51,7 +53,7 @@ A multimedia workstation requires high-throughput write performance during batch
 
 ### Technical Decision
 Prism uses SQLite with Write-Ahead Logging (`WAL`), `PRAGMA synchronous = NORMAL`, and foreign keys enabled.
-- [VERIFY: backend_rust/src/db.rs:24-35] - SQLite connection options and PRAGMA configurations.
+- [VERIFY: backend_rust/src/db.rs:274-285] - SQLite connection options and PRAGMA configurations.
 
 ### Comparative Evaluation
 
@@ -72,7 +74,7 @@ Semantic vector embeddings excel at abstract conceptual queries ("dogs playing i
 Prism implements a **Dual-Track Fused Search Pipeline** (`fused_search`):
 1. **Track A**: Dense 768-dimensional SigLIP2 vector retrieval with dot-product scoring and threshold filtering ($\tau = 0.15$).
 2. **Track B**: Lexical fallback executing multi-column SQL `LIKE` matching with wildcards across `ai_summary`, `caption`, `auto_tags`, and `ocr_text`.
-- [VERIFY: backend_rust/src/routes/utilities.rs:750-860] - `fused_search` implementation.
+- [VERIFY: backend_rust/src/routes/utilities.rs:401-511] - `fused_search` implementation.
 
 ### Practical Impact
 When a user searches for `"passport"`, vector search discovers photos of booklets and identification documents. If the user searches for a specific number `"A9284102"`, the OCR text fallback instantly retrieves the exact scanned document.
@@ -88,7 +90,7 @@ Running multi-stage vision models (SigLIP2, ArcFace, Florence-2, PP-OCRv4) on 10
 The `JobScheduler` polls the host environment before processing every task:
 1. **CPU Load Barrier**: If global CPU utilization $> 85.0\%$, the worker sleeps for 10 seconds.
 2. **Battery Discharge Barrier**: If the device is discharging from battery and capacity $< 20\%$, the worker suspends all processing for 30 seconds.
-- [VERIFY: backend_rust/src/services/worker.rs:32-35] - Threshold constants.
+- [VERIFY: backend_rust/src/services/worker.rs:33-36] - Threshold constants.
 - [VERIFY: backend_rust/src/services/worker.rs:125-140] - Linux power supply parser.
 - [VERIFY: backend_rust/src/services/worker.rs:298-308] - Throttling barrier.
 
@@ -102,7 +104,7 @@ Desktop computers can experience sudden shutdowns, dead batteries, or SIGKILL te
 ### Technical Decision
 Prism implements multi-layer crash recovery:
 1. **Directory Scans for Interrupted Operations**: On startup, `recover_interrupted_operations` traverses `uploads/` and `thumbnails/`, identifying `.prism_backup` files and restoring them while purging stale lock files.
-   - [VERIFY: backend_rust/src/main.rs:176-231]
+   - [VERIFY: backend_rust/src/main.rs:176-231 (removed)]
 2. **Interrupted Job Reset**: Any background job found in `status = 'processing'` upon server boot is reset to `'pending'` with `last_error = 'Interrupted by restart'`.
    - [VERIFY: backend_rust/src/services/worker.rs:475]
 3. **Stage-Aware Resume DAG**: Completed stages (e.g. SigLIP2 embedding already written) are never recomputed; the scheduler resumes at the next uncompleted stage.
@@ -134,7 +136,7 @@ Serializing 768-dimensional float vectors to JSON and re-parsing them during sea
 ### Technical Decision
 Prism persists vectors as raw 3072-byte little-endian IEEE 754 binary blobs (`embedding_blob BLOB`). During retrieval:
 ```rust
-// [VERIFY: backend_rust/src/services/agent_search.rs:36-40]
+// [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
 if (blob.as_ptr() as usize) % std::mem::align_of::<f32>() == 0 {
     let floats: &[f32] = unsafe {
         std::slice::from_raw_parts(blob.as_ptr() as *const f32, query.len())
@@ -154,9 +156,9 @@ When users share photo links on a local network, private metadata (GPS coordinat
 ### Technical Decision
 Prism's `shares` subsystem provides granular cryptographic sanitization:
 1. **Opaque Tokens**: Cryptographically random UUID tokens with optional Argon2id password protection.
-   - [VERIFY: backend_rust/src/db.rs:252-255]
+   - [VERIFY: backend_rust/src/db.rs:252-255 (removed)]
 2. **Dynamic On-the-Fly Sanitization**: When `hide_exif = 1` or `hide_gps = 1`, the backend strips EXIF tags and GPS latitude/longitude directly from the outgoing byte stream.
-   - [VERIFY: backend_rust/src/db.rs:259-260]
+   - [VERIFY: backend_rust/src/db.rs:259-260 (removed)]
 
 ---
 
@@ -168,8 +170,8 @@ Video editing transformations (zoom, pan, rotation, opacity, volume) require nat
 ### Technical Decision
 Prism implements cubic Bézier interpolation parameterization:
 $$\mathbf{B}(u) = (1-u)^3 \mathbf{P}_0 + 3(1-u)^2 u \mathbf{P}_1 + 3(1-u) u^2 \mathbf{P}_2 + u^3 \mathbf{P}_3, \quad u \in [0, 1]$$
-- [VERIFY: frontend/types/nle.ts:50-55] - `BezierCP` definition (`x1, y1, x2, y2`).
-- [VERIFY: frontend/types/nle.ts:57-62] - `Keyframe` struct.
+- [VERIFY: frontend/types/nle.ts:50-55 (removed)] - `BezierCP` definition (`x1, y1, x2, y2`).
+- [VERIFY: frontend/types/nle.ts:57-62 (removed)] - `Keyframe` struct.
 
 Given normalized time progress $s$, Prism uses Newton-Raphson iteration to solve $x(u) - s = 0$ in 3 to 5 steps, evaluating $y(u^*)$ to determine the exact eased value.
 
@@ -185,7 +187,7 @@ Prism uses gradient-based Difference Hashing (`dHash`):
 1. Scales to $9 \times 8$ grayscale.
 2. Compares adjacent horizontal pixels to construct a 64-bit gradient bitvector.
 3. Calculates Hamming distance via single-cycle hardware `POPCNT`:
-   - [VERIFY: backend_rust/src/routes/utilities.rs:500-503]
+   - [VERIFY: backend_rust/src/routes/utilities.rs:799-802]
 4. Enforces a strict threshold $\text{dist} \le 5$ (only photos differing by $\le 7.8\%$ of spatial gradients are grouped).
 
 ---
@@ -197,8 +199,8 @@ Users can interact with Prism through natural language ("find pictures of my dog
 
 ### Technical Decision
 Prism integrates with a local GGUF model via an in-process llama-server:
-- [VERIFY: backend_rust/src/main.rs:72-73] - `LlmServer` and `MlClient` initialization.
-- [VERIFY: backend_rust/src/routes/agent.rs:34] - Agent conversational session routing.
+- [VERIFY: backend_rust/src/main.rs:71-72] - `LlmServer` and `MlClient` initialization.
+- [VERIFY: backend_rust/src/routes/agent.rs (removed)] - Agent conversational session routing.
 The agent operates via structured JSON tool-calling, querying `fused_search`, filtering by date/location, and updating albums through verified internal Rust APIs.
 
 ---
@@ -210,5 +212,5 @@ The agent operates via structured JSON tool-calling, querying `fused_search`, fi
 | **ONNX Model Not Found** | User has not downloaded AI model pack | Graceful bypass: `is_available()` returns false; scheduler skips stage without crashing. | `backend_rust/src/services/analyzers/ocr_bbox.rs:46-52` |
 | **High CPU Contention** | User launched 3D game or video render | Hardware monitor detects CPU $> 85\%$, suspends worker loop for 10s backoff. | `backend_rust/src/services/worker.rs:301-303` |
 | **Battery Depletion** | Laptop disconnected from AC charger | Detects battery discharging and $< 20\%$, sleeps 30s to preserve device power. | `backend_rust/src/services/worker.rs:304-306` |
-| **Process Termination / Crash** | Sudden power cutoff or SIGKILL | Startup recovery resets `processing` jobs to `pending` and restores backup files. | `backend_rust/src/main.rs:176-231`, `worker.rs:475` |
-| **Corrupted Media File** | Truncated JPEG or unsupported codec | Magic byte sniffing via `image::guess_format` catches errors gracefully, returning HTTP 400. | `backend_rust/src/services/siglip.rs:71-74` |
+| **Process Termination / Crash** | Sudden power cutoff or SIGKILL | Startup recovery resets `processing` jobs to `pending` and restores backup files. | `backend_rust/src/main.rs:176-231 (removed)`, `worker.rs:475` |
+| **Corrupted Media File** | Truncated JPEG or unsupported codec | Magic byte sniffing via `image::guess_format` catches errors gracefully, returning HTTP 400. | `backend_rust/src/services/siglip.rs:81-84` |

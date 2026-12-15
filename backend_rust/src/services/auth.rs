@@ -291,12 +291,15 @@ pub async fn all_users(pool: &SqlitePool) -> Vec<UserRecord> {
 
 pub async fn set_password(pool: &SqlitePool, user_id: i64, password: &str) -> Result<(), String> {
     let hash = hash_password(password)?;
-    sqlx::query("UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .bind(&hash)
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::query(&format!(
+        "UPDATE users SET password_hash = ?, updated_at = {} WHERE id = ?",
+        crate::db::now()
+    ))
+    .bind(&hash)
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

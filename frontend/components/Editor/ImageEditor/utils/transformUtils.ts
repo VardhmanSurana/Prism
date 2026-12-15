@@ -8,8 +8,78 @@ import type { CropNormalizedRect } from '../CanvasArea/overlays/CropOverlay';
 export function computeStraightenScale(angleDeg: number, width: number, height: number): number {
   const rad = (Math.abs(angleDeg) * Math.PI) / 180;
   if (rad === 0 || width <= 0 || height <= 0) return 1;
-  const scale = computeStraightenScale(angleDeg, width, height);
-  return scale;
+  // Cover the w×h frame with the rotated image: the rotated bounding box is
+  // (w·cos + h·sin) × (w·sin + h·cos), so the worst axis decides the scale.
+  const ratio = Math.max(width / height, height / width);
+  return Math.cos(rad) + ratio * Math.sin(rad);
+}
+
+/// Normalises any angle to 0/90/180/270.
+export function normalizeRotation(rotation: number): number {
+  return ((Math.round(rotation) % 360) + 360) % 360;
+}
+
+export const ROTATION_ANIMATION_MS = 260;
+export const ROTATION_ANIMATION_TRANSITION = `transform ${ROTATION_ANIMATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+
+/// Shortest signed angular delta in [-180, 180) from `fromDeg` to `toDeg`.
+export function shortestRotationDelta(fromDeg: number, toDeg: number): number {
+  return ((toDeg - fromDeg + 540) % 360) - 180;
+}
+
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/// True when width and height swap under this rotation.
+export function isQuarterTurn(rotation: number): boolean {
+  const r = normalizeRotation(rotation);
+  return r === 90 || r === 270;
+}
+
+/// The image's on-screen size once rotation is applied.
+export function rotatedDimensions(
+  width: number,
+  height: number,
+  rotation: number,
+): { width: number; height: number } {
+  return isQuarterTurn(rotation) ? { width: height, height: width } : { width, height };
+}
+
+/**
+ * Rotates a normalized rect together with the image, so a selection keeps
+ * covering the same content after a quarter turn.
+ */
+export function rotateNormalizedRect(
+  rect: CropNormalizedRect,
+  degree: number,
+): CropNormalizedRect {
+  const { x, y, width: w, height: h } = rect;
+  let next: CropNormalizedRect;
+  switch (normalizeRotation(degree)) {
+    case 90:
+      next = { x: 1 - y - h, y: x, width: h, height: w };
+      break;
+    case 180:
+      next = { x: 1 - x - w, y: 1 - y - h, width: w, height: h };
+      break;
+    case 270:
+      next = { x: y, y: 1 - x - w, width: h, height: w };
+      break;
+    default:
+      return rect;
+  }
+  const clamp = (v: number) => Math.min(1, Math.max(0, v));
+  return {
+    x: clamp(next.x),
+    y: clamp(next.y),
+    width: clamp(next.width),
+    height: clamp(next.height),
+  };
 }
 
 // Lightweight pub/sub so StraightenRuler can drive LivePreviewCanvas at 60/120fps

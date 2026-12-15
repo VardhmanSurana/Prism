@@ -168,7 +168,10 @@ pub async fn process_motion_and_live_photo(
         // 3. A `.mov` was uploaded after its still photo — link it to the matching still image
         let like_pattern = format!("{}.%", stem);
         if let Ok(Some((still_id,))) = sqlx::query_as::<_, (i64,)>(
-            "SELECT id FROM photos WHERE LOWER(filename) LIKE ? AND file_type = 'image' AND COALESCE(is_motion_photo, 0) = 0 AND is_trash = 0 LIMIT 1",
+            &format!(
+        "SELECT id FROM photos WHERE LOWER(filename) {} ? AND file_type = 'image' AND COALESCE(is_motion_photo, 0) = 0 AND is_trash = 0 LIMIT 1",
+        crate::db::like()
+    ),
         )
         .bind(&like_pattern)
         .fetch_optional(db)

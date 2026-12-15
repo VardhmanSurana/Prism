@@ -6,8 +6,12 @@ Prism uses SQLite with WAL mode and FTS5 for full-text search. This document des
 
 - **Engine**: SQLite 3.x
 - **Mode**: Write-Ahead Logging (WAL) for concurrent read/write
-- **Search**: FTS5 for full-text search
-- **Location**: `backend_rust/prism.db`
+- **Search**: FTS5 with the `trigram` tokenizer for full-text search
+- **Location**: `prism.db` in the backend's working directory (normally `backend_rust/prism.db` when started by the run scripts), overridable with `DATABASE_URL`
+- **Schema version**: `PRAGMA user_version = 5` (`CURRENT_SCHEMA_VERSION` in `backend_rust/src/db.rs`)
+- **Connection pragmas** (`backend_rust/src/db/backend.rs::sqlite_connect_options`, applied in `backend_rust/src/db.rs::init_db`): `journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 10s`, `cache_size = -131072` (128 MiB), `mmap_size = 268435456` (256 MiB), `temp_store = MEMORY`, pool of 10 connections
+- **Write transactions**: use `backend_rust/src/db/backend.rs::Db::begin_write` (`BEGIN IMMEDIATE`), not `pool.begin()`. A deferred `BEGIN` that reads and then writes must upgrade its lock mid-transaction and fails immediately with `SQLITE_BUSY` if another writer committed in between; `BEGIN IMMEDIATE` takes the writer slot up front so concurrent writers (parallel worker jobs, API handlers) queue on the busy timeout instead.
+- **Backend seam**: `AppState.db` is `backend_rust/src/db/backend.rs::Db`, a newtype over the SQLite pool that derefs to it and implements `sqlx::Executor` for `&Db`, so existing `sqlx::query(..).fetch_all(&state.db)` call sites are unchanged. `Stmt`/`Bind`/`Row` are the portable statement and row adapters, and `backend_rust/src/db/dialect.rs::Dialect` names every SQLite-specific SQL construct (the audit list for a future Postgres backend) so they can be translated in one place. SQLite remains the only supported backend.
 
 ## Tables
 
@@ -17,13 +21,13 @@ Main table storing photo and video metadata.
 ```sql
 CREATE TABLE photos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    uuid TEXT UNIQUE NOT NULL,
+    uuid TEXT UNIQUE,
     filename TEXT NOT NULL,
     path TEXT NOT NULL,
     url TEXT,
-    width INTEGER,
-    height INTEGER,
-    aspect_ratio REAL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    aspect_ratio REAL NOT NULL,
     hash TEXT,
     phash TEXT,
     caption TEXT,
@@ -32,39 +36,47 @@ CREATE TABLE photos (
     country TEXT,
     latitude REAL,
     longitude REAL,
-    date TEXT,
-    date_taken TEXT,
-    is_favorite BOOLEAN DEFAULT FALSE,
-    is_locked BOOLEAN DEFAULT FALSE,
-    is_trash BOOLEAN DEFAULT FALSE,
-    mime_type TEXT,
-    file_type TEXT,  -- 'image' or 'video'
-    duration REAL,   -- video duration in seconds
-    fps REAL,        -- video fps
-    codec TEXT,      -- video codec
-    audio_codec TEXT,-- audio codec
+    location TEXT,
+    date DATETIME,
+    date_taken DATETIME,
+    upload_date DATETIME,
+    is_favorite BOOLEAN DEFAULT 0,
+    is_locked BOOLEAN DEFAULT 0,
+    is_trash BOOLEAN DEFAULT 0,
+    mime_type TEXT DEFAULT 'image/jpeg',
+    file_type TEXT DEFAULT 'image',  -- 'image' or 'video'
+    device_id TEXT,
+    is_external BOOLEAN DEFAULT 0,
     ai_summary TEXT,
     auto_tags TEXT,  -- JSON array
-    embedding TEXT,  -- JSON float array (SigLIP2)
+    embedding_blob BLOB,  -- packed f32 array (SigLIP2)
     ocr_text TEXT,
     adjustments_json TEXT,  -- non-destructive edit adjustments
     blur_score REAL,
-    content_type TEXT,  -- 'photo', 'screenshot', 'document'
+    file_size INTEGER,
+    content_type TEXT DEFAULT 'photo',  -- 'photo', 'screenshot', 'document'
     exif_make TEXT,
     exif_model TEXT,
     exif_focal_length REAL,
     exif_iso INTEGER,
-    rotation INTEGER,
-    device_id TEXT,
-    is_external BOOLEAN DEFAULT FALSE,
-    video_faces_scanned BOOLEAN DEFAULT FALSE,
+    duration REAL,   -- video duration in seconds
+    fps REAL,        -- video fps
+    codec TEXT,      -- video codec
+    audio_codec TEXT,-- audio codec
+    rotation INTEGER DEFAULT 0,
+    video_faces_scanned BOOLEAN DEFAULT 0,
     animated_url TEXT,
-    event_id INTEGER,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (event_id) REFERENCES events(id)
+    event_id INTEGER
 );
 ```
+
+`create_tables` then adds further columns to existing databases with
+`ALTER TABLE photos ADD COLUMN`: `ocr_bboxes`, `ocr_attempted_at`, `cull_status`
+(`DEFAULT 'unflagged'`), `rating` (`DEFAULT 0`), `burst_group_id`, `missing_since`,
+`last_verified`, `is_motion_photo`, `motion_video_path`, and `is_live_video`.
+
+`embedding_blob` replaced the legacy JSON `embedding TEXT` column: migration 4
+packs the old JSON payload into the blob and then drops `embedding`.
 
 ### albums
 Album definitions.
@@ -72,16 +84,14 @@ Album definitions.
 ```sql
 CREATE TABLE albums (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    uuid TEXT UNIQUE NOT NULL,
+    uuid TEXT UNIQUE,
     name TEXT NOT NULL,
     type TEXT NOT NULL,  -- 'places', 'memories', 'people', 'custom', 'smart'
-    is_smart BOOLEAN DEFAULT FALSE,
+    is_smart BOOLEAN DEFAULT 0,
     smart_type TEXT,  -- 'screenshots', 'documents', 'places'
     cover_url TEXT,
     photo_count INTEGER DEFAULT 0,
-    metadata_json TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    metadata_json TEXT
 );
 ```
 
@@ -92,9 +102,7 @@ Many-to-many relationship between photos and albums.
 CREATE TABLE photo_albums (
     photo_id INTEGER NOT NULL,
     album_id INTEGER NOT NULL,
-    PRIMARY KEY (photo_id, album_id),
-    FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE,
-    FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE
+    PRIMARY KEY (photo_id, album_id)
 );
 ```
 
@@ -104,12 +112,10 @@ Identified people in photos.
 ```sql
 CREATE TABLE people (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    uuid TEXT UNIQUE NOT NULL,
+    uuid TEXT UNIQUE,
     name TEXT NOT NULL,
     cover_face_thumbnail TEXT,
-    face_embedding TEXT,  -- JSON float array
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    face_embedding TEXT  -- JSON float array
 );
 ```
 
@@ -120,11 +126,9 @@ Many-to-many relationship between photos and people.
 CREATE TABLE photo_people (
     photo_id INTEGER NOT NULL,
     person_id INTEGER NOT NULL,
-    confidence REAL,
+    confidence REAL DEFAULT 1.0,
     face_box_json TEXT,  -- JSON bounding box
-    PRIMARY KEY (photo_id, person_id),
-    FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE,
-    FOREIGN KEY (person_id) REFERENCES people(id) ON DELETE CASCADE
+    PRIMARY KEY (photo_id, person_id)
 );
 ```
 
@@ -135,12 +139,18 @@ Detected face data.
 CREATE TABLE faces (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     photo_id INTEGER NOT NULL,
-    confidence REAL,
+    person_id INTEGER,
+    confidence REAL DEFAULT 1.0,
     box_json TEXT,  -- JSON bounding box [x, y, w, h]
     embedding_json TEXT,  -- JSON embedding array (512-d)
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    rejected INTEGER NOT NULL DEFAULT 0,  -- false-positive tombstone
     FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE
 );
+```
+
+`person_id` and `rejected` are added by `ALTER TABLE` migrations. A rejected
+face keeps its row so the photo is not re-scanned, but clustering skips it.
 ```
 
 ### background_jobs
@@ -149,14 +159,21 @@ Background processing jobs.
 ```sql
 CREATE TABLE background_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    photo_id INTEGER NOT NULL,
-    job_type TEXT NOT NULL,  -- 'sequential_analysis'
-    status TEXT NOT NULL,    -- 'pending', 'processing', 'completed', 'failed'
+    photo_id INTEGER,  -- nullable: jobs can be library-wide
+    job_type TEXT NOT NULL DEFAULT 'sequential_analysis',
+    title TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',  -- 'pending', 'processing', 'completed', 'failed'
+    priority INTEGER DEFAULT 0,
     current_stage TEXT,
     stage_progress TEXT,     -- JSON progress data
+    progress_pct REAL DEFAULT 0.0,
+    total_items INTEGER DEFAULT 1,
+    processed_items INTEGER DEFAULT 0,
+    metadata_json TEXT,
     attempt_count INTEGER DEFAULT 0,
     last_error TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    next_attempt_at TEXT,  -- retry backoff; NULL means immediately runnable
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE
 );
@@ -170,16 +187,14 @@ touch `is_auto = 0` rows. `event_type` is `'trip'` (several days) or `'day'`.
 ```sql
 CREATE TABLE events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT,
-    event_type TEXT,  -- 'trip', etc.
+    title TEXT NOT NULL,
+    event_type TEXT DEFAULT 'trip',  -- 'trip' or 'day'
     start_date DATETIME,
     end_date DATETIME,
     location TEXT,
     cover_photo_id INTEGER,
     summary TEXT,
-    is_auto BOOLEAN DEFAULT 0,  -- schema v2
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (cover_photo_id) REFERENCES photos(id)
+    is_auto BOOLEAN DEFAULT 0  -- schema v2
 );
 ```
 
@@ -218,47 +233,153 @@ Video editor project state.
 ```sql
 CREATE TABLE video_projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    uuid TEXT UNIQUE NOT NULL,
-    name TEXT NOT NULL,
+    uuid TEXT UNIQUE,
+    name TEXT NOT NULL DEFAULT 'Untitled Edit',
     cover_photo_id INTEGER,
     width INTEGER DEFAULT 1920,
     height INTEGER DEFAULT 1080,
     fps INTEGER DEFAULT 30,
+    status TEXT DEFAULT 'draft',
     project_json TEXT,  -- JSON blob containing full timeline state
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (cover_photo_id) REFERENCES photos(id)
+    created_at DATETIME,
+    updated_at DATETIME
 );
 ```
 
-### agent_sessions
-AI agent chat sessions.
+### pending_faces
+Detected faces waiting to be matched to a person. `match_score` is the best
+candidate similarity; a worker resolves the row into `faces`/`photo_people`.
 
 ```sql
-CREATE TABLE agent_sessions (
+CREATE TABLE pending_faces (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    uuid TEXT UNIQUE NOT NULL,
-    title TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    photo_id INTEGER NOT NULL,
+    person_id INTEGER,
+    face_embedding TEXT,  -- JSON float array
+    match_score REAL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 ```
 
-### agent_messages
-AI agent chat messages.
+### external_locations
+Locations outside the managed library (mounted drives, network shares) that the
+importer can scan. `provider` is `'local_path'` for a plain filesystem mount.
 
 ```sql
-CREATE TABLE agent_messages (
+CREATE TABLE external_locations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL,
-    role TEXT NOT NULL,  -- 'user' or 'assistant'
-    content TEXT,
-    photos_json TEXT,   -- JSON array of photos in result
-    plan_json TEXT,     -- Execution plan JSON
-    tools_json TEXT,    -- Tool calls JSON
-    attached_image_json TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (session_id) REFERENCES agent_sessions(uuid) ON DELETE CASCADE
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'local_path',
+    mount_path TEXT,
+    enabled BOOLEAN DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### sync_peers
+Devices paired for multi-device sync. `peer_id` is the primary key (no numeric id).
+
+```sql
+CREATE TABLE sync_peers (
+    peer_id TEXT PRIMARY KEY,
+    hostname TEXT,
+    device_type TEXT,
+    paired_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    status TEXT DEFAULT 'paired'
+);
+```
+
+### shares
+Public share links for a photo, album or other resource. `share_token` is the
+unguessable URL segment; `password_hash`, `expires_at` and `max_downloads` gate
+access, and the `hide_*` flags strip metadata from what the link serves.
+
+```sql
+CREATE TABLE shares (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    share_token TEXT UNIQUE NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    password_hash TEXT,
+    expires_at DATETIME,
+    max_downloads INTEGER,
+    download_count INTEGER DEFAULT 0,
+    hide_exif BOOLEAN DEFAULT 0,
+    hide_gps BOOLEAN DEFAULT 0,
+    download_original BOOLEAN DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### webhooks
+Outgoing webhook endpoints. `events` is a comma-separated event filter (default
+`'*'`), `secret` signs the payload, and `enabled` toggles delivery.
+
+```sql
+CREATE TABLE webhooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    events TEXT NOT NULL DEFAULT '*',
+    secret TEXT,
+    enabled BOOLEAN DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### library_backups
+Backups produced by the backup/restore utilities, with the result of the
+integrity check run on each.
+
+```sql
+CREATE TABLE library_backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size_bytes INTEGER DEFAULT 0,
+    integrity_status TEXT DEFAULT 'ok',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### backup_items (schema v5)
+Durable upload queue for the opt-in Telegram backup (`Migration version 5,
+telegram_backup_queue`). One row per uploaded part; parts of one file share
+`content_sha256` and are reassembled in `part_index` order on restore. The
+unique key is `(destination, content_sha256, part_index)`.
+
+```sql
+CREATE TABLE backup_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    destination TEXT NOT NULL DEFAULT 'telegram',
+    photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+    content_sha256 TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    mime_type TEXT,
+    file_size INTEGER NOT NULL,
+    part_index INTEGER NOT NULL DEFAULT 0,
+    part_total INTEGER NOT NULL DEFAULT 1,
+    remote_message_id INTEGER,
+    remote_file_id TEXT,
+    remote_unique_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    uploaded_at DATETIME,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(destination, content_sha256, part_index)
+);
+```
+
+### schema_migrations
+Ledger of applied migration steps. The `baseline` row records the version
+produced by `create_tables`; each later entry is one named step from
+`MIGRATIONS`. `PRAGMA user_version` mirrors the highest applied version.
+
+```sql
+CREATE TABLE schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ```
 
@@ -320,12 +441,13 @@ Key-value settings store.
 ```sql
 CREATE TABLE settings (
     key TEXT PRIMARY KEY,
-    value TEXT
+    value TEXT NOT NULL
 );
 ```
 
-Auth-relevant keys: `auth_trust_loopback` (default on — the server's own machine needs no
-credential), `api_key_enabled`, and the vault-encrypted `api_key_value`.
+Auth-relevant keys: `auth_trust_loopback` (defaults to on when absent — the server's own
+machine needs no credential), `api_key_enabled`, and the vault-encrypted `api_key_value`
+(stored encrypted by the key vault, never plaintext).
 
 ### telemetry_events
 Usage analytics events (opt-in).
@@ -333,13 +455,13 @@ Usage analytics events (opt-in).
 ```sql
 CREATE TABLE telemetry_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    source TEXT,
+    source TEXT NOT NULL,
     session_id TEXT,
-    event_type TEXT,
+    event_type TEXT NOT NULL,
     component TEXT,
     action TEXT,
     metadata_json TEXT,
-    status TEXT,
+    status TEXT DEFAULT 'ok',
     duration_ms REAL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -348,20 +470,24 @@ CREATE TABLE telemetry_events (
 ## Full-Text Search (FTS5)
 
 ### photos_fts
-Full-text search index for photos.
+Full-text search index for photos. It is an external-content table (only the
+index is stored) and uses the `trigram` tokenizer, so substring matching works.
+Creation is best-effort: if SQLite is built without FTS5 the table is absent and
+the search route falls back to `LIKE` scans.
 
 ```sql
 CREATE VIRTUAL TABLE photos_fts USING fts5(
     filename,
     caption,
+    ai_summary,
+    auto_tags,
+    ocr_text,
     city,
     state,
     country,
-    ocr_text,
-    ai_summary,
-    auto_tags,
     content='photos',
-    content_rowid='id'
+    content_rowid='id',
+    tokenize='trigram'
 );
 ```
 
@@ -369,23 +495,30 @@ CREATE VIRTUAL TABLE photos_fts USING fts5(
 
 ```sql
 -- Keep FTS index in sync
-CREATE TRIGGER photos_ai AFTER INSERT ON photos BEGIN
-    INSERT INTO photos_fts(rowid, filename, caption, city, state, country, ocr_text, ai_summary, auto_tags)
-    VALUES (new.id, new.filename, new.caption, new.city, new.state, new.country, new.ocr_text, new.ai_summary, new.auto_tags);
+CREATE TRIGGER photos_fts_ai AFTER INSERT ON photos BEGIN
+    INSERT INTO photos_fts(rowid, filename, caption, ai_summary, auto_tags, ocr_text, city, state, country)
+    VALUES (new.id, new.filename, new.caption, new.ai_summary, new.auto_tags, new.ocr_text, new.city, new.state, new.country);
 END;
 
-CREATE TRIGGER photos_ad AFTER DELETE ON photos BEGIN
-    INSERT INTO photos_fts(photos_fts, rowid, filename, caption, city, state, country, ocr_text, ai_summary, auto_tags)
-    VALUES ('delete', old.id, old.filename, old.caption, old.city, old.state, old.country, old.ocr_text, old.ai_summary, old.auto_tags);
+CREATE TRIGGER photos_fts_ad AFTER DELETE ON photos BEGIN
+    INSERT INTO photos_fts(photos_fts, rowid, filename, caption, ai_summary, auto_tags, ocr_text, city, state, country)
+    VALUES ('delete', old.id, old.filename, old.caption, old.ai_summary, old.auto_tags, old.ocr_text, old.city, old.state, old.country);
 END;
 
-CREATE TRIGGER photos_au AFTER UPDATE ON photos BEGIN
-    INSERT INTO photos_fts(photos_fts, rowid, filename, caption, city, state, country, ocr_text, ai_summary, auto_tags)
-    VALUES ('delete', old.id, old.filename, old.caption, old.city, old.state, old.country, old.ocr_text, old.ai_summary, old.auto_tags);
-    INSERT INTO photos_fts(rowid, filename, caption, city, state, country, ocr_text, ai_summary, auto_tags)
-    VALUES (new.id, new.filename, new.caption, new.city, new.state, new.country, new.ocr_text, new.ai_summary, new.auto_tags);
+-- Scoped to the searchable columns: favourite/flag updates must not rewrite OCR text in the index.
+CREATE TRIGGER photos_fts_au AFTER UPDATE OF
+    filename, caption, ai_summary, auto_tags, ocr_text, city, state, country ON photos BEGIN
+    INSERT INTO photos_fts(photos_fts, rowid, filename, caption, ai_summary, auto_tags, ocr_text, city, state, country)
+    VALUES ('delete', old.id, old.filename, old.caption, old.ai_summary, old.auto_tags, old.ocr_text, old.city, old.state, old.country);
+    INSERT INTO photos_fts(rowid, filename, caption, ai_summary, auto_tags, ocr_text, city, state, country)
+    VALUES (new.id, new.filename, new.caption, new.ai_summary, new.auto_tags, new.ocr_text, new.city, new.state, new.country);
 END;
 ```
+
+The index is rebuilt from `photos` on first use if it is empty, and
+`services::db::heal_search_index` (run at boot) detects drift against the
+content table and rebuilds it, because a drifted index makes `DELETE FROM
+photos` fail with `SQLITE_CORRUPT`.
 
 ## Entity Relationships
 
@@ -398,47 +531,56 @@ predates it. No other table references `users`.
 
 ## Indexes
 
+All explicit indexes created in `backend_rust/src/db.rs`:
+
 ```sql
 -- Photo indexes
-CREATE INDEX idx_photos_uuid ON photos(uuid);
-CREATE INDEX idx_photos_date_taken ON photos(date_taken);
-CREATE INDEX idx_photos_is_favorite ON photos(is_favorite);
-CREATE INDEX idx_photos_is_locked ON photos(is_locked);
-CREATE INDEX idx_photos_is_trash ON photos(is_trash);
-CREATE INDEX idx_photos_file_type ON photos(file_type);
-CREATE INDEX idx_photos_event_id ON photos(event_id);
+CREATE INDEX idx_photos_listing ON photos(is_trash, is_locked, date_taken DESC, id DESC);
+CREATE INDEX idx_photos_path ON photos(path);
+CREATE INDEX idx_photos_phash ON photos(phash);
+CREATE INDEX idx_photos_hash ON photos(hash);
+CREATE INDEX idx_photos_event ON photos(event_id);
+CREATE INDEX idx_photos_cull_status ON photos(cull_status);
+CREATE INDEX idx_photos_burst_group ON photos(burst_group_id);
 
--- Album indexes
-CREATE INDEX idx_albums_uuid ON albums(uuid);
-CREATE INDEX idx_albums_type ON albums(type);
-CREATE INDEX idx_albums_is_smart ON albums(is_smart);
-
--- People indexes
-CREATE INDEX idx_people_uuid ON people(uuid);
+-- Relationship indexes
+CREATE INDEX idx_photo_albums_album ON photo_albums(album_id, photo_id);
+CREATE INDEX idx_photo_people_person ON photo_people(person_id, photo_id);
+CREATE INDEX idx_photo_categories_category ON photo_categories(category, photo_id);
 
 -- Face indexes
-CREATE INDEX idx_faces_photo_id ON faces(photo_id);
+CREATE INDEX idx_faces_photo ON faces(photo_id);
+CREATE INDEX idx_faces_person ON faces(person_id);
+CREATE INDEX idx_pending_faces_person ON pending_faces(person_id);
 
 -- Background job indexes
-CREATE INDEX idx_background_jobs_photo_id ON background_jobs(photo_id);
 CREATE INDEX idx_background_jobs_status ON background_jobs(status);
+CREATE INDEX idx_background_jobs_photo ON background_jobs(photo_id);
+CREATE INDEX idx_background_jobs_queue ON background_jobs(status, job_type, priority DESC, created_at ASC);
 
--- Video project indexes
-CREATE INDEX idx_video_projects_uuid ON video_projects(uuid);
-
--- Agent indexes
-CREATE INDEX idx_agent_sessions_uuid ON agent_sessions(uuid);
-CREATE INDEX idx_agent_messages_session_id ON agent_messages(session_id);
+-- Telegram backup queue indexes
+CREATE INDEX idx_backup_items_status ON backup_items(destination, status, id);
+CREATE INDEX idx_backup_items_photo ON backup_items(photo_id);
 
 -- Telemetry indexes
-CREATE INDEX idx_telemetry_events_created_at ON telemetry_events(created_at);
-CREATE INDEX idx_telemetry_events_event_type ON telemetry_events(event_type);
+CREATE INDEX idx_telemetry_created_at ON telemetry_events(created_at);
+CREATE INDEX idx_telemetry_status ON telemetry_events(status);
+CREATE INDEX idx_telemetry_session ON telemetry_events(session_id);
+
+-- User indexes
+CREATE INDEX idx_users_username ON users(username);
+CREATE INDEX idx_users_email ON users(email);
 
 -- Auth indexes
 -- token_hash is UNIQUE from the table definition: verifying a bearer token is one probe.
 CREATE INDEX idx_auth_sessions_user ON auth_sessions(user_id, revoked_at);
 CREATE INDEX idx_auth_sessions_expiry ON auth_sessions(expires_at);
 ```
+
+`UNIQUE` column constraints also create implicit indexes: `photos.uuid`,
+`albums.uuid`, `people.uuid`, `video_projects.uuid`, `users.uuid`,
+`users.username`, `users.email`, `auth_sessions.token_hash` and
+`shares.share_token`.
 
 ## Common Queries
 
@@ -476,37 +618,54 @@ WHERE f.photo_id = ?;
 ```
 
 ### Get Similar Photos (by embedding)
+Embeddings are stored as packed `f32` blobs in `photos.embedding_blob`; SQLite
+has no vector operator for them. Semantic search is served in-process by
+`services/vector_index.rs`, an HNSW index (cosine distance) over the
+non-trashed rows, so SQL is only used to select candidates:
+
 ```sql
--- Using cosine similarity (simplified)
-SELECT id, uuid, filename,
-       (1.0 - (embedding <=> ?)) as similarity
+SELECT id, uuid, filename
 FROM photos
-WHERE embedding IS NOT NULL
-ORDER BY similarity DESC
-LIMIT 10;
+WHERE is_trash = 0 AND embedding_blob IS NOT NULL;
 ```
 
 ## Migrations
 
-Migrations are handled in `backend_rust/src/db.rs` using SQLx's migration system. Each migration is a numbered SQL file in `backend_rust/migrations/`.
+There is no `backend_rust/migrations/` directory and no SQLx migration files.
+The schema lives inline in `backend_rust/src/db.rs`, which is the source of
+truth:
 
-### Creating a Migration
+- `create_tables` creates the baseline schema from scratch (`BASELINE_VERSION = 3`).
+- `CURRENT_SCHEMA_VERSION = 5` is the highest version this build understands.
+- `MIGRATIONS` (an append-only array of named steps) plus `run_migrations` apply
+  every later change, one transaction per step.
+- `schema_migrations` records each applied step (`version`, `name`, `applied_at`);
+  `PRAGMA user_version` mirrors the highest applied version.
+- A database newer than the build is refused rather than written by older code.
 
-```bash
-# Create new migration
-sqlx migrate add add_new_column
-```
+Steps must be idempotent (guarded creates, conditional backfills): a crash
+between committing the step and writing `user_version` replays it. Existing
+columns are also added with `ALTER TABLE ... ADD COLUMN` statements in
+`create_tables`, which are safe to re-run.
+
+### Adding a Migration
+
+1. Append a `Migration { version: CURRENT_SCHEMA_VERSION + 1, name, steps }`
+   entry to `MIGRATIONS` in `backend_rust/src/db.rs` (never edit or reorder a
+   shipped entry).
+2. Bump `CURRENT_SCHEMA_VERSION`.
+3. Add a test under `migration_tests` in the same file.
 
 ### Running Migrations
 
-Migrations run automatically on server startup.
+Migrations run automatically on server startup (`init_db` → `run_migrations`).
 
 ## Backup & Restore
 
 ### Backup
 ```bash
-# Using CLI
-prism utilities/backup/export
+# Via the REST API (SQLite VACUUM INTO, written to ./backups/)
+curl -X POST http://127.0.0.1:8269/api/v1/utilities/backup/export
 
 # Manual
 cp backend_rust/prism.db backup/prism_$(date +%Y%m%d).db
@@ -514,12 +673,16 @@ cp backend_rust/prism.db backup/prism_$(date +%Y%m%d).db
 
 ### Restore
 ```bash
-# Using CLI
-prism utilities/backup/restore
+# Via the REST API (refuses while background jobs are processing)
+curl -X POST http://127.0.0.1:8269/api/v1/utilities/backup/restore \
+  -H 'Content-Type: application/json' -d '{"filename":"prism_backup_YYYYMMDD_HHMMSS.db"}'
 
 # Manual
 cp backup/prism_20240115.db backend_rust/prism.db
 ```
+
+The API backup/restore endpoints are `POST /api/v1/utilities/backup/export`,
+`POST /api/v1/utilities/backup/restore` and `GET /api/v1/utilities/backup/list`.
 
 ## Performance Tips
 

@@ -348,8 +348,6 @@ mod tests {
 
     #[tokio::test]
     async fn begin_write_on_db_serializes_concurrent_writers() {
-        use sqlx::Connection as _;
-
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("begin.db").display());
         let db = connect_sqlite(&url).await.unwrap();

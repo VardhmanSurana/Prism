@@ -201,13 +201,14 @@ pub async fn tag_photo_face(
             eid
         } else {
             let new_person_uuid = uuid::Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO people (uuid, name, photo_count) VALUES (?, ?, 1)")
-                .bind(&new_person_uuid)
-                .bind(&name)
-                .execute(&state.db)
-                .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-                .last_insert_rowid()
+            let insert_result =
+                sqlx::query("INSERT INTO people (uuid, name, photo_count) VALUES (?, ?, 1)")
+                    .bind(&new_person_uuid)
+                    .bind(&name)
+                    .execute(&state.db)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            crate::db::last_insert_id(&insert_result)
         }
     };
 
@@ -215,7 +216,9 @@ pub async fn tag_photo_face(
         .face_box
         .unwrap_or_else(|| r#"{"x":0.25,"y":0.25,"w":0.5,"h":0.5}"#.to_string());
 
-    sqlx::query("INSERT OR REPLACE INTO photo_people (photo_id, person_id, confidence, face_box_json) VALUES (?, ?, 1.0, ?)")
+    sqlx::query(&crate::db::insert_replace(
+        "INSERT OR REPLACE INTO photo_people (photo_id, person_id, confidence, face_box_json) VALUES (?, ?, 1.0, ?)",
+    ))
         .bind(photo.id)
         .bind(pid)
         .bind(&fbox)

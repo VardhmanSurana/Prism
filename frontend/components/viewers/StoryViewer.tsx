@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, ChevronLeft, ChevronRight, MapPin, Calendar, Sparkles, Volume2, VolumeX } from 'lucide-react';
-import { resolveUrl } from '@/constants';
+import { X, ChevronLeft, ChevronRight, MapPin, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { photoSrc } from '@/constants';
 import { Photo } from '@/types';
 import { GlassMaterial } from '@/components/ui/GlassMaterial';
 import { PrismLogo } from '@/components/ui/PrismLogo';
@@ -79,9 +79,9 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({ highlight, onClose }) 
    * handlePrev - Handles prev.
    */
   const handlePrev = useCallback(() => {
-    if (currentIndex > 0) {
-      setCurrentIndex(prev => prev - 1);
-    }
+    // Functional update: the guard must read the latest index, not the one from
+    // the render that created this callback.
+    setCurrentIndex(prev => (prev > 0 ? prev - 1 : 0));
   }, []);
 
   useEffect(() => {
@@ -137,8 +137,9 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({ highlight, onClose }) 
             className="space-y-4"
           >
             <img
-              src={resolveUrl(currentPhoto.url)}
-              alt="blur background"
+              src={photoSrc(currentPhoto, 640)}
+              alt=""
+              aria-hidden
               className="w-full h-full object-cover scale-110 blur-[100px]"
             />
           </motion.div>
@@ -156,8 +157,9 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({ highlight, onClose }) 
             className="relative w-full h-full flex items-center justify-center"
           >
             <img
-              src={resolveUrl(currentPhoto.url)}
-              alt={currentPhoto.caption || "Story image"}
+              src={photoSrc(currentPhoto, 2048)}
+              alt={currentPhoto.caption || 'Story image'}
+              draggable={false}
               className="max-h-full max-w-full object-contain rounded-lg shadow-[0_0_50px_rgba(0,0,0,0.5)]"
             />
           </motion.div>
@@ -168,14 +170,20 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({ highlight, onClose }) 
         <div className="flex gap-2 w-full">
           {photos.map((_, index) => (
             <div key={index} className="flex-1 h-[2px] bg-white/10 rounded-full overflow-hidden">
-              <motion.div
-                className="h-full bg-primary shadow-[0_0_8px_rgba(var(--color-primary),0.6)]"
-                initial={false}
-                animate={{
-                  width: index < currentIndex ? '100%' : index === currentIndex ? '100%' : '0%'
-                }}
-                transition={index === currentIndex ? { duration: SLIDE_DURATION / 1000, ease: 'linear' } : { duration: 0.3 }}
-              />
+              {index === currentIndex ? (
+                <motion.div
+                  key={`progress-${currentIndex}`}
+                  className="h-full bg-primary shadow-[0_0_8px_rgba(var(--color-primary),0.6)]"
+                  initial={{ width: '0%' }}
+                  animate={{ width: '100%' }}
+                  transition={{ duration: SLIDE_DURATION / 1000, ease: 'linear' }}
+                />
+              ) : (
+                <div
+                  className="h-full bg-primary shadow-[0_0_8px_rgba(var(--color-primary),0.6)]"
+                  style={{ width: index < currentIndex ? '100%' : '0%' }}
+                />
+              )}
             </div>
           ))}
         </div>

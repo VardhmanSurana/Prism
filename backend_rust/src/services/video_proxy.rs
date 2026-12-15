@@ -903,15 +903,16 @@ pub fn spawn_proxy_prewarm_loop(
 
 async fn run_prewarm_pass(db: &crate::db::DbPool, worker: &crate::services::worker::WorkerState) {
     // Step 1: Backfill metadata for any videos missing `codec` or `duration`.
-    let unprobed: Vec<(i64, String)> = sqlx::query_as(
+    let unprobed: Vec<(i64, String)> = sqlx::query_as(&format!(
         "SELECT id, path FROM photos \
          WHERE is_trash = 0 AND is_locked = 0 \
-           AND (file_type = 'video' OR mime_type LIKE 'video/%') \
+           AND (file_type = 'video' OR mime_type {} 'video/%') \
            AND COALESCE(is_live_video, 0) = 0 \
            AND (codec IS NULL OR codec = '' OR duration IS NULL) \
          ORDER BY date_taken DESC, id DESC \
          LIMIT 200",
-    )
+        crate::db::like()
+    ))
     .fetch_all(db)
     .await
     .unwrap_or_default();
@@ -932,13 +933,14 @@ async fn run_prewarm_pass(db: &crate::db::DbPool, worker: &crate::services::work
         return;
     }
 
-    let rows: Vec<(String, i64, Option<String>)> = match sqlx::query_as(
+    let rows: Vec<(String, i64, Option<String>)> = match sqlx::query_as(&format!(
         "SELECT path, height, codec FROM photos \
          WHERE is_trash = 0 AND is_locked = 0 \
-           AND (file_type = 'video' OR mime_type LIKE 'video/%') \
+           AND (file_type = 'video' OR mime_type {} 'video/%') \
            AND COALESCE(is_live_video, 0) = 0 \
          ORDER BY date_taken DESC, id DESC",
-    )
+        crate::db::like()
+    ))
     .fetch_all(db)
     .await
     {

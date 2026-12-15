@@ -18,7 +18,7 @@ Prism is a privacy-first local photo and video library application. It indexes m
 
 ## Positioning
 
-The only local-first photo and video library that combines professional-grade editing, AI-powered organization, and end-to-end encryption — without ever sending your media to the cloud.
+The only local-first photo and video library that combines professional-grade editing, AI-powered organization, and encrypted private storage (AES-256-GCM vault) — without ever sending your media to the cloud.
 
 ## Brand Personality
 

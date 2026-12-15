@@ -6,7 +6,7 @@ This guide covers installation, configuration, and troubleshooting for Prism.
 
 ### Required
 - **Rust** (latest stable) — [Install Rust](https://rustup.rs/)
-- **Node.js** (v18+) — [Install Node.js](https://nodejs.org/)
+- **Node.js** (v20+ recommended for Vite 6; no engines field enforces it) — [Install Node.js](https://nodejs.org/)
 - **pnpm** — [Install pnpm](https://pnpm.io/)
 - **SQLite** — Usually pre-installed on most systems
 
@@ -98,7 +98,7 @@ Start both backend and frontend:
 This will:
 1. Start the Rust backend on port `8269`
 2. Start the Vite dev server on port `3005`
-3. Open the app in your browser at `http://localhost:3005`
+3. Serve the app at `http://localhost:3005` (open it in your browser)
 
 ### Desktop Mode
 
@@ -146,11 +146,14 @@ nothing else. Every device that signs in gets its own row under
 
 ### Docker Mode
 
-Run the backend as a Docker container:
+Run the backend as a Docker container from the repository root:
 
 ```bash
-docker compose up -d
+pnpm server
 ```
+
+That script is `cd prism-server && docker compose up -d --build` (the compose file lives in
+`prism-server/`, not the repository root).
 
 This will:
 1. Build the backend Docker image
@@ -169,27 +172,28 @@ This will:
 
 ### Environment Variables
 
-Create a `.env` file in the project root:
+Nothing loads a `.env` file: the backend reads real process environment variables only. Export
+these in your shell (or prefix the command) before starting it:
 
 ```bash
 # Backend Configuration
-HOST=0.0.0.0
-PORT=8269
-DATABASE_URL=sqlite://backend_rust/prism.db
-UPLOAD_DIR=uploads
-THUMBNAILS_DIR=thumbnails
+export HOST=0.0.0.0
+export PORT=8269
+export DATABASE_URL=sqlite://prism.db
+export UPLOAD_DIR=uploads
+export THUMBNAILS_DIR=thumbnails
 
 # Security
-API_KEY=your-secret-api-key  # Optional: an X-API-Key credential for scripts
+export API_KEY=your-secret-api-key  # Optional: an X-API-Key credential for scripts
 
 # AI Features
-GPU_MODE=cpu  # cpu, cuda, metal
-RUST_LOG=info  # debug, info, warn, error
-
-# LLM Services (Optional)
-LLM_AGENT_PORT=9090
-LLM_VISION_PORT=9091
+export GPU_MODE=cpu  # auto, cuda, rocm, sycl, vulkan, cpu
+export WORKER_CONCURRENCY=2  # parallel analysis jobs (1-8, default 2)
+export RUST_LOG=info  # debug, info, warn, error
 ```
+
+For Docker deployments, `prism-server/.env.example` documents the variables the container
+reads (including `PRISM_PORT`, `GPU_MODE`, and the optional admin bootstrap settings).
 
 ### Configuration Files
 
@@ -323,7 +327,7 @@ pnpm add -D @tauri-apps/cli
 **WebKitGTK issues (Linux):**
 ```bash
 # Install WebKitGTK
-sudo apt install libwebkit2gtk-4.0-dev
+sudo apt install libwebkit2gtk-4.1-dev
 
 # Set environment variables
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
@@ -335,8 +339,8 @@ export WEBKIT_USE_GLDOM=1
 
 ### Database
 ```bash
-# Vacuum database
-prism config vacuum true
+# Vacuum database (POST /api/v1/settings/vacuum)
+curl -X POST http://127.0.0.1:8269/api/v1/settings/vacuum
 
 # Check database size
 ls -lh backend_rust/prism.db
@@ -354,8 +358,8 @@ rm -rf thumbnails/*
 # Monitor memory usage
 top -p $(pgrep -f "prism-backend-rust")
 
-# Reduce concurrent workers
-prism config max_workers 2
+# Pause background processing (resume with /api/v1/jobs/resume)
+curl -X POST http://127.0.0.1:8269/api/v1/jobs/pause
 ```
 
 ## Updating

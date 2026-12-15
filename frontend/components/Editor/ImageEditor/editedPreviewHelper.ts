@@ -55,6 +55,65 @@ export async function getEditedPreviewUrl(
 }
 
 /**
+ * Rotates annotation geometry from the unrotated image space into the
+ * displayed (rotated) frame, keeping 0..1000 normalized units. Crop remapping
+ * must happen in the frame the user selected, not in the original image.
+ */
+export function rotateAnnotationToFrame(ann: Annotation, rotation: number): Annotation {
+  const r = ((Math.round(rotation) % 360) + 360) % 360;
+  if (r === 0) return ann;
+
+  const map = (x: number, y: number) => {
+    const nx = x / 1000;
+    const ny = y / 1000;
+    let rx: number;
+    let ry: number;
+    switch (r) {
+      case 90:
+        rx = 1 - ny;
+        ry = nx;
+        break;
+      case 180:
+        rx = 1 - nx;
+        ry = 1 - ny;
+        break;
+      case 270:
+        rx = ny;
+        ry = 1 - nx;
+        break;
+      default:
+        rx = nx;
+        ry = ny;
+    }
+    return { x: rx * 1000, y: ry * 1000 };
+  };
+
+  const next: Annotation = { ...ann };
+  if (ann.points && ann.points.length > 0) {
+    next.points = ann.points.map(pt => map(pt.x, pt.y));
+  }
+  if (ann.bounds) {
+    const corners = [
+      map(ann.bounds.x, ann.bounds.y),
+      map(ann.bounds.x + ann.bounds.w, ann.bounds.y),
+      map(ann.bounds.x, ann.bounds.y + ann.bounds.h),
+      map(ann.bounds.x + ann.bounds.w, ann.bounds.y + ann.bounds.h),
+    ];
+    const xs = corners.map(c => c.x);
+    const ys = corners.map(c => c.y);
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    next.bounds = {
+      x: minX,
+      y: minY,
+      w: Math.max(...xs) - minX,
+      h: Math.max(...ys) - minY,
+    };
+  }
+  return next;
+}
+
+/**
  * Remap annotation points and bounds from the original image coordinate space
  * (0..1000 percentage units) to match newly cropped image bounds.
  */

@@ -55,3 +55,18 @@ pub async fn hide(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "hidden": key })))
 }
+
+/// GET /api/v1/memories/hidden — How many memories are hidden.
+pub async fn hidden(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "count": memories::hidden_count(&state.db).await }))
+}
+
+/// POST /api/v1/memories/restore — Show every hidden memory again.
+pub async fn restore(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let restored = memories::restore_hidden(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "restored": restored })))
+}

@@ -20,7 +20,7 @@ Tauri v2 provides a lightweight, secure native shell. The frontend runs in a Web
 Rust (Axum) runs as the core backend with in-process ONNX/ML inference. The backend handles all media processing, database operations, and AI tasks.
 
 ### 4. SQLite WAL
-Write-Ahead Logging (`PRAGMA journal_mode = WAL`, `synchronous = NORMAL`) for concurrent read/write performance. Search is a hybrid of tokenised SQL matching and in-memory HNSW vector recall — see [ML/AI Pipeline](#mlai-pipeline). Lexical matching is backed by an **FTS5 trigram** virtual table (`photos_fts`, `db.rs:414`) with insert/delete/update triggers; it degrades to the old `LIKE` scan when the build lacks FTS5.
+Write-Ahead Logging (`PRAGMA journal_mode = WAL`, `synchronous = NORMAL`) for concurrent read/write performance. Search is a hybrid of tokenised SQL matching and in-memory HNSW vector recall — see [ML/AI Pipeline](#mlai-pipeline). Lexical matching is backed by an **FTS5 trigram** virtual table (`photos_fts`, `db.rs:809`) with insert/delete/update triggers; it degrades to the old `LIKE` scan when the build lacks FTS5.
 
 ### 5. REST API
 Frontend communicates with backend via HTTP REST API. This enables web mode (browser) and desktop mode (Tauri) with the same backend.
@@ -29,7 +29,7 @@ Frontend communicates with backend via HTTP REST API. This enables web mode (bro
 All AI features are behind feature flags, disabled by default. AI models run in-process or via local llama-server instances.
 
 ### 7. Single-writer AI pipeline
-Heavy processing is deliberately serialised: one worker task runs one job at a time, and heavyweight in-process models share a global inference slot. This trades throughput for predictable resource use on a desktop machine — see [Background Worker Pipeline](#background-worker-pipeline).
+Heavy processing is parallelised across a bounded set of worker tasks (default 2, `WORKER_CONCURRENCY`, max 8), and heavyweight in-process models share a global inference slot. This keeps throughput up while still bounding resource use on a desktop machine — see [Background Worker Pipeline](#background-worker-pipeline).
 
 ## Frontend Architecture
 
@@ -56,7 +56,7 @@ gallery state is ordinary React state (see *Gallery data path* below).
 | `galleryLayoutStore` | `store/galleryLayoutStore.ts` | Grid layout mode |
 | `capabilitiesStore` | `store/capabilitiesStore.ts` | Model load/unload state |
 | `aiLoadingStore` | `store/aiLoadingStore.ts` | Busy flag for in-flight AI operations |
-| `mobileStore` | `store/mobileStore.ts` | PWA pairing and backup queue |
+| `mobileStore` | `store/mobileStore.ts` | Mobile pairing, backup queue, offline-cache switch and cached-media count; re-exports `uploadWithProgress` from `services/backupUpload.ts` |
 | `safeModeStore` | `store/safeModeStore.ts` | Persisted safe-mode flag |
 | `videoPlayerStore` | `store/videoPlayerStore.ts` | Video player state |
 
@@ -69,7 +69,7 @@ which re-renders on any field change.
 Three mechanisms coexist, and it is worth knowing which one serves which need:
 
 - **SSE** on `/api/v1/settings/events` via the `EventService` singleton
-  ([`services/EventService.ts:20`](file:///home/vardhmans/Work/Projects/Prism/frontend/services/EventService.ts#L20)),
+  ([`services/EventService.ts:92`](file:///home/vardhmans/Projects/Prism/frontend/services/EventService.ts#L92)),
   with a manual fan-out registry and 5s backoff reconnect. Carries `new_photo`,
   `photo_updated`, `photo_trashed`, `status`, `background_job_status`, and `library_reset`.
 - **Polling** for job progress — `ActivityCenter` and `DashboardView` hit `/api/v1/jobs`
@@ -77,14 +77,20 @@ Three mechanisms coexist, and it is worth knowing which one serves which need:
 - **NDJSON streaming** for agent chat, via manual `fetch` + `response.body.getReader()`.
 
 No Tauri events are used for data flow; Tauri's only runtime responsibility is spawning the
-backend as a sidecar when port 8269 is idle ([`src-tauri/src/lib.rs:265`](file:///home/vardhmans/Work/Projects/Prism/frontend/src-tauri/src/lib.rs#L265)).
+backend as a sidecar when port 8269 is idle ([`src-tauri/src/lib.rs:16-39`](file:///home/vardhmans/Projects/Prism/frontend/src-tauri/src/lib.rs#L16-L39); port check at line 11).
+
+Tauri's WebView has no service workers, so offline media is a hand-rolled cache instead:
+`services/offlineMediaCache.ts` keeps media blobs in IndexedDB (`prism-offline-cache`,
+200 entries, 7-day expiry, LRU eviction). `components/ui/LazyImage.tsx` writes every image
+that loads into it and, when a request fails, re-serves the cached blob through an object
+URL. The cache is skipped while `mobileStore.offlineCacheEnabled` is false.
 
 ### Routing Model
 
 There is a `BrowserRouter` but **no `<Routes>` table**. `currentView` is derived from
 `location.pathname.split('/')[1]`, defaulting to `gallery`, and `setCurrentView` simply
 calls `navigate('/<view>')`. `components/layout/MainContent.tsx` is a `switch (currentView)`
-over the 15 `ViewMode` strings defined in `types.ts:109`. Unknown paths render `NotFound`.
+over the 14 `ViewMode` strings defined in `types.ts:117`. Unknown paths render `NotFound`.
 
 Two URL modes bypass the app shell entirely: `/share/*` → `SharePortalView`, and
 `?view=quicklook` → `QuickLookView`. The editors (ImageEditor, VideoEditor, MobileEditor)
@@ -100,11 +106,10 @@ Every dedicated view below is `React.lazy`-imported in `MainContent.tsx`.
 | `favorites` | `PhotoGrid` (filtered) | Same `default` branch |
 | `sharing` | `PhotoGrid` (filtered) | Same `default` branch |
 | `explore` | `ExploreView` | AI-powered discovery |
-| `agent` | `AgentView` | AI assistant chat (NDJSON streaming) |
 | `albums` | `AlbumsView` | Album management |
 | `people` | `PeopleView` | Face clustering and people |
-| `projects` | `ProjectsDashboard` | Video projects |
 | `map` | `MapView` | Leaflet map view |
+| `settings` | `SettingsView` | App settings |
 | `utilities` | `UtilitiesView` | System utilities |
 | `appearance` | `Appearance` | Theme/appearance settings |
 | `locked` | `LockedViewAuth` → `LockedFolderView` | Two-stage: auth gate, then the unlocked folder |
@@ -158,7 +163,7 @@ the finished `AppState`:
 10. LAN beacon start, `AppState` assembly, then `spawn_watcher`
 11. Router + bind; graceful shutdown on Ctrl-C also stops `llama-server`
 
-Everything is reachable from one `AppState` ([`main.rs:30`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/main.rs#L30)):
+Everything is reachable from one `AppState` ([`main.rs:42`](file:///home/vardhmans/Projects/Prism/backend_rust/src/main.rs#L42)):
 `config`, `db`, `vault_key`, `ml_client`, `telemetry`, `worker`, `scheduler`, `registry`,
 `model_manager`, `pack_manager`, `lan_beacon`.
 
@@ -171,8 +176,9 @@ Everything is reachable from one `AppState` ([`main.rs:30`](file:///home/vardhma
 ### Background Worker Pipeline
 
 The background worker processes photos through a **sequential analysis plan driven by five
-registered analyzers** — not a fixed four-stage chain. It is a single spawned task executing
-one job at a time, not a parallel pool. It polls every 2s (`JOB_POLL_INTERVAL_SECS`) or wakes
+registered analyzers** — not a fixed four-stage chain. The dispatcher spawns each job as its
+own task, running up to `WORKER_CONCURRENCY` jobs at once (default 2, clamped to 1–8), and
+only waits when every slot is busy. It polls every 2s (`JOB_POLL_INTERVAL_SECS`) or wakes
 immediately when a producer calls `WorkerState.notify`.
 
 <p align="center">
@@ -209,7 +215,7 @@ photos are not requeued).
 `has_summary`, `has_ocr`, `ocr_attempted`) in one query, and the `Analyzer` trait
 (`name` / `resource_need` / `priority` / `should_run` / `execute`) is what
 `AnalyzerRegistry` sorts by priority
-([`worker.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/worker.rs)).
+([`worker.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/worker.rs)).
 `DEFAULT_PIPELINE` / `CAPTION_PIPELINE` select which analyzers a job type may run; the flags
 decide which of those still have work.
 
@@ -218,7 +224,7 @@ Operational characteristics worth knowing before changing this code:
 - **Retry**: `attempt_count` increments per pass; delay is
   `min(30 · 2^attempt, 600)` seconds, parked in `next_attempt_at` (`created_at` stays
   immutable). `MAX_RETRIES = 5` then marks the job `failed` with the failed stage names in
-  `last_error` ([`worker.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/worker.rs)).
+  `last_error` ([`worker.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/worker.rs)).
   A manual retry resets `attempt_count` and a DB trigger clears `next_attempt_at`.
 - **Missing file** fails immediately with no retry.
 - **Cancellation** sets `status='cancelled'`, which only ever affects `pending` jobs — the
@@ -237,7 +243,7 @@ AI work, and for videos the worker then *reuses that thumbnail* as analyzer inpu
 
 This serialisation is the throughput ceiling of the whole AI pipeline. Anything that needs
 "make indexing faster" is a scheduler design question, not an inference one — and
-`background_jobs_v2` ([`db.rs:535`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/db.rs#L535))
+`background_jobs_v2` ([`db.rs:1060`](file:///home/vardhmans/Projects/Prism/backend_rust/src/db.rs#L1060))
 indicates a rework of this table is already in progress.
 
 ### Import and Watch Folders
@@ -274,7 +280,7 @@ The gate sits directly under CORS so that a preflight `OPTIONS` — which carrie
 by design — is answered by CORS before the gate sees it, while the rate limiter and telemetry
 above it still record the 401 that follows.
 
-**How the gate decides** ([`routes/mod.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/mod.rs)):
+**How the gate decides** ([`routes/mod.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/mod.rs)):
 
 - A **principal** is resolved for every request, including public ones, so `/auth/status` and
   `/auth/logout` can act on who is asking. Kinds: `Loopback`, `Session`, `Media`, `ApiKey`.
@@ -300,15 +306,15 @@ above it still record the 401 that follows.
   `services/media_stream.rs` (`resolve_media_path`, `is_sensitive_filename`,
   `under_allowed_roots`) is still the second line of defence and any new file-serving route
   must adopt it explicitly — it is not inherited
-  ([`media_stream.rs:84-144`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/media_stream.rs#L84-L144)).
+  ([`media_stream.rs:84-144`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/media_stream.rs#L84-L144)).
 
 Static frontend assets are served from `WEB_STATIC_DIR` (default `./frontend/dist`) as a
 fallback, so one backend process can host both API and UI in web mode.
 
 ### Route Surface
 
-`routes/mod.rs` is the single composition point: ~229 explicit `.route()` registrations plus
-`nest()`ed sub-routers (`models`, `packs`, `capabilities`, `jobs`) under `/api/v1`, with `/admin` nested at the root. There are 35 route modules and 54 service modules.
+`routes/mod.rs` is the single composition point: 283 explicit `.route()` registrations plus
+`nest()`ed sub-routers (`models`, `packs`, `capabilities`, `jobs`) under `/api/v1`, with `/admin` nested at the root. There are 32 route modules and 59 service modules (excluding `mod.rs`).
 
 Two conventions worth noticing:
 
@@ -338,7 +344,7 @@ invisible until queried.
 - **faces** — Per-photo detected faces with bbox JSON and ArcFace embedding
 - **pending_faces** — Faces awaiting clustering confirmation, with feedback
 - **background_jobs** — Queue table; see *Background Worker Pipeline*
-- **background_jobs_v2** — Replacement queue shape created by the migration at `db.rs:535`
+- **background_jobs_v2** — Replacement queue shape created by the migration at `db.rs:1060` (renamed to `background_jobs` at `db.rs:1097`)
 - **events** — Event groupings (trips, bursts) referenced by `photos.event_id`
 - **video_projects** — Video editor project state
 - **agent_sessions** / **agent_messages** — AI agent chat
@@ -370,7 +376,7 @@ Two complementary paths:
   negation, and matches `filename`, `caption`, `ai_summary`, `city`/`state`/`country` and
   `ocr_text`. It goes through the FTS5 trigram index when the table is present and falls back
   to `LIKE` scans otherwise, which preserves substring semantics but leaves 1–2 character
-  patterns unindexed ([`utilities.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/utilities.rs)).
+  patterns unindexed ([`utilities.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/utilities.rs)).
 - **Semantic** — SigLIP text tower embeds the query, the in-memory HNSW index returns
   top-k, falling back to brute-force cosine over all blobs with a 0.15 threshold.
 
@@ -395,7 +401,7 @@ Sessions run inside the Rust process via `ort`, built by `services/onnx_helper.r
 CUDA-EP detection, intra-op thread throttling, and automatic CPU fallback. CUDA is only
 attempted when `GPU_MODE=cuda` **and** a healthy NVIDIA GPU is verified, because a bad
 provider initialisation aborts the process (`SIGABRT`) rather than returning an error
-([`onnx_helper.rs:31-44`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/onnx_helper.rs#L31-L44)).
+([`onnx_helper.rs:31-44`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/onnx_helper.rs#L31-L44)).
 
 Engines are lazily loaded and cached as process-global singletons — SigLIP behind a
 `OnceLock<Mutex<Option<Arc<Engine>>>>`, Florence-2 behind a per-model-path session cache.
@@ -407,25 +413,18 @@ Engines are lazily loaded and cached as process-global singletons — SigLIP beh
 - **SegFormer** — Semantic segmentation (ADE20K-150)
 - **LaMa** — Inpainting / object removal
 - **PP-OCRv4** — Text detection & recognition. Deliberately in-process so OCR never has to
-  wait for a `llama-server` mode switch
+  touch the `llama-server` process
 - **SAM** — Interactive selection; **ESRGAN** upscale; **GFPGAN** face restore;
   **Depth** and **Denoise**
 
 ### Boundary 2 — Subprocess `llama-server` (text + vision captions)
 
 `MlClient` → `LlmClient` POSTs to `/v1/chat/completions` on a Rust-managed `llama-server`
-child. It runs in **one of two mutually exclusive modes**, and switching modes kills the
-running process ([`llm_server.rs:10`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/llm_server.rs#L10)):
-
-| Mode | Port | Use |
-|------|------|-----|
-| `Agent` | 9090 | Agent chat / semantic search planning |
-| `Vision` | 9091 | Gemma captioning and summaries |
-
-Both modes load the *same* GGUF and mmproj files — only the port and role differ. Because a
-mode switch tears down and reloads a multi-GB process, agent↔caption interleaving is the
-expensive path in this system, which is precisely why embeddings and OCR were moved
-in-process.
+child. There is **one shared server process** on port 9090
+(`const SHARED_PORT: u16 = 9090`, [`llm_server.rs:19`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/llm_server.rs#L19)).
+`LlmMode` still distinguishes the request's intent (agent chat vs. image captioning) but is
+used for logging only: both modes load the *same* GGUF and mmproj, so a mode change never
+restarts the process. This is precisely why embeddings and OCR were moved in-process.
 
 ### Contention: the global inference slot
 
@@ -467,7 +466,7 @@ Prism supports zero-configuration local network media sharing through two comple
 
 - **Local-first** — No data leaves the machine; LAN features are opt-in
 - **Locked Folder** — Argon2id password derivation into a 256-bit key, AES-256-GCM media
-  encryption ([`vault_crypto.rs:53-65`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/vault_crypto.rs#L53-L65)).
+  encryption ([`vault_crypto.rs:53-65`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/vault_crypto.rs#L53-L65)).
   Locked thumbnails are written as `{id}_thumb.jpg.thumb_enc` so nothing plaintext lands on
   disk
 - **Secrets vault** — Settings secrets (API keys, tokens) encrypted with a master key file
@@ -537,9 +536,9 @@ Observations from reading the code, recorded so the next reader does not redisco
 - **Shared SSE connection lifecycle.** `EventService.disconnect()` is called on `usePhotos`
   unmount, tearing down a connection other subscribers depend on.
 - **Docs drift.** `docs/DATABASE.md` describes numbered migration files in
-  `backend_rust/migrations/`; that directory does not exist, and `docs/API.md` still shows
-  `embedding <=> ?` (pgvector syntax SQLite cannot run). Trust `db.rs` and `routes/mod.rs`
-  over either. `AGENTS.md`'s FTS5 claim is now accurate — the trigram index exists.
+  `backend_rust/migrations/`; that directory does not exist. Trust `db.rs` and
+  `routes/mod.rs` over it. `AGENTS.md`'s FTS5 claim is now accurate — the trigram index
+  exists.
 
 ## See Also
 

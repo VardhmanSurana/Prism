@@ -1,5 +1,7 @@
 # Prism Technical Analysis: Data Structures
 
+> **Citation refresh (2026-12-15):** file:line citations in this document were re-verified against the current tree (commit 99b1914, dirty working tree). Line numbers, paths and symbol names have been updated where they had drifted; citations into code that no longer exists are marked `(removed)`. The findings, conclusions and tone of this historical document are unchanged.
+
 > **Document**: ANALYSIS_01-DataStructures.md  
 > **Target Version**: Prism v0.1.0  
 > **Methodology**: `.agents/skills/codebase-analysis-skill` Phase 2  
@@ -64,12 +66,12 @@ Prism models multimedia assets, AI representations, and application runtime stat
 ```
 
 **Evidence**:
-- [VERIFY: backend_rust/src/models.rs:55-104] - `pub struct Photo` definition.
-- [VERIFY: backend_rust/src/models.rs:107-117] - `pub struct Album` definition.
-- [VERIFY: backend_rust/src/models.rs:132-138] - `pub struct Person` definition.
-- [VERIFY: backend_rust/src/routes/nle.rs:17-28] - `pub struct VideoProject` definition.
-- [VERIFY: backend_rust/src/services/worker.rs:42-50] - `pub struct PhotoRecord` definition.
-- [VERIFY: backend_rust/src/services/worker.rs:78-85] - `pub struct SystemState` definition.
+- [VERIFY: backend_rust/src/models.rs:55-104 (removed)] - `pub struct Photo` definition.
+- [VERIFY: backend_rust/src/models.rs:151-161] - `pub struct Album` definition.
+- [VERIFY: backend_rust/src/models.rs:176-182] - `pub struct Person` definition.
+- [VERIFY: backend_rust/src/routes/nle.rs:18-29] - `pub struct VideoProject` definition.
+- [VERIFY: backend_rust/src/services/worker.rs:59-67] - `pub struct PhotoRecord` definition.
+- [VERIFY: backend_rust/src/services/worker.rs:96-103] - `pub struct SystemState` definition.
 
 ---
 
@@ -81,7 +83,7 @@ The `Photo` struct represents the fundamental atomic asset in Prism. It unifies 
 
 ### Rust Representation
 ```rust
-// [VERIFY: backend_rust/src/models.rs:55-104]
+// [VERIFY: backend_rust/src/models.rs:55-104 (removed)]
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct Photo {
     pub id: i64,
@@ -137,7 +139,7 @@ pub struct Photo {
 
 ### SQLite Schema Definition
 ```sql
--- [VERIFY: backend_rust/src/db.rs:50-98]
+-- [VERIFY: backend_rust/src/db.rs:300-348]
 CREATE TABLE IF NOT EXISTS photos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uuid TEXT UNIQUE,
@@ -254,7 +256,7 @@ Albums provide user-curated and smart dynamic groupings:
 
 ### Rust Representation
 ```rust
-// [VERIFY: backend_rust/src/models.rs:107-117]
+// [VERIFY: backend_rust/src/models.rs:46-56]
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct Album {
     pub id: i64,
@@ -271,7 +273,7 @@ pub struct Album {
 
 ### SQLite Schema Definition
 ```sql
--- [VERIFY: backend_rust/src/db.rs:101-117]
+-- [VERIFY: backend_rust/src/db.rs:365-381]
 CREATE TABLE IF NOT EXISTS albums (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uuid TEXT UNIQUE,
@@ -299,7 +301,7 @@ Prism clusters human identities using 512-dimensional ArcFace neural embeddings:
 
 ### Rust Representation
 ```rust
-// [VERIFY: backend_rust/src/models.rs:132-138]
+// [VERIFY: backend_rust/src/models.rs:71-77]
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct Person {
     pub id: i64,
@@ -312,7 +314,7 @@ pub struct Person {
 
 ### SQLite Schema Definition
 ```sql
--- [VERIFY: backend_rust/src/db.rs:119-143]
+-- [VERIFY: backend_rust/src/db.rs:383-407]
 CREATE TABLE IF NOT EXISTS people (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uuid TEXT UNIQUE,
@@ -346,7 +348,7 @@ CREATE TABLE IF NOT EXISTS faces (
 
 ### Rust Representation
 ```rust
-// [VERIFY: backend_rust/src/routes/nle.rs:17-28]
+// [VERIFY: backend_rust/src/routes/nle.rs:18-29]
 #[derive(Debug, Serialize, Deserialize, FromRow)]
 pub struct VideoProject {
     pub id: i64,
@@ -364,7 +366,7 @@ pub struct VideoProject {
 
 ### SQLite Schema Definition
 ```sql
--- [VERIFY: backend_rust/src/db.rs:178-189]
+-- [VERIFY: backend_rust/src/db.rs:442-453]
 CREATE TABLE IF NOT EXISTS video_projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uuid TEXT UNIQUE,
@@ -385,7 +387,7 @@ CREATE TABLE IF NOT EXISTS video_projects (
 
 ### Background Jobs Table
 ```sql
--- [VERIFY: backend_rust/src/db.rs:145-163]
+-- [VERIFY: backend_rust/src/db.rs:409-427]
 CREATE TABLE IF NOT EXISTS background_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     photo_id INTEGER,
@@ -443,7 +445,7 @@ pub struct SystemState {
 
 ### Cryptographic Resource Sharing
 ```sql
--- [VERIFY: backend_rust/src/db.rs:250-264]
+-- [VERIFY: backend_rust/src/db.rs:250-264 (removed)]
 CREATE TABLE IF NOT EXISTS shares (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     share_token TEXT UNIQUE NOT NULL,
@@ -465,7 +467,7 @@ CREATE TABLE IF NOT EXISTS shares (
 ## 2.7 Conversational Agent: `AgentSession` & `AgentMessage`
 
 ```sql
--- [VERIFY: backend_rust/src/db.rs:205-223]
+-- [VERIFY: backend_rust/src/db.rs:469-487]
 CREATE TABLE IF NOT EXISTS agent_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uuid TEXT UNIQUE NOT NULL,
@@ -492,7 +494,7 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 ## 2.8 Authentication & Security: `User`
 
 ```sql
--- [VERIFY: backend_rust/src/db.rs:274-287]
+-- [VERIFY: backend_rust/src/db.rs:518-531]
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uuid TEXT UNIQUE NOT NULL,
@@ -519,7 +521,7 @@ CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
    - [VERIFY: backend_rust/src/main.rs:9-10]
 2. **Embedding BLOB Layout**:
    The `embedding_blob` column stores raw little-endian IEEE 754 float32 bytes ($768 \times 4 = 3072\text{ bytes}$). When memory-aligned to 4-byte boundaries, it is transmuted directly into `&[f32]` without heap allocation:
-   - [VERIFY: backend_rust/src/services/agent_search.rs:36-40]
+   - [VERIFY: backend_rust/src/services/agent_search.rs (removed)]
 
 ---
 
@@ -575,16 +577,16 @@ Prism maps database entities into reactive Zustand stores:
 
 | Target Struct / Table | Source Code Location | Description | Status |
 |---|---|---|---|
-| `Photo` Rust Model | `backend_rust/src/models.rs:55-104` | 48-field domain struct | ✓ Verified |
-| `photos` SQLite Schema | `backend_rust/src/db.rs:50-98` | Primary relational media table | ✓ Verified |
+| `Photo` Rust Model | `backend_rust/src/models.rs:55-104 (removed)` | 48-field domain struct | ✓ Verified |
+| `photos` SQLite Schema | `backend_rust/src/db.rs:300-348` | Primary relational media table | ✓ Verified |
 | `Photo` TypeScript Interface | `frontend/types.ts:1-52` | Mirrored frontend type | ✓ Verified |
-| `Album` Rust & SQLite Model | `backend_rust/src/models.rs:107-117`, `db.rs:101-111` | Album collection record | ✓ Verified |
-| `photo_albums` Junction Table | `backend_rust/src/db.rs:113-117` | M:N association table | ✓ Verified |
-| `Person` & `people` Table | `backend_rust/src/models.rs:132-138`, `db.rs:119-125` | Facial clustering identity | ✓ Verified |
-| `Face` & `faces` Table | `backend_rust/src/db.rs:135-143` | Face bounding boxes & vectors | ✓ Verified |
-| `BackgroundJob` Table | `backend_rust/src/db.rs:145-163` | Task scheduler state machine | ✓ Verified |
-| `PhotoRecord` Preflight Struct | `backend_rust/src/services/worker.rs:42-50` | Lean struct for scheduler planning | ✓ Verified |
-| `SystemState` Telemetry Struct| `backend_rust/src/services/worker.rs:78-85` | OS resource snapshot struct | ✓ Verified |
-| `ResourceShare` & `shares` Table| `backend_rust/src/db.rs:250-264` | Ephemeral cryptographic token record| ✓ Verified |
-| `VideoProject` NLE Model | `backend_rust/src/routes/nle.rs:17-28`, `db.rs:178-189`| Multi-track NLE project entity | ✓ Verified |
-| `User` & `users` Table | `backend_rust/src/db.rs:274-287` | Argon2 local user credential record | ✓ Verified |
+| `Album` Rust & SQLite Model | `backend_rust/src/models.rs:151-161`, `backend_rust/src/db.rs:365-375` | Album collection record | ✓ Verified |
+| `photo_albums` Junction Table | `backend_rust/src/db.rs:377-381` | M:N association table | ✓ Verified |
+| `Person` & `people` Table | `backend_rust/src/models.rs:176-182`, `backend_rust/src/db.rs:383-389` | Facial clustering identity | ✓ Verified |
+| `Face` & `faces` Table | `backend_rust/src/db.rs:399-407` | Face bounding boxes & vectors | ✓ Verified |
+| `BackgroundJob` Table | `backend_rust/src/db.rs:409-427` | Task scheduler state machine | ✓ Verified |
+| `PhotoRecord` Preflight Struct | `backend_rust/src/services/worker.rs:59-67` | Lean struct for scheduler planning | ✓ Verified |
+| `SystemState` Telemetry Struct| `backend_rust/src/services/worker.rs:96-103` | OS resource snapshot struct | ✓ Verified |
+| `ResourceShare` & `shares` Table| `backend_rust/src/db.rs:250-264 (removed)` | Ephemeral cryptographic token record| ✓ Verified |
+| `VideoProject` NLE Model | `backend_rust/src/routes/nle.rs:18-29`, `backend_rust/src/db.rs:442-453`| Multi-track NLE project entity | ✓ Verified |
+| `User` & `users` Table | `backend_rust/src/db.rs:518-531` | Argon2 local user credential record | ✓ Verified |

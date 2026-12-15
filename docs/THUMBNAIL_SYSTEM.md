@@ -48,20 +48,22 @@ All derived thumbnail artifacts reside within `thumbnails_dir`:
 
 | Artifact File Pattern | Format & Encoding | Purpose & Lifecycle |
 | :--- | :--- | :--- |
-| `{id}_thumb.jpg` | JPEG (Quality: 60/85/95, 400px default) | Canonical gallery grid thumbnail. |
-| `{id}_thumb_{size}.jpg` | JPEG (e.g. `256`, `512`, `640`, `800`) | Sized variants for high-DPI cards, lightbox, explore hero. |
-| `{id}_thumb.jpg.thumb_enc` | AES-256-GCM Encrypted JPEG | Vault thumbnail. Ciphertext at rest; decrypted to RAM on serve. |
-| `{id}_thumb_{size}.jpg.thumb_enc` | AES-256-GCM Encrypted JPEG | Sized vault thumbnail variant. |
+| `{id}_thumb.{ext}` | JPEG (Quality: 60/85/95, 400px default) or WebP (`ext` = `jpg`/`webp`) | Canonical gallery grid thumbnail. |
+| `{id}_thumb_{size}.{ext}` | JPEG or WebP (e.g. `256`, `512`, `640`, `800`) | Sized variants for high-DPI cards, lightbox, explore hero. |
+| `{id}_thumb.{ext}.thumb_enc` | AES-256-GCM Encrypted JPEG/WebP | Vault thumbnail. Ciphertext at rest; decrypted to RAM on serve. |
+| `{id}_thumb_{size}.{ext}.thumb_enc` | AES-256-GCM Encrypted JPEG/WebP | Sized vault thumbnail variant. |
 | `{id}_anim.webp` | Animated WebP (8 fps, 400px, ~2.5s) | Looping video micro-preview displayed on cursor hover. |
 | `.heic-cache/` | Cached intermediate JPEGs | Shared decode cache for expensive HEIC/AVIF files. |
 | `masks/mask_{id}_*.png` | Grayscale PNG masks | AI segmentation masks for background removal / inpainting. |
 | `.{id}_{tag}_{pid}_{seq}_{nanos}.{ext}` | Temporary files (atomic write) | Concurrency-safe scratch files renamed upon completion. |
 
+`{ext}` is `jpg` for the default JPEG format and `webp` when the `thumb_format` setting is `webp` (see §3); the serve path returns `image/webp` for WebP thumbnails.
+
 ---
 
 ## 3. Quality Presets & Dimension Resolution
 
-Prism defines three global presets configured in `app_config.json`, the `PRISM_THUMB_QUALITY` environment variable, or chosen during the Onboarding Wizard:
+Prism defines three global presets configured via `app_config` (the `thumb_quality` key, default `balanced`) or chosen during the Onboarding Wizard:
 
 | Quality Preset | Default Max Dimension | JPEG Quality | Est. File Size | Use Case |
 | :--- | :--- | :--- | :--- | :--- |
@@ -145,12 +147,12 @@ Retrieves the still thumbnail for a photo or video.
   * `size` *(optional query parameter)* — Max bounding dimension in pixels (clamped between 64 and 2048). Defaults to preset size (e.g. 400).
 * **Caching & Headers**:
   * **Standard Photos**:
-    * `Content-Type: image/jpeg`
-    * `ETag: "thumb-{photo_id}-{max_dim}-{hash}"`
+    * `Content-Type: image/jpeg` (or `image/webp` when `thumb_format` is `webp`)
+    * `ETag: "thumb-{photo_id}-{max_dim}-{thumb_format}-{hash}"`
     * `Cache-Control: private, max-age=86400, stale-while-revalidate=604800`
     * Supports `If-None-Match` returning `304 Not Modified` with an empty body.
   * **Vault Photos**:
-    * `Content-Type: image/jpeg`
+    * `Content-Type: image/jpeg` (or `image/webp` for WebP vault thumbnails)
     * `Cache-Control: no-store, no-cache, must-revalidate`
     * Returns `423 Locked` if the vault is currently locked.
 * **Fast-Path Execution**:
@@ -229,21 +231,21 @@ The following table lists every file in the codebase participating in the thumbn
 
 | File Path | Role & Primary Responsibility |
 | :--- | :--- |
-| [`backend_rust/src/services/thumbnail.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/thumbnail.rs) | Image thumbnail generation, quality preset mapping, atomic writes, vault encrypted thumbnails. |
-| [`backend_rust/src/services/video_thumb.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/video_thumb.rs) | Single-pass ffmpeg video frame thumbnailing, looping WebP animated preview generation. |
-| [`backend_rust/src/services/image_decode.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/image_decode.rs) | Format-aware decoding with HEIC/HEIF/AVIF transcode fallback and `.heic-cache` caching. |
-| [`backend_rust/src/routes/photos/listing.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/photos/listing.rs) | Handlers `get_photo_thumbnail` & `get_photo_animated`, ETag/304 caching, fast-path disk check. |
-| [`backend_rust/src/routes/photos/upload.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/photos/upload.rs) | Background pre-generation of thumbnails during single and batch uploads. |
-| [`backend_rust/src/services/importer.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/services/importer.rs) | Background pre-generation of thumbnails during local folder scanning and library import. |
-| [`backend_rust/src/routes/photos_ai.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/photos_ai.rs) | `invalidate_photo_thumbnails` implementation, cache invalidation after AI adjustments, vault purge. |
-| [`backend_rust/src/routes/photos/purge.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/photos/purge.rs) | `purge_photo_app_data` implementation for cleaning up thumbnails and masks from disk. |
-| [`backend_rust/src/routes/settings.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/settings.rs) | `clear-cache` endpoint for wiping `thumbnails/` and setting thumbnail quality presets. |
-| [`backend_rust/src/routes/utilities.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/utilities.rs) | Computes thumbnail cache size in bytes and thumbnail generation progress percentage. |
-| [`backend_rust/src/routes/nle.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/routes/nle.rs) | `thumbnail-strip` endpoint generating timeline interval thumbnails for video editing. |
-| [`backend_rust/src/config.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/config.rs) | Configuration reader for `THUMBNAILS_DIR` and default thumbnail quality settings. |
-| [`backend_rust/src/models.rs`](file:///home/vardhmans/Work/Projects/Prism/backend_rust/src/models.rs) | `Photo` struct definition, `is_video()`, `normalize_display_fields()`, `url`, and `animated_url`. |
-| [`frontend/constants.ts`](file:///home/vardhmans/Work/Projects/Prism/frontend/constants.ts) | `resolveUrl()` and `photoSrc()` helper functions for building thumbnail URLs with sizes. |
-| [`frontend/components/ui/LazyImage.tsx`](file:///home/vardhmans/Work/Projects/Prism/frontend/components/ui/LazyImage.tsx) | Viewport lazy-loading with 300px root margin, spinner, error states, and local fallback. |
-| [`frontend/components/PhotoGrid/PhotoItem.tsx`](file:///home/vardhmans/Work/Projects/Prism/frontend/components/PhotoGrid/PhotoItem.tsx) | Main grid item rendering `LazyImage` and triggering animated WebP hover previews on video cards. |
-| [`frontend/components/onboarding/FirstRunWizardModal.tsx`](file:///home/vardhmans/Work/Projects/Prism/frontend/components/onboarding/FirstRunWizardModal.tsx) | UI for selecting thumbnail quality presets (`fast`, `balanced`, `quality`) on initial setup. |
-| [`frontend/components/utilities/UtilitiesView.tsx`](file:///home/vardhmans/Work/Projects/Prism/frontend/components/utilities/UtilitiesView.tsx) | Displays thumbnail cache size to user and provides cache clear actions. |
+| [`backend_rust/src/services/thumbnail.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/thumbnail.rs) | Image thumbnail generation, quality preset mapping, atomic writes, vault encrypted thumbnails. |
+| [`backend_rust/src/services/video_thumb.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/video_thumb.rs) | Single-pass ffmpeg video frame thumbnailing, looping WebP animated preview generation. |
+| [`backend_rust/src/services/image_decode.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/image_decode.rs) | Format-aware decoding with HEIC/HEIF/AVIF transcode fallback and `.heic-cache` caching. |
+| [`backend_rust/src/routes/photos/listing.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/photos/listing.rs) | Handlers `get_photo_thumbnail` & `get_photo_animated`, ETag/304 caching, fast-path disk check. |
+| [`backend_rust/src/routes/photos/upload.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/photos/upload.rs) | Background pre-generation of thumbnails during single and batch uploads. |
+| [`backend_rust/src/services/importer.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/services/importer.rs) | Background pre-generation of thumbnails during local folder scanning and library import. |
+| [`backend_rust/src/routes/photos_ai.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/photos_ai.rs) | `invalidate_photo_thumbnails` implementation, cache invalidation after AI adjustments, vault purge. |
+| [`backend_rust/src/routes/photos/purge.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/photos/purge.rs) | `purge_photo_app_data` implementation for cleaning up thumbnails and masks from disk. |
+| [`backend_rust/src/routes/settings.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/settings.rs) | `clear-cache` endpoint for wiping `thumbnails/` and setting thumbnail quality presets. |
+| [`backend_rust/src/routes/utilities.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/utilities.rs) | Computes thumbnail cache size in bytes and thumbnail generation progress percentage. |
+| [`backend_rust/src/routes/nle.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/routes/nle.rs) | `thumbnail-strip` endpoint generating timeline interval thumbnails for video editing. |
+| [`backend_rust/src/config.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/config.rs) | Configuration reader for `THUMBNAILS_DIR` and default thumbnail quality settings. |
+| [`backend_rust/src/models.rs`](file:///home/vardhmans/Projects/Prism/backend_rust/src/models.rs) | `Photo` struct definition, `is_video()`, `normalize_display_fields()`, `url`, and `animated_url`. |
+| [`frontend/constants.ts`](file:///home/vardhmans/Projects/Prism/frontend/constants.ts) | `resolveUrl()` and `photoSrc()` helper functions for building thumbnail URLs with sizes. |
+| [`frontend/components/ui/LazyImage.tsx`](file:///home/vardhmans/Projects/Prism/frontend/components/ui/LazyImage.tsx) | Viewport lazy-loading with 300px root margin, spinner, error states, and local fallback. |
+| [`frontend/components/PhotoGrid/PhotoItem.tsx`](file:///home/vardhmans/Projects/Prism/frontend/components/PhotoGrid/PhotoItem.tsx) | Main grid item rendering `LazyImage` and triggering animated WebP hover previews on video cards. |
+| [`frontend/components/onboarding/FirstRunWizardModal.tsx`](file:///home/vardhmans/Projects/Prism/frontend/components/onboarding/FirstRunWizardModal.tsx) | UI for selecting thumbnail quality presets (`fast`, `balanced`, `quality`) on initial setup. |
+| [`frontend/components/utilities/UtilitiesView.tsx`](file:///home/vardhmans/Projects/Prism/frontend/components/utilities/UtilitiesView.tsx) | Displays thumbnail cache size to user and provides cache clear actions. |
