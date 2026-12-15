@@ -1,6 +1,6 @@
 [target.x86_64-unknown-linux-gnu]
 rustflags = [
-    "-C", "link-arg=-fuse-ld=lld",
+    "-C", "link-arg=-fuse-ld=mold",
     # The Rust sysroot ships /usr/lib/aws-lc/libcrypto.so (aws-lc prefixed
     # symbols) and aws-lc-sys adds -L/usr/lib/aws-lc to the link line, which
     # shadows system OpenSSL for -lcrypto. Link the system OpenSSL 4 DSOs by
@@ -8,3 +8,17 @@ rustflags = [
     "-C", "link-arg=/usr/lib/libssl.so.4",
     "-C", "link-arg=/usr/lib/libcrypto.so.4",
 ]
+
+# Testing on a memory-constrained machine: the suite runs ~210 tests, each
+# SQLite test opening a 10-connection pool and several loading ONNX sessions in
+# parallel, and an unbounded Rust test harness has no memory ceiling of its own
+# (no jemalloc, no per-test cap) so the kernel OOM killer can take the whole
+# agent down. jemalloc's decayed-memory release keeps freed SQLite buffers from
+# lingering, and the test-thread ceiling below caps how many tests run at once.
+[env]
+MALLOC_CONF = { value = "dirty_decay_ms:1000,muzzy_decay_ms:1000", force = false }
+
+[alias]
+# `cargo t` = the test suite capped at 4 concurrent tests (default is nproc,
+# here 12). Raise with RUST_TEST_THREADS after `--`, e.g. `cargo t -- --test-threads=8`.
+t = "test -- --test-threads=4"
