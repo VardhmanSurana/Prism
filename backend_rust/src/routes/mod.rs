@@ -1036,6 +1036,22 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/system/hardware", get(system::get_hardware_profile))
         .route("/photos/upload", post(photos::upload_photo))
         .route("/photos/upload/", post(photos::upload_photo))
+        // Resumable uploads: init → chunks → complete (see upload_session.rs).
+        // Registered before /photos/:id… is irrelevant for the router, but
+        // keep them grouped with the one-shot upload they extend.
+        .route("/photos/upload/init", post(photos::init_upload))
+        .route(
+            "/photos/upload/:session/chunk",
+            put(photos::upload_chunk),
+        )
+        .route(
+            "/photos/upload/:session/complete",
+            post(photos::complete_upload),
+        )
+        .route(
+            "/photos/upload/:session",
+            delete(photos::cancel_upload),
+        )
         .route("/photos/upload-blob", post(photos::upload_blob))
         .route("/photos/import-url", post(photos::import_from_url))
         .route("/photos/inpaint/unload", post(photos::unload_inpaint))

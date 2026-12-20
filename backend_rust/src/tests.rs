@@ -1202,6 +1202,158 @@ mod server_enhancement_tests {
         assert!(files.len() >= 2);
     }
 
+    /// The resumable protocol: a partial upload keeps its bytes, a retried
+    /// chunk is detected by its offset, and `complete` indexes the assembled
+    /// file through the same importer as the one-shot multipart route.
+    #[tokio::test]
+    async fn test_chunked_upload_session_resumes_and_completes() {
+        use crate::routes::photos::upload_session::{
+            cancel_upload, complete_upload, init_upload, upload_chunk, InitRequest,
+        };
+        use axum::http::{HeaderMap, StatusCode};
+
+        let temp = TempDir::new().unwrap();
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let uploads = temp.path().join("uploads");
+        let thumbs = temp.path().join("thumbs");
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let state = create_test_state_with_dirs(pool.clone(), uploads, thumbs);
+
+        let bytes = make_jpeg_bytes(64, 48, [9, 9, 9]);
+        let total = bytes.len();
+        let half = total / 2;
+
+        // 1. init: a fresh session starts at zero.
+        let init = init_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Json(InitRequest {
+                filename: "phone_video.jpg".to_string(),
+                mime_type: Some("image/jpeg".to_string()),
+                size: Some(total as u64),
+                client_id: Some("media-abc".to_string()),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let session = init["session_id"].as_str().unwrap().to_string();
+        assert_eq!(init["received_bytes"], 0);
+        assert_eq!(init["resumed"], false);
+
+        // 2. half a file, then a retry of the same chunk is rejected.
+        let headers = HeaderMap::new();
+        let first = upload_chunk(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(session.clone()),
+            headers.clone(),
+            bytes::Bytes::from(bytes[..half].to_vec()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(first["received_bytes"], half as u64);
+
+        let mut offset_headers = HeaderMap::new();
+        offset_headers.insert("x-upload-offset", "0".parse().unwrap());
+        let mismatch = upload_chunk(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(session.clone()),
+            offset_headers,
+            bytes::Bytes::from(bytes[..half].to_vec()),
+        )
+        .await;
+        assert_eq!(mismatch.unwrap_err().0, StatusCode::CONFLICT);
+
+        // 3. re-init with the same client id resumes at the server's count.
+        let resume = init_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Json(InitRequest {
+                filename: "phone_video.jpg".to_string(),
+                mime_type: None,
+                size: Some(total as u64),
+                client_id: Some("media-abc".to_string()),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(resume["session_id"], session.as_str());
+        assert_eq!(resume["received_bytes"], half as u64);
+        assert_eq!(resume["resumed"], true);
+
+        // 4. completing early is an error, not a truncated photo.
+        let early = complete_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(session.clone()),
+        )
+        .await;
+        assert_eq!(early.unwrap_err().0, StatusCode::BAD_REQUEST);
+
+        // 5. the rest, then complete indexes the file.
+        let _ = upload_chunk(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(session.clone()),
+            headers,
+            bytes::Bytes::from(bytes[half..].to_vec()),
+        )
+        .await
+        .unwrap();
+        let photo = complete_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(session.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(photo.filename.starts_with("upload_"));
+        assert_eq!(photo.file_size, Some(total as i64));
+
+        // 6. the session is gone afterwards: completing twice is a 404.
+        let again = complete_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(session.clone()),
+        )
+        .await;
+        assert_eq!(again.unwrap_err().0, StatusCode::NOT_FOUND);
+
+        // 7. a cancelled session is dropped too.
+        let second = init_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Json(InitRequest {
+                filename: "x.jpg".to_string(),
+                mime_type: None,
+                size: None,
+                client_id: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let second_id = second["session_id"].as_str().unwrap().to_string();
+        let cancelled = cancel_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(second_id.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cancelled, StatusCode::NO_CONTENT);
+        let gone = cancel_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(second_id),
+        )
+        .await;
+        assert_eq!(gone.unwrap_err().0, StatusCode::NOT_FOUND);
+
+        // 8. a session id that is not a UUID never touches the filesystem.
+        let bad = complete_upload(
+            axum::extract::State(state.clone()),
+            axum::extract::Path("../../etc".to_string()),
+        )
+        .await;
+        assert_eq!(bad.unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
     #[tokio::test]
     async fn test_watcher_scan_respects_exclusions_toggle_and_artifacts() {
         let temp = TempDir::new().unwrap();

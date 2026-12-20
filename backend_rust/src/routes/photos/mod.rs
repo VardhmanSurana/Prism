@@ -2,11 +2,13 @@ pub mod listing;
 pub mod metadata;
 pub mod purge;
 pub mod upload;
+pub mod upload_session;
 
 pub use listing::*;
 pub use metadata::*;
 pub use purge::*;
 pub use upload::*;
+pub use upload_session::*;
 
 use crate::models::Photo;
 use axum::http::StatusCode;
