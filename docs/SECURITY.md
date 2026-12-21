@@ -67,6 +67,11 @@ is a library nobody self-hosts. It is mitigated, not hidden — single-winner tr
 per-IP rate limit on setup, the claiming address recorded on the account, the startup warning,
 and the banner.
 
+If you want the window closed completely, set a **setup token** from the server machine
+(Utilities → Security, stored as `auth_setup_token`): with one set, `/auth/setup` answers
+`403 setup_token_required` unless the claimer supplies it. Leave it empty on a fresh install
+and nothing changes.
+
 If you upgraded from a build that created an `admin` with a password no one was ever shown,
 reset it from the server machine:
 
