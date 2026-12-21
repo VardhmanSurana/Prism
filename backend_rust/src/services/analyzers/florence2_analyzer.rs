@@ -104,9 +104,10 @@ impl Analyzer for Florence2Analyzer {
         // Step 3: Store results in DB
         // Store caption in ai_summary (don't overwrite if already has content)
         if let Err(e) = sqlx::query(
-            "UPDATE photos SET ai_summary = COALESCE(NULLIF(ai_summary, ''), ?) WHERE id = ?",
+            "UPDATE photos SET ai_summary = COALESCE(NULLIF(ai_summary, ''), ?), updated_at = ? WHERE id = ?",
         )
         .bind(&caption)
+        .bind(chrono::Utc::now())
         .bind(photo_id)
         .execute(db)
         .await
@@ -122,9 +123,10 @@ impl Analyzer for Florence2Analyzer {
         if !all_tags.is_empty() {
             let tags_json = serde_json::to_string(&all_tags).unwrap_or_default();
             if let Err(e) = sqlx::query(
-                "UPDATE photos SET auto_tags = COALESCE(NULLIF(auto_tags, '[]'), ?) WHERE id = ?",
+                "UPDATE photos SET auto_tags = COALESCE(NULLIF(auto_tags, '[]'), ?), updated_at = ? WHERE id = ?",
             )
             .bind(&tags_json)
+            .bind(chrono::Utc::now())
             .bind(photo_id)
             .execute(db)
             .await

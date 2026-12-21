@@ -1089,6 +1089,14 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         .route("/photos/:id/tag-face", post(photos::tag_photo_face))
         .route(
+            "/photos/:id/tags",
+            axum::routing::put(photos::update_photo_tags),
+        )
+        .route(
+            "/photos/:id/people",
+            axum::routing::put(photos::update_photo_people),
+        )
+        .route(
             "/photos/:id/ocr-bboxes",
             post(photos_ai::trigger_ocr_bboxes),
         )

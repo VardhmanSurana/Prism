@@ -696,8 +696,9 @@ pub async fn reclassify_all_photos(State(state): State<Arc<AppState>>) -> Json<V
         if let Ok(resp) = state.ml_client.get_vision_caption(&photo.path).await {
             if let Some(_tags) = resp.tags.first() {
                 let tags_json = serde_json::to_string(&resp.tags).unwrap_or_default();
-                sqlx::query("UPDATE photos SET auto_tags = ? WHERE id = ?")
+                sqlx::query("UPDATE photos SET auto_tags = ?, updated_at = ? WHERE id = ?")
                     .bind(&tags_json)
+                    .bind(chrono::Utc::now())
                     .bind(photo.id)
                     .execute(&state.db)
                     .await

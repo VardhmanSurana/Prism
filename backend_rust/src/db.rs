@@ -725,6 +725,25 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
         .execute(pool)
         .await
         .ok();
+    // Per-photo change stamp for two-way sync with the phone. Existing rows
+    // start from their newest known timestamp (capture/upload date) so a
+    // phone's older stamp loses to the server rather than manufacturing a
+    // conflict on first sync; every mutation from now on stamps Utc::now().
+    sqlx::query("ALTER TABLE photos ADD COLUMN updated_at DATETIME")
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query(
+        "UPDATE photos SET updated_at = COALESCE(date_taken, date, upload_date) \
+         WHERE updated_at IS NULL AND COALESCE(date_taken, date, upload_date) IS NOT NULL",
+    )
+    .execute(pool)
+    .await
+    .ok();
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_photos_updated_at ON photos(updated_at)")
+        .execute(pool)
+        .await
+        .ok();
     // Culling indexes — created after the columns exist (fresh DBs and legacy alike)
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_photos_cull_status ON photos(cull_status)")
         .execute(pool)

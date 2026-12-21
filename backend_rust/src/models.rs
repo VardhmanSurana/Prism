@@ -17,7 +17,7 @@ pub const PHOTO_LIST_COLUMNS: &str = "id, uuid, filename, path, url, width, heig
     blur_score, file_size, content_type, exif_make, exif_model, exif_focal_length, \
     exif_iso, duration, fps, codec, audio_codec, rotation, video_faces_scanned, \
     animated_url, event_id, cull_status, rating, burst_group_id, missing_since, \
-    last_verified, is_motion_photo, motion_video_path";
+    last_verified, is_motion_photo, motion_video_path, updated_at";
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct Photo {
@@ -98,6 +98,13 @@ pub struct Photo {
     #[serde(default)]
     #[sqlx(default)]
     pub motion_video_url: Option<String>,
+    /// Last time any synced field (favorite, caption, tags, edit, rename…)
+    /// changed. Phone sync compares it against its own change stamp to pick
+    /// a winner instead of guessing. RFC 3339 in the API; NULL for rows that
+    /// predate the column until a later mutation stamps them.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl Photo {

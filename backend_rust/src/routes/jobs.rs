@@ -23,6 +23,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/prune", delete(prune_jobs))
         .route("/:id/cancel", post(cancel_job))
         .route("/:id/retry", post(retry_job))
+        .route("/:id/prioritize", post(prioritize_job))
 }
 
 #[derive(Deserialize)]
@@ -368,6 +369,52 @@ pub async fn resume_stage(
         "resumed_stage": payload.stage,
         "paused_stages": state.worker.get_paused_stages(),
     }))
+}
+
+#[derive(Deserialize)]
+pub struct PrioritizePayload {
+    /// Priority boost added to the job (default 100, the album route's step).
+    pub boost: Option<i64>,
+}
+
+/// prioritize_job - Raises one job's priority so the scheduler picks it next.
+///
+/// The scheduler dispatches with `ORDER BY priority DESC, ...`, so a boost
+/// above the current maximum moves the job to the front. `notify_one` wakes
+/// it immediately instead of waiting for the next poll interval.
+pub async fn prioritize_job(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    payload: Option<Json<PrioritizePayload>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let boost = payload
+        .and_then(|Json(p)| p.boost)
+        .unwrap_or(100)
+        .clamp(1, 10_000);
+
+    let priority: Option<i64> = sqlx::query_scalar(&format!(
+        "UPDATE background_jobs SET priority = COALESCE(priority, 0) + {}, updated_at = {} WHERE id = ? AND status IN ('pending', 'processing') RETURNING priority",
+        boost,
+        crate::db::now()
+    ))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to prioritize job: {}", e)))?;
+
+    let Some(priority) = priority else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Job {} not found or not pending/processing", id),
+        ));
+    };
+
+    state.worker.notify.notify_one();
+    Ok(Json(json!({
+        "success": true,
+        "job_id": id,
+        "priority": priority
+    })))
 }
 
 /// prioritize_album - Prioritizes background jobs for photos inside an album.

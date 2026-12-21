@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use super::{find_photo_by_id_or_uuid, resolve_photo_path};
+use super::{ensure_photo_access_allowed, find_photo_by_id_or_uuid, resolve_photo_path};
 use crate::AppState;
 
 /// toggle_favorite - Performs toggle favorite.
@@ -18,8 +18,9 @@ pub async fn toggle_favorite(
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
     let new_fav = !photo.is_favorite;
 
-    sqlx::query("UPDATE photos SET is_favorite = ? WHERE id = ?")
+    sqlx::query("UPDATE photos SET is_favorite = ?, updated_at = ? WHERE id = ?")
         .bind(new_fav)
+        .bind(chrono::Utc::now())
         .bind(photo.id)
         .execute(&state.db)
         .await
@@ -38,8 +39,9 @@ pub async fn toggle_trash(
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
     let new_trash = !photo.is_trash;
 
-    sqlx::query("UPDATE photos SET is_trash = ? WHERE id = ?")
+    sqlx::query("UPDATE photos SET is_trash = ?, updated_at = ? WHERE id = ?")
         .bind(new_trash)
+        .bind(chrono::Utc::now())
         .bind(photo.id)
         .execute(&state.db)
         .await
@@ -57,7 +59,8 @@ pub async fn restore_photo(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
 
-    sqlx::query("UPDATE photos SET is_trash = 0 WHERE id = ?")
+    sqlx::query("UPDATE photos SET is_trash = 0, updated_at = ? WHERE id = ?")
+        .bind(chrono::Utc::now())
         .bind(photo.id)
         .execute(&state.db)
         .await
@@ -81,9 +84,10 @@ pub async fn update_photo_location(
     Json(payload): Json<LocationUpdateRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
-    sqlx::query("UPDATE photos SET latitude = ?, longitude = ? WHERE id = ?")
+    sqlx::query("UPDATE photos SET latitude = ?, longitude = ?, updated_at = ? WHERE id = ?")
         .bind(payload.latitude)
         .bind(payload.longitude)
+        .bind(chrono::Utc::now())
         .bind(photo.id)
         .execute(&state.db)
         .await
@@ -110,8 +114,9 @@ pub async fn update_photo_adjustments(
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
     let adj_str = payload.adjustments.to_string();
 
-    sqlx::query("UPDATE photos SET adjustments_json = ? WHERE id = ?")
+    sqlx::query("UPDATE photos SET adjustments_json = ?, updated_at = ? WHERE id = ?")
         .bind(&adj_str)
+        .bind(chrono::Utc::now())
         .bind(photo.id)
         .execute(&state.db)
         .await
@@ -141,8 +146,9 @@ pub async fn bulk_update_adjustments(
 
     for item in &payload.photo_ids {
         if let Some(n) = item.as_i64() {
-            if sqlx::query("UPDATE photos SET adjustments_json = ? WHERE id = ?")
+            if sqlx::query("UPDATE photos SET adjustments_json = ?, updated_at = ? WHERE id = ?")
                 .bind(&adj_str)
+                .bind(chrono::Utc::now())
                 .bind(n)
                 .execute(&state.db)
                 .await
@@ -186,6 +192,7 @@ pub async fn tag_photo_face(
     Json(payload): Json<TagFaceRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+    ensure_photo_access_allowed(&state.db, &photo).await?;
 
     let name = payload.person_name.trim().to_string();
     let pid = if let Some(p_id) = payload.person_id {
@@ -216,8 +223,10 @@ pub async fn tag_photo_face(
         .face_box
         .unwrap_or_else(|| r#"{"x":0.25,"y":0.25,"w":0.5,"h":0.5}"#.to_string());
 
-    sqlx::query(&crate::db::insert_replace(
-        "INSERT OR REPLACE INTO photo_people (photo_id, person_id, confidence, face_box_json) VALUES (?, ?, 1.0, ?)",
+    // Ignore, not replace: relabeling a face must not wipe the box the
+    // detector stored for this person on this photo.
+    sqlx::query(&crate::db::insert_ignore(
+        "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence, face_box_json) VALUES (?, ?, 1.0, ?)",
     ))
         .bind(photo.id)
         .bind(pid)
@@ -226,11 +235,180 @@ pub async fn tag_photo_face(
         .await
         .ok();
 
+    let _ = sqlx::query("UPDATE photos SET updated_at = ? WHERE id = ?")
+        .bind(chrono::Utc::now())
+        .bind(photo.id)
+        .execute(&state.db)
+        .await;
+
     Ok(Json(json!({
         "status": "success",
         "person_id": pid,
         "person_name": name,
         "face_box": fbox
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct TagsUpdateRequest {
+    pub tags: Vec<String>,
+}
+
+/// PUT /api/v1/photos/:id/tags - Replaces the photo's tags.
+///
+/// Stored in `auto_tags` as a JSON array string (the format the vision
+/// analyzer writes), so AI tags and user tags share one column and the phone
+/// syncs them as a single field.
+#[allow(clippy::result_large_err)]
+pub async fn update_photo_tags(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<TagsUpdateRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+    ensure_photo_access_allowed(&state.db, &photo).await?;
+
+    let tags_json = serde_json::to_string(&payload.tags)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    sqlx::query("UPDATE photos SET auto_tags = ?, updated_at = ? WHERE id = ?")
+        .bind(&tags_json)
+        .bind(chrono::Utc::now())
+        .bind(photo.id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(json!({
+        "photo_id": photo.id,
+        "status": "success",
+        "tags": payload.tags,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PhotoPeopleUpdateRequest {
+    /// People by id; kept for older clients.
+    #[serde(default)]
+    pub person_ids: Vec<i64>,
+    /// People by name (what the phone stores). A name that matches an
+    /// existing person links to it; an unknown name creates that person, so
+    /// a label typed on the phone is not silently dropped.
+    #[serde(default)]
+    pub people: Vec<String>,
+}
+
+/// PUT /api/v1/photos/:id/people - Replaces the photo's person labels.
+///
+/// `photo_people` rows for the listed people are kept (with their existing
+/// `face_box_json`), rows for anyone else are dropped, and missing ones are
+/// inserted. Bumps `updated_at` even when the set ends up empty so the phone
+/// can tell a label was removed.
+#[allow(clippy::result_large_err)]
+pub async fn update_photo_people(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<PhotoPeopleUpdateRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+    ensure_photo_access_allowed(&state.db, &photo).await?;
+
+    let mut desired: Vec<i64> = {
+        let mut seen = std::collections::HashSet::new();
+        payload
+            .person_ids
+            .into_iter()
+            .filter(|pid| seen.insert(*pid))
+            .collect()
+    };
+
+    let mut tx = crate::db::begin_write(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Names from the phone: link to the existing person, or create one.
+    for name in payload.people.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM people WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let pid = match existing {
+            Some((pid,)) => pid,
+            None => {
+                let res = sqlx::query("INSERT INTO people (name) VALUES (?)")
+                    .bind(name)
+                    .execute(&mut *tx)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                res.last_insert_rowid()
+            }
+        };
+        if !desired.contains(&pid) {
+            desired.push(pid);
+        }
+    }
+
+    // Delete links to people no longer in the list.
+    let placeholders = std::iter::repeat("?")
+        .take(desired.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let delete_sql = if desired.is_empty() {
+        "DELETE FROM photo_people WHERE photo_id = ?".to_string()
+    } else {
+        format!(
+            "DELETE FROM photo_people WHERE photo_id = ? AND person_id NOT IN ({placeholders})"
+        )
+    };
+    let mut delete = sqlx::query(&delete_sql).bind(photo.id);
+    for pid in &desired {
+        delete = delete.bind(pid);
+    }
+    delete
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Add the missing ones; existing rows keep their face box.
+    for pid in &desired {
+        sqlx::query(&crate::db::insert_ignore(
+            "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence) VALUES (?, ?, 1.0)",
+        ))
+        .bind(photo.id)
+        .bind(pid)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+
+    sqlx::query("UPDATE photos SET updated_at = ? WHERE id = ?")
+        .bind(chrono::Utc::now())
+        .bind(photo.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let labels: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.id, p.name FROM photo_people pp JOIN people p ON p.id = pp.person_id \
+         WHERE pp.photo_id = ? ORDER BY p.name",
+    )
+    .bind(photo.id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    Ok(Json(json!({
+        "photo_id": photo.id,
+        "status": "success",
+        "people": labels
+            .into_iter()
+            .map(|(pid, name)| json!({ "person_id": pid, "person_name": name }))
+            .collect::<Vec<_>>(),
     })))
 }
 
@@ -389,9 +567,10 @@ pub async fn rename_photo(
         }
     }
 
-    let update = sqlx::query("UPDATE photos SET filename = ?, path = ? WHERE id = ?")
+    let update = sqlx::query("UPDATE photos SET filename = ?, path = ?, updated_at = ? WHERE id = ?")
         .bind(&new_filename)
         .bind(&new_path)
+        .bind(chrono::Utc::now())
         .bind(photo.id)
         .execute(&state.db)
         .await;

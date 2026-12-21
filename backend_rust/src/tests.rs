@@ -2153,6 +2153,313 @@ mod server_enhancement_tests {
         assert_eq!(invalid.0, StatusCode::BAD_REQUEST);
     }
 
+    // ── Phone sync: per-photo change stamps ─────────────────────────────
+
+    /// Inserts a photo the way an import would, with a real MIME type and
+    /// filename, and leaves `updated_at` NULL like a row from before the
+    /// column existed.
+    async fn insert_sync_photo(pool: &crate::db::DbPool, uuid: &str, filename: &str) -> i64 {
+        let res = sqlx::query(
+            "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, mime_type) \
+             VALUES (?, ?, ?, 100, 100, 1.0, 'image/jpeg')",
+        )
+        .bind(uuid)
+        .bind(filename)
+        .bind(format!("/tmp/{filename}"))
+        .execute(pool)
+        .await
+        .unwrap();
+        crate::db::last_insert_id(&res)
+    }
+
+    async fn updated_at_of(pool: &crate::db::DbPool, photo_id: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+        sqlx::query_scalar("SELECT updated_at FROM photos WHERE id = ?")
+            .bind(photo_id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_manifest_carries_mime_filename_and_real_updated_at() {
+        use axum::extract::State;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state(pool.clone());
+
+        let id = insert_sync_photo(&pool, "manifest-1", "beach.jpg").await;
+        // A locked photo must never leak into the manifest.
+        let locked = insert_sync_photo(&pool, "manifest-locked", "secret.jpg").await;
+        sqlx::query("UPDATE photos SET is_locked = 1 WHERE id = ?")
+            .bind(locked)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let stamp = chrono::Utc::now();
+        sqlx::query("UPDATE photos SET updated_at = ? WHERE id = ?")
+            .bind(stamp)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let res = crate::routes::lan_sync::get_manifest(State(state.clone()))
+            .await
+            .unwrap();
+        let items = res.0["photos"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "locked photos must be excluded: {items:?}");
+        let item = &items[0];
+        assert_eq!(item["id"], id);
+        assert_eq!(item["mime_type"], "image/jpeg");
+        assert_eq!(item["filename"], "beach.jpg");
+        assert!(item["updated_at"].is_string(), "{item:?}");
+        assert_eq!(
+            item["updated_at"].as_str().unwrap(),
+            stamp.to_rfc3339(),
+            "the real column must win over capture dates"
+        );
+
+        // With no updated_at, the manifest still yields a timestamp (fallback).
+        let legacy = insert_sync_photo(&pool, "manifest-2", "old.jpg").await;
+        sqlx::query("UPDATE photos SET date_taken = ? WHERE id = ?")
+            .bind(stamp)
+            .bind(legacy)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let res = crate::routes::lan_sync::get_manifest(State(state))
+            .await
+            .unwrap();
+        let legacy_item = res.0["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == legacy)
+            .unwrap();
+        assert!(legacy_item["updated_at"].is_string());
+    }
+
+    #[tokio::test]
+    async fn test_sync_mutations_bump_updated_at() {
+        use axum::extract::{Path, State};
+        use axum::Json;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state(pool.clone());
+
+        // Favorite toggle.
+        let fav_id = insert_sync_photo(&pool, "sync-fav", "fav.jpg").await;
+        assert!(updated_at_of(&pool, fav_id).await.is_none());
+        let _ = crate::routes::photos::toggle_favorite(State(state.clone()), Path(fav_id.to_string()))
+            .await
+            .unwrap();
+        let fav_stamp = updated_at_of(&pool, fav_id).await;
+        assert!(fav_stamp.is_some(), "favorite toggle must stamp updated_at");
+
+        // Caption update through the metadata handler.
+        let cap_id = insert_sync_photo(&pool, "sync-cap", "cap.jpg").await;
+        let _ = crate::routes::photos_ai::update_photo_metadata(
+            State(state.clone()),
+            Path(cap_id.to_string()),
+            Json(crate::routes::photos_ai::UpdateMetadataRequest {
+                date_taken: None,
+                caption: Some("a caption".to_string()),
+                city: None,
+                state: None,
+                country: None,
+                exif_make: None,
+                exif_model: None,
+                exif_focal_length: None,
+                exif_iso: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(updated_at_of(&pool, cap_id).await.is_some());
+        let caption: Option<String> = sqlx::query_scalar("SELECT caption FROM photos WHERE id = ?")
+            .bind(cap_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(caption.as_deref(), Some("a caption"));
+
+        // Tags round-trip into auto_tags as a JSON array.
+        let tag_id = insert_sync_photo(&pool, "sync-tag", "tag.jpg").await;
+        let _ = crate::routes::photos::update_photo_tags(
+            State(state.clone()),
+            Path(tag_id.to_string()),
+            Json(crate::routes::photos::TagsUpdateRequest {
+                tags: vec!["sunset".to_string(), "beach".to_string()],
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(updated_at_of(&pool, tag_id).await.is_some());
+        let auto_tags: Option<String> =
+            sqlx::query_scalar("SELECT auto_tags FROM photos WHERE id = ?")
+                .bind(tag_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let tags: Vec<String> = serde_json::from_str(auto_tags.as_deref().unwrap()).unwrap();
+        assert_eq!(tags, vec!["sunset".to_string(), "beach".to_string()]);
+
+        // 404 for an unknown id, like the neighbouring handlers.
+        let missing = crate::routes::photos::update_photo_tags(
+            State(state.clone()),
+            Path("987654".to_string()),
+            Json(crate::routes::photos::TagsUpdateRequest { tags: vec![] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.0, axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_people_endpoint_replaces_links_and_rename_bumps_photos() {
+        use axum::extract::{Path, State};
+        use axum::Json;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state(pool.clone());
+
+        let alice = sqlx::query("INSERT INTO people (uuid, name) VALUES ('p-alice', 'Alice')")
+            .execute(&pool)
+            .await
+            .map(|r| crate::db::last_insert_id(&r))
+            .unwrap();
+        let bob = sqlx::query("INSERT INTO people (uuid, name) VALUES ('p-bob', 'Bob')")
+            .execute(&pool)
+            .await
+            .map(|r| crate::db::last_insert_id(&r))
+            .unwrap();
+
+        let id = insert_sync_photo(&pool, "sync-people", "people.jpg").await;
+        // Pre-existing link with a face box that must survive the replace.
+        sqlx::query(
+            "INSERT INTO photo_people (photo_id, person_id, confidence, face_box_json) \
+             VALUES (?, ?, 0.9, '{\"x\":1,\"y\":2,\"w\":3,\"h\":4}')",
+        )
+        .bind(id)
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let _ = crate::routes::photos::update_photo_people(
+            State(state.clone()),
+            Path(id.to_string()),
+            Json(crate::routes::photos::PhotoPeopleUpdateRequest {
+                person_ids: vec![alice, bob],
+                people: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+
+        let mut linked: Vec<i64> =
+            sqlx::query_scalar("SELECT person_id FROM photo_people WHERE photo_id = ? ORDER BY person_id")
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        linked.sort_unstable();
+        let mut expected = vec![alice, bob];
+        expected.sort_unstable();
+        assert_eq!(linked, expected);
+        let kept_box: Option<String> = sqlx::query_scalar(
+            "SELECT face_box_json FROM photo_people WHERE photo_id = ? AND person_id = ?",
+        )
+        .bind(id)
+        .bind(alice)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(kept_box.is_some(), "existing face box must be kept");
+        assert!(updated_at_of(&pool, id).await.is_some());
+
+        // Removing every label leaves no rows and still stamps the photo.
+        let before = updated_at_of(&pool, id).await;
+        let _ = crate::routes::photos::update_photo_people(
+            State(state.clone()),
+            Path(id.to_string()),
+            Json(crate::routes::photos::PhotoPeopleUpdateRequest {
+                person_ids: vec![],
+                people: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM photo_people WHERE photo_id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
+
+        // A name from the phone (what it stores) links to the person, and an
+        // unknown name becomes a new person instead of being dropped.
+        let _ = crate::routes::photos::update_photo_people(
+            State(state.clone()),
+            Path(id.to_string()),
+            Json(crate::routes::photos::PhotoPeopleUpdateRequest {
+                person_ids: vec![],
+                people: vec!["Alice".to_string(), "Zoe".to_string()],
+            }),
+        )
+        .await
+        .unwrap();
+        let by_name: Vec<String> = sqlx::query_scalar(
+            "SELECT p.name FROM photo_people pp JOIN people p ON p.id = pp.person_id \
+             WHERE pp.photo_id = ? ORDER BY p.name",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(by_name, vec!["Alice".to_string(), "Zoe".to_string()]);
+        let zoe_links: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM photo_people WHERE photo_id = ? AND person_id = ?")
+                .bind(id)
+                .bind(
+                    sqlx::query_scalar::<_, i64>("SELECT id FROM people WHERE name = 'Zoe'")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap(),
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(zoe_links, 1);
+        let after = updated_at_of(&pool, id).await;
+        assert!(after.is_some() && after >= before);
+
+        // Rename stamps every photo linked to the person.
+        let linked_id = insert_sync_photo(&pool, "sync-rename", "rename.jpg").await;
+        sqlx::query("INSERT INTO photo_people (photo_id, person_id, confidence) VALUES (?, ?, 1.0)")
+            .bind(linked_id)
+            .bind(alice)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(updated_at_of(&pool, linked_id).await.is_none());
+        let _ = crate::routes::people::rename_person(
+            State(state),
+            Path(alice.to_string()),
+            Json(crate::routes::people::RenamePersonRequest {
+                name: "Alice Smith".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            updated_at_of(&pool, linked_id).await.is_some(),
+            "renaming a person must stamp the linked photos"
+        );
+    }
+
     /// A trigram index that drifted out of sync with `photos` rejects every
     /// `DELETE FROM photos` with SQLITE_CORRUPT ("database disk image is
     /// malformed") — the failure that aborted the library reset with a 500.

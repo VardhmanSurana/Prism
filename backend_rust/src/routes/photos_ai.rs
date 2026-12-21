@@ -442,9 +442,10 @@ pub async fn caption_photo(
             if let Some(caption) = val.get("caption").and_then(|c| c.as_str()) {
                 if !caption.is_empty() {
                     let _ = sqlx::query(
-                        "UPDATE photos SET ai_summary = COALESCE(ai_summary, ?) WHERE id = ?",
+                        "UPDATE photos SET ai_summary = COALESCE(ai_summary, ?), updated_at = ? WHERE id = ?",
                     )
                     .bind(caption)
+                    .bind(chrono::Utc::now())
                     .bind(photo.id)
                     .execute(&state.db)
                     .await;
@@ -582,8 +583,9 @@ pub async fn generate_summary(
     match state.ml_client.get_vision_caption(&photo.path).await {
         Ok(resp) => {
             let summary = resp.summary.or(resp.caption).unwrap_or_default();
-            sqlx::query("UPDATE photos SET ai_summary = ? WHERE id = ?")
+            sqlx::query("UPDATE photos SET ai_summary = ?, updated_at = ? WHERE id = ?")
                 .bind(&summary)
+                .bind(chrono::Utc::now())
                 .bind(photo.id)
                 .execute(&state.db)
                 .await
@@ -895,6 +897,9 @@ pub async fn update_photo_metadata(
             json!({ "photo_id": photo.id, "message": "No fields to update" }),
         ));
     }
+    // Stamp the change so two-way sync sees this edit as newer than any
+    // cached copy on the phone (caption/date/location all sync).
+    sets.push("updated_at = ?");
     let sql = format!("UPDATE photos SET {} WHERE id = ?", sets.join(", "));
     let mut query = sqlx::query(&sql);
     if let Some(ref v) = payload.date_taken {
@@ -924,6 +929,7 @@ pub async fn update_photo_metadata(
     if let Some(ref v) = payload.exif_iso {
         query = query.bind(v);
     }
+    query = query.bind(chrono::Utc::now());
     query = query.bind(photo.id);
     query
         .execute(&state.db)

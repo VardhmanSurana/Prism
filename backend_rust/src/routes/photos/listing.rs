@@ -171,23 +171,7 @@ pub async fn get_photo(
     Path(id): Path<String>,
 ) -> Result<Json<Photo>, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
-    if photo.is_locked {
-        let vault_initialized: Option<String> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_initialized'")
-                .fetch_optional(&state.db)
-                .await
-                .ok()
-                .flatten();
-
-        if vault_initialized.as_deref() == Some("true")
-            && !crate::services::vault_crypto::get_vault().is_unlocked()
-        {
-            return Err((
-                StatusCode::LOCKED,
-                "Vault is locked. Unlock the vault to view this photo.".to_string(),
-            ));
-        }
-    }
+    super::ensure_photo_access_allowed(&state.db, &photo).await?;
     Ok(Json(photo))
 }
 

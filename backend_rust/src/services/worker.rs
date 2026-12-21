@@ -1599,6 +1599,60 @@ pub async fn prioritize_album(db: &DbPool, album_id: i64) -> Result<u64, sqlx::E
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn test_prioritize_album_boosts_only_pending_jobs() {
+        use crate::db::init_db;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let photo_id = insert_test_photo(&pool).await;
+        let album_id: i64 = sqlx::query_scalar(
+            "INSERT INTO albums (name, type) VALUES ('priority test', 'manual') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO photo_albums (photo_id, album_id) VALUES (?, ?)")
+            .bind(photo_id)
+            .bind(album_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let pending: i64 = sqlx::query_scalar(
+            "INSERT INTO background_jobs (photo_id, job_type, status, priority) \
+             VALUES (?, 'sequential_analysis', 'pending', 0) RETURNING id",
+        )
+        .bind(photo_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let completed: i64 = sqlx::query_scalar(
+            "INSERT INTO background_jobs (photo_id, job_type, status, priority) \
+             VALUES (?, 'sequential_analysis', 'completed', 0) RETURNING id",
+        )
+        .bind(photo_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let affected = prioritize_album(&pool, album_id).await.unwrap();
+        assert_eq!(affected, 1, "only the pending job is boosted");
+
+        let pending_priority: i64 =
+            sqlx::query_scalar("SELECT priority FROM background_jobs WHERE id = ?")
+                .bind(pending)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let completed_priority: i64 =
+            sqlx::query_scalar("SELECT priority FROM background_jobs WHERE id = ?")
+                .bind(completed)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pending_priority, 100);
+        assert_eq!(completed_priority, 0);
+    }
+
     #[test]
     fn test_in_flight_tracks_parallel_jobs() {
         let worker = WorkerState::new(&["siglip"]);

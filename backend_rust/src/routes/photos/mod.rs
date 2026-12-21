@@ -56,3 +56,30 @@ pub async fn find_photo_by_id_or_uuid(
 
     Ok(photo)
 }
+
+/// Refuses a locked photo while the vault is locked, exactly like GET
+/// /photos/:id. Mutating or reading a locked photo's data must never be a way
+/// around the vault, so every handler that touches one calls this.
+pub async fn ensure_photo_access_allowed(
+    db: &sqlx::SqlitePool,
+    photo: &Photo,
+) -> Result<(), (StatusCode, String)> {
+    if photo.is_locked {
+        let vault_initialized: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_initialized'")
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten();
+
+        if vault_initialized.as_deref() == Some("true")
+            && !crate::services::vault_crypto::get_vault().is_unlocked()
+        {
+            return Err((
+                StatusCode::LOCKED,
+                "Vault is locked. Unlock the vault to view this photo.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}

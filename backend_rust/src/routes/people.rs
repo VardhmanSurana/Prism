@@ -232,6 +232,18 @@ pub async fn rename_person(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    // The display label of every linked photo changed, so phone sync must
+    // see those photos as dirty.
+    sqlx::query(
+        "UPDATE photos SET updated_at = ? \
+         WHERE id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
+    )
+    .bind(chrono::Utc::now())
+    .bind(person.id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
     Ok(Json(json!({
         "status": "success",
         "person_id": person.id,
@@ -254,6 +266,18 @@ pub async fn delete_person(
     let mut tx = crate::db::begin_write(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // The photos keep existing with one label fewer: stamp them so phone sync
+    // sees the removal (a purged photo needs no stamp; it disappears entirely).
+    sqlx::query(
+        "UPDATE photos SET updated_at = ? \
+         WHERE id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
+    )
+    .bind(chrono::Utc::now())
+    .bind(person.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     for statement in [
         "DELETE FROM photo_people WHERE person_id = ?",
@@ -524,6 +548,7 @@ pub async fn get_photo_faces(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id).await?;
+    crate::routes::photos::ensure_photo_access_allowed(&state.db, &photo).await?;
 
     #[derive(sqlx::FromRow)]
     struct FaceRow {
@@ -606,6 +631,13 @@ pub async fn scan_photo_faces(
         .execute(&state.db)
         .await;
     let _ = sqlx::query("DELETE FROM photo_people WHERE photo_id = ?")
+        .bind(photo_id)
+        .execute(&state.db)
+        .await;
+
+    // Old labels are gone: stamp the photo so the phone notices the removal.
+    let _ = sqlx::query("UPDATE photos SET updated_at = ? WHERE id = ?")
+        .bind(chrono::Utc::now())
         .bind(photo_id)
         .execute(&state.db)
         .await;
@@ -1090,6 +1122,18 @@ pub async fn merge_people(
                 .ok();
         }
     }
+
+    // Sources were folded into the target: every photo touched now shows a
+    // different label set, so stamp them all.
+    sqlx::query(
+        "UPDATE photos SET updated_at = ? \
+         WHERE id IN (SELECT photo_id FROM photo_people WHERE person_id = ?)",
+    )
+    .bind(chrono::Utc::now())
+    .bind(payload.target_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     tx.commit()
         .await

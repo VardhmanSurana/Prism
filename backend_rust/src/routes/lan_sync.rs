@@ -280,16 +280,20 @@ pub async fn get_manifest(
         id: i64,
         uuid: Option<String>,
         hash: Option<String>,
+        filename: String,
+        mime_type: String,
         date_taken: Option<chrono::DateTime<chrono::Utc>>,
         date: Option<chrono::DateTime<chrono::Utc>>,
         upload_date: Option<chrono::DateTime<chrono::Utc>>,
+        updated_at: Option<chrono::DateTime<chrono::Utc>>,
         is_favorite: bool,
         file_size: Option<i64>,
     }
 
     let items = sqlx::query_as::<_, ManifestItem>(
         r#"
-        SELECT id, uuid, hash, date_taken, date, upload_date, is_favorite, file_size
+        SELECT id, uuid, hash, filename, mime_type, date_taken, date, upload_date,
+               updated_at, is_favorite, file_size
         FROM photos
         WHERE is_trash = 0 AND is_locked = 0
         ORDER BY id DESC
@@ -302,16 +306,25 @@ pub async fn get_manifest(
     let json_items: Vec<Value> = items
         .into_iter()
         .map(|item| {
-            let updated_at = item
+            // `date_taken` keeps its historical fallback chain; `updated_at`
+            // prefers the real change stamp and falls back the same way only
+            // for rows that predate the column.
+            let date_taken = item
                 .date_taken
                 .or(item.date)
                 .or(item.upload_date)
                 .map(|d| d.to_rfc3339());
+            let updated_at = item
+                .updated_at
+                .map(|d| d.to_rfc3339())
+                .or_else(|| date_taken.clone());
             json!({
                 "id": item.id,
                 "uuid": item.uuid.unwrap_or_else(|| item.id.to_string()),
                 "hash": item.hash.unwrap_or_default(),
-                "date_taken": updated_at.clone(),
+                "filename": item.filename,
+                "mime_type": item.mime_type,
+                "date_taken": date_taken,
                 "updated_at": updated_at,
                 "is_favorite": item.is_favorite,
                 "file_size": item.file_size.unwrap_or(0)
