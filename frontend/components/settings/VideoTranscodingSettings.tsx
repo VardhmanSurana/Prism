@@ -294,6 +294,21 @@ export const VideoTranscodingSettings: React.FC<VideoTranscodingSettingsProps> =
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="space-y-1.5">
+            <span className="text-xs text-zinc-300 block">Proxy video codec</span>
+            <Dropdown
+              className="w-full"
+              value={settings.video_codec}
+              onChange={(v) => update('video_codec', v)}
+              options={[
+                { value: 'h264', label: 'H.264 (Best compatibility)' },
+                { value: 'hevc', label: 'H.265 / HEVC (Smaller files)' },
+                { value: 'vp9', label: 'VP9 (Web-optimised)' },
+                { value: 'av1', label: 'AV1 (Smallest files, slowest)' },
+              ]}
+            />
+          </div>
+
+          <div className="space-y-1.5">
             <span className="text-xs text-zinc-300 block">Audio codec</span>
             <Dropdown
               className="w-full"

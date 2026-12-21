@@ -135,7 +135,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
 
   const [gpuMode, setGpuMode] = useState('webgpu');
   const [workerCores, setWorkerCores] = useState(6);
-  const [proxyQuality, setProxyQuality] = useState('prores-proxy');
   const [originalsDir, setOriginalsDir] = useState('/Volumes/PrismStudio-NVMe/Master_RAW/');
   const [isSavingEngine, setIsSavingEngine] = useState(false);
   const [engineSaveError, setEngineSaveError] = useState<string | null>(null);
@@ -204,7 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
       const currentRes = await fetch(`${API_BASE}/api/v1/settings/general`);
       if (!currentRes.ok) throw new Error(`Failed to read current settings (HTTP ${currentRes.status})`);
       const current = await currentRes.json();
-      const payload = { ...current, GPU_MODE: gpuMode, PROXY_QUALITY: proxyQuality };
+      const payload = { ...current, GPU_MODE: gpuMode };
       const res = await fetch(`${API_BASE}/api/v1/settings/general`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -501,25 +500,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                             Local filesystem root monitored via kernel kqueue / fsevents descriptors.
                           </span>
                         </div>
-
-                        <div className="flex flex-col gap-2">
-                          <label className="text-xs font-medium text-[#f5f0ed]">
-                            Proxy Generation Quality
-                          </label>
-                          <Dropdown
-                            className="w-full"
-                            value={proxyQuality}
-                            onChange={setProxyQuality}
-                            options={[
-                              { value: 'prores-proxy', label: 'ProRes 422 Proxy (1080p, 50% Bitrate)' },
-                              { value: 'hevc-10bit', label: 'H.265 / HEVC 10-bit (Fast scrubbing)' },
-                              { value: 'av1', label: 'AV1 Near-Lossless (High compression)' },
-                            ]}
-                          />
-                          <span className="text-[11px] text-[#78716c]">
-                            High-performance intermediate render target for real-time video playback.
-                          </span>
-                        </div>
                       </div>
                     </div>
 
@@ -534,7 +514,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                           onClick={() => {
                             setGpuMode('webgpu');
                             setWorkerCores(6);
-                            setProxyQuality('prores-proxy');
                             setOriginalsDir('/Volumes/PrismStudio-NVMe/Master_RAW/');
                             setEngineSaveError(null);
                             showToast('Reverted engine settings to defaults');

@@ -96,7 +96,6 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
   // Engine configuration state
   const [gpuMode, setGpuMode] = useState('webgpu');
   const [workerCores, setWorkerCores] = useState(6);
-  const [proxyQuality, setProxyQuality] = useState('prores-proxy');
   const [originalsDir, setOriginalsDir] = useState('/Volumes/PrismStudio-NVMe/Master_RAW/');
   const [isSavingEngine, setIsSavingEngine] = useState(false);
   const [engineSaveError, setEngineSaveError] = useState<string | null>(null);
@@ -208,7 +207,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
       const currentRes = await fetch(`${API_BASE}/api/v1/settings/general`);
       if (!currentRes.ok) throw new Error(`Failed to read current settings (HTTP ${currentRes.status})`);
       const current = await currentRes.json();
-      const payload = { ...current, GPU_MODE: gpuMode, PROXY_QUALITY: proxyQuality };
+      const payload = { ...current, GPU_MODE: gpuMode };
       const res = await fetch(`${API_BASE}/api/v1/settings/general`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -289,7 +288,6 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
         hardware: {
           gpu_mode: gpuMode,
           worker_cores: workerCores,
-          proxy_quality: proxyQuality,
           originals_directory: originalsDir
         },
         integrity: {
