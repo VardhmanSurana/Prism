@@ -263,7 +263,8 @@ fn fnv1a_32(s: &str) -> u32 {
 
 /// Deterministic proxy filename for a source + target height. Includes a hash
 /// of the full source path so identically named files in different folders
-/// never collide.
+/// never collide, and the codec so changing the proxy codec setting produces a
+/// new file instead of reusing one in the old codec.
 pub fn proxy_path_for(source_path: &str, height: u32) -> PathBuf {
     let stem = std::path::Path::new(source_path)
         .file_stem()
@@ -272,7 +273,14 @@ pub fn proxy_path_for(source_path: &str, height: u32) -> PathBuf {
     // Flatten any path separators so proxies stay in a single flat directory.
     let safe_stem: String = stem.chars().filter(|c| *c != '/' && *c != '\\').collect();
     let hash = fnv1a_32(source_path);
-    proxy_dir().join(format!("{}_{:08x}_proxy_{}p.mp4", safe_stem, hash, height))
+    let codec = ProxyCodec::from_setting(&get_transcode_settings().video_codec);
+    proxy_dir().join(format!(
+        "{}_{:08x}_proxy_{}p.{}",
+        safe_stem,
+        hash,
+        height,
+        codec.file_extension()
+    ))
 }
 
 /// Result handed back to the HTTP layer: the job id to poll, an immediate
@@ -554,6 +562,65 @@ pub fn detect_encoder() -> H264Encoder {
     })
 }
 
+/// Video codec for generated proxies, from `TranscodeSettings::video_codec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxyCodec {
+    H264,
+    Hevc,
+    Vp9,
+    Av1,
+}
+
+impl ProxyCodec {
+    fn from_setting(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hevc" | "h265" => Self::Hevc,
+            "vp9" => Self::Vp9,
+            "av1" => Self::Av1,
+            _ => Self::H264,
+        }
+    }
+
+    /// Software encoder name (`-c:v`). H.264 also keeps the hardware paths in
+    /// `run_ffmpeg_with_encoder`.
+    fn software_encoder(&self) -> &'static str {
+        match self {
+            Self::H264 => "libx264",
+            Self::Hevc => "libx265",
+            Self::Vp9 => "libvpx-vp9",
+            Self::Av1 => "libaom-av1",
+        }
+    }
+
+    /// `Err` when the requested codec cannot be produced on this host, so the
+    /// UI setting never silently degrades into a different codec.
+    fn ensure_available(&self) -> Result<(), String> {
+        if *self == Self::H264 {
+            return Ok(());
+        }
+        let encoder = self.software_encoder();
+        let listed = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(encoder))
+            .unwrap_or(false);
+        if listed {
+            Ok(())
+        } else {
+            Err(format!(
+                "{encoder} is not available in this ffmpeg build; choose H.264 for proxies"
+            ))
+        }
+    }
+
+    fn file_extension(&self) -> &'static str {
+        match self {
+            Self::H264 | Self::Hevc | Self::Av1 => "mp4",
+            Self::Vp9 => "webm",
+        }
+    }
+}
+
 fn choose_encoder(settings: &TranscodeSettings) -> H264Encoder {
     match settings.hw_accel.as_str() {
         "cpu" | "disabled" => H264Encoder::Libx264,
@@ -650,6 +717,43 @@ fn run_ffmpeg_with_encoder(
         _ => String::new(),
     };
 
+    let codec = ProxyCodec::from_setting(&settings.video_codec);
+    if codec != ProxyCodec::H264 {
+        // Non-H.264 proxies always take the software path: the hardware
+        // encoders below are H.264-only.
+        codec
+            .ensure_available()
+            .map_err(|e| format!("proxy codec unavailable: {e}"))?;
+        cmd.arg("-vf")
+            .arg(format!("{scale_filter}{tonemap_filter}"));
+        let crf_str = settings.crf.clamp(10, 51).to_string();
+        let preset = if settings.preset.is_empty() {
+            "veryfast"
+        } else {
+            settings.preset.as_str()
+        };
+        cmd.args(["-c:v", codec.software_encoder()]);
+        match codec {
+            ProxyCodec::Vp9 => cmd.args(["-crf", &crf_str, "-b:v", "0", "-row-mt", "1"]),
+            ProxyCodec::Av1 => cmd.args(["-crf", &crf_str, "-b:v", "0", "-cpu-used", "6"]),
+            _ => cmd.args(["-crf", &crf_str, "-preset", preset, "-pix_fmt", "yuv420p"]),
+        };
+        match settings.audio_codec.as_str() {
+            "opus" => cmd.args(["-c:a", "libopus", "-b:a", "128k"]),
+            "mp3" => cmd.args(["-c:a", "libmp3lame", "-b:a", "128k"]),
+            _ => cmd.args(["-c:a", "aac", "-b:a", "128k"]),
+        };
+        if settings.keyframe_interval > 0 {
+            cmd.args(["-g", &settings.keyframe_interval.to_string()]);
+        }
+        if codec == ProxyCodec::Vp9 {
+            // VP9 in WebM: no faststart flag.
+            return finish_encode(cmd, target, codec.file_extension());
+        }
+        cmd.args(["-movflags", "+faststart"]);
+        return finish_encode(cmd, target, codec.file_extension());
+    }
+
     let filter = match encoder {
         H264Encoder::Vaapi => format!("{scale_filter}{tonemap_filter},format=nv12,hwupload"),
         _ => format!("{scale_filter}{tonemap_filter}"),
@@ -718,9 +822,17 @@ fn run_ffmpeg_with_encoder(
 
     cmd.args(["-movflags", "+faststart"]);
 
-    // Write to a unique temp file and atomically rename on completion so
-    // callers never see a half-written MP4 before `+faststart` finishes.
-    let tmp_target = target.with_extension(format!("part.{}.mp4", uuid::Uuid::new_v4()));
+    finish_encode(cmd, target, "mp4")
+}
+
+/// Runs `cmd`, writing to a unique temp file and atomically renaming on success
+/// so callers never see a half-written proxy before `+faststart` finishes.
+fn finish_encode(
+    mut cmd: std::process::Command,
+    target: &PathBuf,
+    extension: &str,
+) -> Result<(), String> {
+    let tmp_target = target.with_extension(format!("part.{}.{extension}", uuid::Uuid::new_v4()));
     cmd.arg(&tmp_target);
 
     let status = cmd
@@ -735,10 +847,7 @@ fn run_ffmpeg_with_encoder(
         Ok(())
     } else {
         let _ = std::fs::remove_file(&tmp_target);
-        Err(format!(
-            "ffmpeg with {:?} exited with status {status}",
-            encoder
-        ))
+        Err(format!("ffmpeg exited with status {status}"))
     }
 }
 
