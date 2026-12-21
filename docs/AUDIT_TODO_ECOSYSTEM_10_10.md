@@ -83,9 +83,11 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
 
 ## 4. Production readiness / stability — 4/10 → 10/10
 
-- [~] Implement real push events (`tokio::sync::broadcast` + emit points) to replace the
-  faked 5-second-interval SSE status (`AUDIT_TODO.md`) — the status stream is now live, the
-  broadcast bus for per-photo/job events is still open.
+- [x] Implement real push events (`tokio::sync::broadcast` + emit points) to replace the
+  faked 5-second-interval SSE status (`AUDIT_TODO.md`) — the status stream is live and the
+  broadcast bus (`services/event_bus.rs`) emits `new_photo`, `photo_trashed`,
+  `photo_updated` and `job_completed` from imports, trash/restore and the worker. Automatic
+  proxies and other long-running jobs still surface only through the status poll.
 - [x] Fix the three deferred CLI commands (`prism export`, `prism config`, `prism import`).
 - [x] Add HNSW↔SQLite reconciliation on load plus a tombstone policy so the vector index stops
   drifting from the source of truth (`AUDIT_TODO.md` P2).
