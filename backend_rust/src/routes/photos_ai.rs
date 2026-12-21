@@ -65,14 +65,18 @@ pub async fn trigger_ocr_bboxes(
 
     let path = photo.path.clone();
     let _slot = crate::services::inference_slot::acquire("ocr-bboxes").await;
-    let result = tokio::task::spawn_blocking(move || crate::services::ocr_engine::recognize(&path))
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("OCR task panicked: {}", e),
-            )
-        })?;
+    // The slot is held here, so the OCR sessions must not treat it as
+    // contention from another job (that would pin them to CPU forever).
+    let result = tokio::task::spawn_blocking(move || {
+        crate::services::ocr_engine::recognize_with_slot(&path, true)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("OCR task panicked: {}", e),
+        )
+    })?;
 
     match result {
         Ok(ocr_result) => {

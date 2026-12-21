@@ -131,11 +131,36 @@ pub fn build_session(path: impl AsRef<Path>, tag: &str) -> Result<Session, ort::
     }
 }
 
-/// Build a Tier-1 ultra-lightweight session (OCR, YOLO, U2NetP, FaceID, SAM decoder).
-/// If the GPU is currently under load from a heavyweight task, it immediately routes to CPU
-/// to eliminate GPU queue contention and maintain instant response times.
+/// Build a Tier-1 ultra-lightweight session (OCR, YOLO, U2NetP, FaceID, SAM decoder)
+/// for a caller that holds the inference slot. The slot is already ours, so the
+/// GPU is by definition not contended by another job: checking `is_busy_sync`
+/// here would see our own guard and silently pin the model to CPU for the whole
+/// process lifetime (sessions are cached and never reloaded).
+pub fn build_tier1_session_reserved(
+    path: impl AsRef<Path>,
+    tag: &str,
+) -> Result<Session, ort::Error> {
+    if !is_cuda_usable() {
+        return build_cpu_session(path, tag);
+    }
+    build_session(path, tag)
+}
+
+/// Build a Tier-1 session for a caller that does NOT hold the inference slot
+/// (e.g. the background OCR analyzer). If a heavyweight job is running, route
+/// to CPU instead of contending for VRAM.
+///
+/// This check is best effort: between it and the CUDA allocation another job
+/// can acquire the slot, so it narrows the window rather than closing it.
 pub fn build_tier1_session(path: impl AsRef<Path>, tag: &str) -> Result<Session, ort::Error> {
-    if !is_cuda_usable() || crate::services::inference_slot::is_busy_sync() {
+    if !is_cuda_usable() {
+        return build_cpu_session(path, tag);
+    }
+    if crate::services::inference_slot::is_busy_sync() {
+        tracing::info!(
+            "[ONNX] inference slot busy; loading Tier-1 model '{}' on CPU",
+            tag
+        );
         return build_cpu_session(path, tag);
     }
     build_session(path, tag)

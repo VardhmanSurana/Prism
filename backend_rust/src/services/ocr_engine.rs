@@ -113,9 +113,20 @@ fn load_dict() -> Result<Vec<String>, String> {
     Ok(chars)
 }
 
-fn load_session(path: &str, label: &str) -> Result<(Session, String, String), String> {
-    let build = crate::services::onnx_helper::build_tier1_session(path, label)
-        .map_err(|e| format!("Failed to load {} model {}: {}", label, path, e))?;
+fn load_session(
+    path: &str,
+    label: &str,
+    reserved: bool,
+) -> Result<(Session, String, String), String> {
+    // Slotted callers already own the inference slot (see
+    // onnx_helper::build_tier1_session_reserved); unslotted ones keep the
+    // best-effort busy check.
+    let built = if reserved {
+        crate::services::onnx_helper::build_tier1_session_reserved(path, label)
+    } else {
+        crate::services::onnx_helper::build_tier1_session(path, label)
+    };
+    let build = built.map_err(|e| format!("Failed to load {} model {}: {}", label, path, e))?;
 
     let input_name = build
         .inputs()
@@ -132,7 +143,7 @@ fn load_session(path: &str, label: &str) -> Result<(Session, String, String), St
     Ok((build, input_name, output_name))
 }
 
-fn get_sessions() -> Result<Arc<OcrSessions>, String> {
+fn get_sessions(slot_reserved: bool) -> Result<Arc<OcrSessions>, String> {
     if let Ok(guard) = OCR.read() {
         if let Some(ref cached) = *guard {
             return Ok(cached.clone());
@@ -161,8 +172,8 @@ fn get_sessions() -> Result<Arc<OcrSessions>, String> {
         }
     };
 
-    let (det_sess, det_in, det_out) = load_session(det, "det")?;
-    let (rec_sess, rec_in, rec_out) = load_session(rec, "rec")?;
+    let (det_sess, det_in, det_out) = load_session(det, "det", slot_reserved)?;
+    let (rec_sess, rec_in, rec_out) = load_session(rec, "rec", slot_reserved)?;
     let dict = load_dict()?;
 
     let sessions = Arc::new(OcrSessions {
@@ -609,7 +620,13 @@ fn ctc_decode(
 
 /// Run the full PP-OCRv4 pipeline on an image file.
 pub fn recognize(photo_path: &str) -> Result<OcrResult, String> {
-    let sessions = get_sessions()?;
+    recognize_with_slot(photo_path, false)
+}
+
+/// Like [`recognize`], but states whether the caller already holds the
+/// inference slot. The background analyzer does not; the request path does.
+pub fn recognize_with_slot(photo_path: &str, slot_reserved: bool) -> Result<OcrResult, String> {
+    let sessions = get_sessions(slot_reserved)?;
 
     let mut img = crate::services::image_decode::decode_file(std::path::Path::new(photo_path))?;
     let (orig_w_f, orig_h_f) = (img.width() as f32, img.height() as f32);

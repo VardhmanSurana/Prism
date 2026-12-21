@@ -295,7 +295,7 @@ impl SegmentationEngine {
             let mut session_guard = self.u2netp.lock().unwrap();
             if session_guard.is_none() {
                 *session_guard = Some(
-                    crate::services::onnx_helper::build_tier1_session(
+                    crate::services::onnx_helper::build_tier1_session_reserved(
                         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                             .join("models/segmentation/u2netp.onnx"),
                         "U2NetP",
@@ -638,7 +638,7 @@ impl SegmentationEngine {
         let mut fp_guard = self.face_parsing.lock().unwrap();
         if fp_guard.is_none() {
             *fp_guard = Some(
-                crate::services::onnx_helper::build_tier1_session(
+                crate::services::onnx_helper::build_tier1_session_reserved(
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("models/face/face_parsing.onnx"),
                     "Face-Parsing",

@@ -81,8 +81,9 @@ fn build_sam() -> Result<SamEngine, String> {
         .map(|o| o.name().to_string())
         .ok_or("SAM encoder has no outputs")?;
 
-    let decoder = crate::services::onnx_helper::build_tier1_session(decoder_path, "SAM-Decoder")
-        .map_err(|e| format!("Failed to load SAM decoder: {}", e))?;
+    let decoder =
+        crate::services::onnx_helper::build_tier1_session_reserved(decoder_path, "SAM-Decoder")
+            .map_err(|e| format!("Failed to load SAM decoder: {}", e))?;
     let decoder_inputs: Vec<String> = decoder
         .inputs()
         .iter()
