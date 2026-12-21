@@ -3686,6 +3686,56 @@ mod server_enhancement_tests {
         }
 
         #[tokio::test]
+        async fn test_setup_token_gate_rejects_a_claimer_without_the_secret() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            auth::set_setting(&pool, "auth_setup_token", "open-sesame-42")
+                .await
+                .unwrap();
+
+            // Wrong or missing token: nothing is created.
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    REMOTE,
+                    json!({ "username": "intruder", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert_eq!(body_json(res).await["reason"], json!("setup_token_required"));
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    REMOTE,
+                    json!({
+                        "username": "intruder",
+                        "password": PASSWORD,
+                        "setup_token": "wrong-token",
+                    }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert!(auth::find_user_by_username(&pool, "intruder")
+                .await
+                .unwrap()
+                .is_none());
+
+            // The right token claims the account as usual.
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    REMOTE,
+                    json!({
+                        "username": "warden",
+                        "password": PASSWORD,
+                        "setup_token": "open-sesame-42",
+                    }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::CREATED);
+        }
+
+        #[tokio::test]
         async fn test_setup_claims_admin_once() {
             let pool = init_db("sqlite::memory:").await.unwrap();
             let server = Server::new(pool.clone()).await;

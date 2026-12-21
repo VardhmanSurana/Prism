@@ -126,6 +126,9 @@ pub struct SetupRequest {
     pub username: String,
     pub email: Option<String>,
     pub password: String,
+    /// Required only when the administrator set `auth_setup_token`.
+    #[serde(default)]
+    pub setup_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -151,6 +154,9 @@ pub struct CreateUserRequest {
 #[derive(Debug, Deserialize)]
 pub struct AuthSettingsRequest {
     pub trust_loopback: bool,
+    /// Optional: set or clear (empty string) the setup token.
+    #[serde(default)]
+    pub setup_token: Option<String>,
 }
 
 fn error(status: StatusCode, error: &str, reason: &str) -> Response {
@@ -290,12 +296,42 @@ pub async fn status(
     .into_response()
 }
 
+/// `auth_setup_token` closes the setup window to clients that know a secret.
+///
+/// Set it from the server machine (Utilities → Security, or the setting itself)
+/// and only a claimer carrying it can take the account. Unset, the first client
+/// wins as before, so this is opt-in and never locks anyone out of a fresh
+/// install: the admin can always clear it from the machine via
+/// `PRISM_RESET_ADMIN_PASSWORD` or the settings table.
+async fn setup_token_matches(state: &AppState, provided: Option<&str>) -> bool {
+    let expected: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'auth_setup_token'")
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|value: String| value.trim().to_string())
+            .filter(|value: &String| !value.is_empty());
+    match expected {
+        None => true,
+        Some(expected) => match provided {
+            Some(provided) => {
+                let a = expected.as_bytes();
+                let b = provided.trim().as_bytes();
+                a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+            }
+            None => false,
+        },
+    }
+}
+
 /// POST /api/v1/auth/setup — first-run account claim.
 ///
-/// With `users` empty, the first client to reach this becomes admin — from any
-/// origin, which is the least-secure option chosen for its UX. The window closes
-/// on the first success, and the insert runs in a transaction that re-checks
-/// emptiness, so two racing clients cannot both win: the loser gets 409.
+/// With `users` empty, the first client to reach this becomes admin. The window
+/// closes on the first success, and the insert runs in a transaction that
+/// re-checks emptiness, so two racing clients cannot both win: the loser gets
+/// 409. When `auth_setup_token` is set (see `setup_token_matches`), a claimer
+/// must carry it in the `setup_token` field, which removes the race entirely.
 pub async fn setup(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -309,6 +345,14 @@ pub async fn setup(
             return too_many_requests(wait);
         }
         record_setup_attempt(&state, &ip);
+    }
+
+    if !setup_token_matches(&state, request.setup_token.as_deref()).await {
+        return error(
+            StatusCode::FORBIDDEN,
+            "setup_token_required",
+            "setup_token_required",
+        );
     }
 
     if let Some(response) = name_rejected(&request.username) {
@@ -775,8 +819,16 @@ pub async fn auth_settings(
 ) -> Response {
     let peer = effective_ip(connect, &headers);
     let (key_enabled, key_value) = resolve_api_key_gate(&state).await;
+    let setup_token_set: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'auth_setup_token'
+                       AND TRIM(value) <> '')",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(false);
     Json(json!({
         "trust_loopback": auth::trust_loopback_enabled(&state.db).await,
+        "setup_token_set": setup_token_set,
         "caller_is_loopback": peer.is_loopback(),
         "caller_kind": principal.0.as_ref().map(|p| kind_str(p.kind)),
         "api_key_protection": key_enabled && key_value.is_some(),
@@ -800,16 +852,33 @@ pub async fn update_auth_settings(
         return forbidden("loopback_only");
     }
 
-    match auth::set_bool_setting(&state.db, "auth_trust_loopback", request.trust_loopback).await {
-        Ok(()) => {
-            invalidate_loopback_trust_cache();
-            // A remote client that was relying on trust being on must see the
-            // change now, not within the two-second cache window.
-            Json(json!({ "status": "success", "trust_loopback": request.trust_loopback }))
-                .into_response()
-        }
-        Err(e) => server_error("update_failed", &e),
+    if let Err(e) =
+        auth::set_bool_setting(&state.db, "auth_trust_loopback", request.trust_loopback).await
+    {
+        return server_error("update_failed", &e);
     }
+    invalidate_loopback_trust_cache();
+
+    // An empty token clears the gate; anything else must be long enough to be
+    // worth typing on a setup screen.
+    if let Some(token) = request.setup_token.as_deref() {
+        let token = token.trim();
+        if !token.is_empty() && token.len() < 8 {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "setup_token_too_short",
+            );
+        }
+        if let Err(e) = auth::set_setting(&state.db, "auth_setup_token", token).await {
+            return server_error("update_failed", &e);
+        }
+    }
+
+    // A remote client that was relying on trust being on must see the change
+    // now, not within the two-second cache window.
+    Json(json!({ "status": "success", "trust_loopback": request.trust_loopback }))
+        .into_response()
 }
 
 fn require_admin(principal: Option<&RequestPrincipal>) -> Result<&RequestPrincipal, Box<Response>> {
