@@ -164,11 +164,12 @@ untouched suites (`mobileStore.test.ts`, `TransformPanel.test.tsx`).
   sites) — is closed: one install-time `window.fetch`/`EventSource` wrapper
   (`frontend/services/apiFetch.ts`) attaches credentials for our own URLs, so no call site
   needed editing.
-- [>] **`PROXY_QUALITY` is stored but never consumed** — the Utilities select offers
-  ProRes/HEVC/AV1 while `video_proxy` is H.264-only with a caller-supplied height
-  (`backend_rust/src/services/video_proxy.rs:614`); no backend code reads `PROXY_QUALITY`.
-  Deferred: either wire encoder selection through `run_ffmpeg_with_encoder` or trim the option
-  list; needs a product decision on supported codecs.
+- [x] **`PROXY_QUALITY` is stored but never consumed** ✅
+  - The dead `PROXY_QUALITY` select (Utilities and Library settings) is gone; the real
+    `video_codec` option (h264/hevc/vp9/av1) lives in Video Transcoding Settings.
+  - `video_proxy` reads it: non-H.264 proxies use libx265/libvpx-vp9/libaom-av1, error out
+    when ffmpeg lacks the encoder instead of silently producing H.264, and the proxy filename
+    includes the codec extension (`backend_rust/src/services/video_proxy.rs`, `ProxyCodec`).
 
 ## P4 — Dead / duplicate code
 

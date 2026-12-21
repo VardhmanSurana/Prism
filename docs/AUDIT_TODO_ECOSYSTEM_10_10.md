@@ -91,9 +91,9 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   drifting from the source of truth (`AUDIT_TODO.md` P2).
 - [~] Resolve the ONNX CPU/GPU inference-slot race (`AUDIT_TODO.md` P2) — the self-blocking fix
   landed; the TOCTOU window for the unslotted analyzer remains (needs a load permit).
-- [ ] Wire `PROXY_QUALITY` through to the actual encoder selection, or remove the dead setting
-  from the UI (`AUDIT_TODO.md` P3) — a setting that does nothing erodes trust fast for a
-  "it just works" product.
+- [x] Wire `PROXY_QUALITY` through to the actual encoder selection, or remove the dead setting
+  from the UI (`AUDIT_TODO.md` P3) — the dead select is removed and the real proxy codec
+  setting (h264/hevc/vp9/av1) drives `video_proxy`'s encoder choice.
 - [ ] Add an automated end-to-end smoke test suite (upload → index → search → edit → export →
   share → vault lock/unlock) that runs on every release, not just the unit/integration tests
   already in place — this is what would catch the next UTF-8-panic-class bug before release.
