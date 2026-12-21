@@ -550,22 +550,17 @@ async fn cmd_albums(c: &PrismClient, json: bool) -> Result<()> {
 /// cmd_import - Executes import command.
 async fn cmd_import(c: &PrismClient, path: &str, recursive: bool, json: bool) -> Result<()> {
     let payload = serde_json::json!({
-        "path": path,
         "file_path": path,
         "recursive": recursive,
     });
     let res: serde_json::Value = c
         .post_json("/api/v1/photos/expand-directory", &payload)
         .await?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&res)?);
-        return Ok(());
-    }
 
-    let files = res
+    let files: Vec<&str> = res
         .get("files")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<&str>>())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
 
     if files.is_empty() {
@@ -573,14 +568,32 @@ async fn cmd_import(c: &PrismClient, path: &str, recursive: bool, json: bool) ->
         return Ok(());
     }
 
-    let mut t = Table::new();
-    t.set_header(vec!["#".to_string(), "File Path".to_string()]);
-    for (idx, f) in files.iter().enumerate() {
-        t.add_row(vec![(idx + 1).to_string(), f.to_string()]);
+    // expand-directory only lists files; index them in one batch request.
+    let import: serde_json::Value = c
+        .post_json(
+            "/api/v1/photos/import-batch",
+            &serde_json::json!({ "paths": files }),
+        )
+        .await?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&import)?);
+        return Ok(());
     }
+
+    let imported = import.get("imported").and_then(|v| v.as_u64()).unwrap_or(0);
+    let skipped = import.get("skipped").and_then(|v| v.as_u64()).unwrap_or(0);
+    let failed = import.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+
+    let mut t = Table::new();
+    t.set_header(vec!["Outcome".to_string(), "Files".to_string()]);
+    t.add_row(vec!["Imported".to_string(), imported.to_string()]);
+    t.add_row(vec!["Already in library".to_string(), skipped.to_string()]);
+    t.add_row(vec!["Failed".to_string(), failed.to_string()]);
     println!("{t}");
     println!(
-        "\nExpanded {} file(s) from '{path}' (recursive: {recursive}).",
+        "\nIndexed {} of {} file(s) from '{path}' (recursive: {recursive}).",
+        imported + skipped,
         files.len()
     );
     Ok(())

@@ -1057,6 +1057,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/photos/inpaint/unload", post(photos::unload_inpaint))
         .route("/photos/magic-eraser/unload", post(photos::unload_inpaint))
         .route("/photos/expand-directory", post(photos::expand_directory))
+        .route("/photos/import-batch", post(photos::import_batch))
         .route("/sample-images/:filename", get(photos::serve_sample_image))
         .route(
             "/photos/bulk-adjustments",

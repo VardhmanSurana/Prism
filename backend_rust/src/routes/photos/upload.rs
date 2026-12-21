@@ -28,6 +28,13 @@ pub struct UploadJsonPayload {
 #[derive(Deserialize)]
 pub struct ExpandDirectoryRequest {
     pub file_path: String,
+    /// Walk subdirectories (default true, the historical behaviour).
+    #[serde(default = "default_true")]
+    pub recursive: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// True when the path contains a `..` component (traversal attempt).
@@ -644,10 +651,19 @@ pub async fn expand_directory(
         ));
     }
 
-    // Shared recursive walker (same rules as the watch-folder indexer:
-    // skips hidden entries and vault/backup artifacts).
+    // Shared media walker (same rules as the watch-folder indexer: skips
+    // hidden entries and vault/backup artifacts); non-recursive lists one level.
     let mut media_files = Vec::new();
-    crate::services::importer::collect_media_files_public(&canonical, &mut media_files);
+    if payload.recursive {
+        crate::services::importer::collect_media_files_public(&canonical, &mut media_files);
+    } else if let Ok(entries) = std::fs::read_dir(&canonical) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && crate::services::importer::is_importable_media(&path) {
+                media_files.push(path);
+            }
+        }
+    }
 
     tracing::info!(
         "Expanded directory '{}' into {} media files",
@@ -658,6 +674,36 @@ pub async fn expand_directory(
     Ok(Json(json!({
         "files": media_files
     })))
+}
+
+/// import_batch - Indexes a batch of on-disk media paths (bounded concurrency).
+pub async fn import_batch(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ImportBatchRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    if payload.paths.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "paths must not be empty".to_string(),
+        ));
+    }
+    let paths: Vec<std::path::PathBuf> = payload
+        .paths
+        .iter()
+        .map(|p| crate::services::importer::expand_tilde(p))
+        .collect();
+    let stats = crate::services::importer::import_batch(&state, &paths).await;
+    Ok(Json(json!({
+        "imported": stats.imported,
+        "skipped": stats.skipped,
+        "failed": stats.failed,
+        "total": paths.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ImportBatchRequest {
+    pub paths: Vec<String>,
 }
 
 /// unload_inpaint - Performs unload inpaint.
