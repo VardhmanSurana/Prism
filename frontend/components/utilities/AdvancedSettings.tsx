@@ -134,6 +134,52 @@ export const AdvancedSettings: React.FC = () => {
     }
   };
 
+  /**
+   * Download the portable profile (`.prismprofile`): advanced config minus
+   * machine-specific paths plus the general settings flags.
+   */
+  const exportProfile = async () => {
+    setStatus(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/settings/profile`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const profile = await res.json();
+      const blob = new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'prism.prismprofile';
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatus({ type: 'ok', message: 'Profile exported. Storage paths stay on this machine.' });
+    } catch (e) {
+      console.error('[AdvancedSettings] profile export failed:', e);
+      setStatus({ type: 'error', message: 'Failed to export the settings profile.' });
+    }
+  };
+
+  /** Apply a `.prismprofile` file over the current settings. */
+  const importProfile = async (file: File) => {
+    setSaving(true);
+    setStatus(null);
+    try {
+      const profile = JSON.parse(await file.text());
+      const res = await fetch(`${API_BASE}/api/v1/settings/profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile, only_missing: false }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setStatus({ type: 'ok', message: 'Profile imported. Restart to apply directory-independent changes.' });
+      await fetchSettings();
+    } catch (e) {
+      console.error('[AdvancedSettings] profile import failed:', e);
+      setStatus({ type: 'error', message: 'Failed to import the settings profile.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleCheckUpdateNow = async () => {
     setCheckingUpdate(true);
     setUpdateStatusText('Checking for latest updates...');
@@ -630,15 +676,39 @@ export const AdvancedSettings: React.FC = () => {
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={save}
-        disabled={saving}
-        className="inline-flex items-center gap-2 rounded-lg bg-[#e5a93c] px-4 py-2 text-xs font-bold text-black transition hover:opacity-90 disabled:opacity-50"
-      >
-        {saving ? <RefreshCw size={14} className="animate-spin" /> : <Save size={14} />}
-        {saving ? 'Saving...' : 'Save Advanced Settings'}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={save}
+          disabled={saving}
+          className="inline-flex items-center gap-2 rounded-lg bg-[#e5a93c] px-4 py-2 text-xs font-bold text-black transition hover:opacity-90 disabled:opacity-50"
+        >
+          {saving ? <RefreshCw size={14} className="animate-spin" /> : <Save size={14} />}
+          {saving ? 'Saving...' : 'Save Advanced Settings'}
+        </button>
+        <button
+          type="button"
+          onClick={exportProfile}
+          className="inline-flex items-center gap-2 rounded-lg border border-[rgba(255,255,255,0.08)] px-4 py-2 text-xs font-bold text-[#f5f0ed] transition hover:border-[#e5a93c] disabled:opacity-50"
+        >
+          <Download size={14} />
+          Export Profile
+        </button>
+        <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[rgba(255,255,255,0.08)] px-4 py-2 text-xs font-bold text-[#f5f0ed] transition hover:border-[#e5a93c]">
+          <Upload size={14} />
+          Import Profile
+          <input
+            type="file"
+            accept=".prismprofile,.json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void importProfile(file);
+              e.target.value = '';
+            }}
+          />
+        </label>
+      </div>
     </div>
   );
 };
