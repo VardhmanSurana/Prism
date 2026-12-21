@@ -30,6 +30,7 @@ import { AdvancedSettings } from '../utilities/AdvancedSettings';
 import { VideoTranscodingSettings } from './VideoTranscodingSettings';
 import { MemorySettings } from './MemorySettings';
 import { BackupSettings } from './BackupSettings';
+import { WebdavBackupSettings } from './WebdavBackupSettings';
 import { EmbeddingEngineCard } from './EmbeddingEngineCard';
 import { Dropdown } from '../ui/Dropdown';
 
@@ -68,8 +69,8 @@ const TABS: TabDef[] = [
   {
     id: 'backup',
     label: 'Backup & Offsite',
-    displayLabel: 'Telegram Offsite Backup',
-    description: 'Opt-in copy of your originals to a private Telegram channel, as documents, split when large.',
+    displayLabel: 'Offsite Backup (Telegram & WebDAV)',
+    description: 'Opt-in copy of your originals to a private Telegram channel or your own WebDAV server, split when large.',
     icon: Send,
     tag: 'Opt-in',
   },
@@ -381,6 +382,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
               {activeTab === 'backup' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <BackupSettings />
+                  <WebdavBackupSettings />
                 </div>
               )}
 
