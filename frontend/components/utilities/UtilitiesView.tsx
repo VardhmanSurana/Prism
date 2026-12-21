@@ -146,6 +146,19 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
     return () => window.removeEventListener('prism:open-utilities', handler);
   }, []);
 
+  // Deep link from the header's Activity Center entry: `#utilities/jobs` (or
+  // any other tab id) selects that tab on mount and on later hash changes,
+  // without adding a second source of tab state.
+  useEffect(() => {
+    const applyHash = () => {
+      const match = window.location.hash.match(/^#utilities\/(health|jobs|diagnostics|storage)$/);
+      if (match) setActiveTab(match[1] as UtilitiesTabId);
+    };
+    applyHash();
+    window.addEventListener('hashchange', applyHash);
+    return () => window.removeEventListener('hashchange', applyHash);
+  }, []);
+
   /** Vacuums the SQLite database after explicit confirmation. */
   const handleVacuumDatabase = async () => {
     if (maintenanceAction) return;

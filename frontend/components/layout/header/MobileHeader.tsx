@@ -80,7 +80,12 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
           <Settings size={18} />
         </button>
 
-        <NotificationsButton />
+        <NotificationsButton
+          onOpenActivityCenter={(tab = 'jobs') => {
+            window.location.hash = `utilities/${tab}`;
+            onChangeView('utilities');
+          }}
+        />
 
         <AccountMenu onChangeView={onChangeView} compact />
       </div>

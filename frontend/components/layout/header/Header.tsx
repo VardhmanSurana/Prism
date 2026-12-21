@@ -156,7 +156,16 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="hidden sm:inline">Monograph View</span>
         </button>
 
-        <NotificationsButton />
+        <NotificationsButton
+          onOpenActivityCenter={
+            onChangeView
+              ? (tab = 'jobs') => {
+                  window.location.hash = `utilities/${tab}`;
+                  onChangeView('utilities');
+                }
+              : undefined
+          }
+        />
 
         <AccountMenu onChangeView={onChangeView} />
 
