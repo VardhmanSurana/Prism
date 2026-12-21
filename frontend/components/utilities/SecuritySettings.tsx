@@ -38,13 +38,23 @@ interface KeySettings {
 
 interface GateSettings {
   trust_loopback: boolean;
+  setup_token_set: boolean;
   caller_is_loopback: boolean;
   caller_kind: string | null;
   api_key_protection: boolean;
 }
 
 type Status = { type: 'ok' | 'error'; message: string } | null;
-type Busy = 'reveal' | 'generate' | 'save' | 'toggle' | 'trust' | 'revoke' | 'refresh' | null;
+type Busy =
+  | 'reveal'
+  | 'generate'
+  | 'save'
+  | 'toggle'
+  | 'trust'
+  | 'setup'
+  | 'revoke'
+  | 'refresh'
+  | null;
 
 const relative = (unixSeconds: number): string => {
   const delta = Math.floor(Date.now() / 1000) - unixSeconds;
@@ -101,6 +111,7 @@ export const SecuritySettings: React.FC = () => {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [keyInput, setKeyInput] = useState('');
+  const [setupTokenInput, setSetupTokenInput] = useState('');
   const [busy, setBusy] = useState<Busy>(null);
 
   const load = useCallback(async () => {
@@ -200,6 +211,24 @@ export const SecuritySettings: React.FC = () => {
         message: gate.trust_loopback
           ? 'This machine now needs an account like any other device.'
           : 'Local clients are trusted again — no credential leaves this machine.',
+      });
+      await load();
+    });
+
+  const handleSaveSetupToken = () =>
+    run('setup', async () => {
+      if (!gate) return;
+      const token = setupTokenInput.trim();
+      await apiClient.post('/api/v1/auth/settings', {
+        trust_loopback: gate.trust_loopback,
+        setup_token: token,
+      });
+      setSetupTokenInput('');
+      setStatus({
+        type: 'ok',
+        message: token
+          ? 'First-run setup now needs this token. Keep it somewhere safe.'
+          : 'First-run setup is open to the first client again.',
       });
       await load();
     });
@@ -525,6 +554,47 @@ export const SecuritySettings: React.FC = () => {
           alone: any process on it can read the whole library and reset the administrator password.
           That is the local-first design, and the right setting unless other people have accounts on
           this machine — turn it off to make the server ask for a sign-in like any other device.
+        </p>
+        {localOnly && (
+          <p className="text-xs text-amber-400/80">
+            Only a client on the server itself can change this.
+          </p>
+        )}
+      </section>
+
+      {/* ── First-run setup token ───────────────────────────────────────── */}
+      <section className={CARD}>
+        <div className="flex items-center gap-2">
+          <KeyRound size={16} className="text-[#e5a93c]" />
+          <h3 className={HEADING}>First-Run Setup Token</h3>
+        </div>
+        <p className="text-xs text-[#78716c] leading-relaxed">
+          On a fresh install the first client to open setup owns the library. Set a token here and
+          only someone who knows it can claim the account. Leave it empty to keep setup open.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={setupTokenInput}
+            onChange={(e) => setSetupTokenInput(e.target.value)}
+            placeholder={gate?.setup_token_set ? '•••••••• set' : 'No token set'}
+            className={`${INPUT} max-w-sm`}
+            disabled={busy !== null || !gate || localOnly}
+          />
+          <button
+            type="button"
+            onClick={() => void handleSaveSetupToken()}
+            disabled={busy !== null || !gate || localOnly}
+            className={BUTTON}
+          >
+            {busy === 'setup' ? 'Saving…' : setupTokenInput.trim() ? 'Set token' : 'Clear token'}
+          </button>
+        </div>
+        <p className="text-[11px] text-[#78716c]">
+          {gate?.setup_token_set
+            ? 'A token is set: setup requires it.'
+            : 'No token: the first client to reach setup wins.'}
         </p>
         {localOnly && (
           <p className="text-xs text-amber-400/80">
