@@ -33,8 +33,9 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   misses non-/24 subnets.
 - [~] Extend sync beyond favorites + albums to tags, captions, edit history, and face/person
   labels (`CONNECT.md` §4 still lists these unchecked). Captions, date, location, favorites,
-  album names and person names now replicate through the versioned feed; tags, edit history
-  and face/person assignments still need their write sites wired in.
+  album names and person names now replicate through the versioned feed, and the phone speaks
+  the same protocol (`prism-mobile/src/lib/syncProtocolEngine.ts`); tags, edit history and
+  face/person assignments still need their write sites wired in.
 - [ ] Decide and implement a real "connect anywhere" story: today everything is LAN-only; add
   an optional relay/remote-access mode (e.g. WireGuard-style tunnel or a thin relay server)
   so "my devices find each other" also works off the home network, which Obsidian Sync and
