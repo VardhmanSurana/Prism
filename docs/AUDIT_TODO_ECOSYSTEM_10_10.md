@@ -109,9 +109,12 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
 - [x] Finish the Durable Activity Center header drawer (`PRODUCT_COHERENCE_ROADMAP.md` Phase 3
   — the notifications popover and the Utilities Jobs tab now share one attention summary,
   and "Open Activity Center" deep-links to `#utilities/jobs`).
-- [ ] Add remote/offsite backup guidance or a built-in one-click encrypted off-box backup
+- [x] Add remote/offsite backup guidance or a built-in one-click encrypted off-box backup
   target (even just "push an encrypted archive to a user-provided S3/B2/WebDAV endpoint") —
-  today the product's only backup story is a local `tar.gz` the user must remember to run.
+  built-in WebDAV destination in Settings → Backup (Nextcloud, ownCloud, a NAS, ...), next to
+  the Telegram one; parts are named by content hash under `prism-parts/` so a restore needs no
+  index. S3/B2 are not wired yet: they speak a different API, so the same queue would need a
+  second client.
 - [ ] Reduce the admin-claim window risk (see §3) so "instant setup" doesn't silently include a
   "whoever's device reaches the setup page first wins" trap on a shared home network.
 - [ ] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — currently
