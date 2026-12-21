@@ -1194,6 +1194,7 @@ mod server_enhancement_tests {
         // 6. expand_directory lists media in directory
         let expand_req = ExpandDirectoryRequest {
             file_path: media_dir.to_string_lossy().to_string(),
+            recursive: true,
         };
         let expand_res = expand_directory(axum::extract::Json(expand_req))
             .await
@@ -2172,7 +2173,10 @@ mod server_enhancement_tests {
         crate::db::last_insert_id(&res)
     }
 
-    async fn updated_at_of(pool: &crate::db::DbPool, photo_id: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+    async fn updated_at_of(
+        pool: &crate::db::DbPool,
+        photo_id: i64,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
         sqlx::query_scalar("SELECT updated_at FROM photos WHERE id = ?")
             .bind(photo_id)
             .fetch_one(pool)
@@ -2251,9 +2255,10 @@ mod server_enhancement_tests {
         // Favorite toggle.
         let fav_id = insert_sync_photo(&pool, "sync-fav", "fav.jpg").await;
         assert!(updated_at_of(&pool, fav_id).await.is_none());
-        let _ = crate::routes::photos::toggle_favorite(State(state.clone()), Path(fav_id.to_string()))
-            .await
-            .unwrap();
+        let _ =
+            crate::routes::photos::toggle_favorite(State(state.clone()), Path(fav_id.to_string()))
+                .await
+                .unwrap();
         let fav_stamp = updated_at_of(&pool, fav_id).await;
         assert!(fav_stamp.is_some(), "favorite toggle must stamp updated_at");
 
@@ -2358,12 +2363,13 @@ mod server_enhancement_tests {
         .await
         .unwrap();
 
-        let mut linked: Vec<i64> =
-            sqlx::query_scalar("SELECT person_id FROM photo_people WHERE photo_id = ? ORDER BY person_id")
-                .bind(id)
-                .fetch_all(&pool)
-                .await
-                .unwrap();
+        let mut linked: Vec<i64> = sqlx::query_scalar(
+            "SELECT person_id FROM photo_people WHERE photo_id = ? ORDER BY person_id",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         linked.sort_unstable();
         let mut expected = vec![alice, bob];
         expected.sort_unstable();
@@ -2420,30 +2426,33 @@ mod server_enhancement_tests {
         .await
         .unwrap();
         assert_eq!(by_name, vec!["Alice".to_string(), "Zoe".to_string()]);
-        let zoe_links: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM photo_people WHERE photo_id = ? AND person_id = ?")
-                .bind(id)
-                .bind(
-                    sqlx::query_scalar::<_, i64>("SELECT id FROM people WHERE name = 'Zoe'")
-                        .fetch_one(&pool)
-                        .await
-                        .unwrap(),
-                )
+        let zoe_links: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM photo_people WHERE photo_id = ? AND person_id = ?",
+        )
+        .bind(id)
+        .bind(
+            sqlx::query_scalar::<_, i64>("SELECT id FROM people WHERE name = 'Zoe'")
                 .fetch_one(&pool)
                 .await
-                .unwrap();
+                .unwrap(),
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(zoe_links, 1);
         let after = updated_at_of(&pool, id).await;
         assert!(after.is_some() && after >= before);
 
         // Rename stamps every photo linked to the person.
         let linked_id = insert_sync_photo(&pool, "sync-rename", "rename.jpg").await;
-        sqlx::query("INSERT INTO photo_people (photo_id, person_id, confidence) VALUES (?, ?, 1.0)")
-            .bind(linked_id)
-            .bind(alice)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO photo_people (photo_id, person_id, confidence) VALUES (?, ?, 1.0)",
+        )
+        .bind(linked_id)
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
         assert!(updated_at_of(&pool, linked_id).await.is_none());
         let _ = crate::routes::people::rename_person(
             State(state),

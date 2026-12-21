@@ -42,12 +42,13 @@ impl Analyzer for VisionAnalyzer {
             Ok(resp) if resp.status == "success" => {
                 let mut updated = false;
                 if let Some(ref summary) = resp.summary {
-                    if let Err(e) = sqlx::query("UPDATE photos SET ai_summary = ?, updated_at = ? WHERE id = ?")
-                        .bind(summary)
-                        .bind(chrono::Utc::now())
-                        .bind(photo_id)
-                        .execute(db)
-                        .await
+                    if let Err(e) =
+                        sqlx::query("UPDATE photos SET ai_summary = ?, updated_at = ? WHERE id = ?")
+                            .bind(summary)
+                            .bind(chrono::Utc::now())
+                            .bind(photo_id)
+                            .execute(db)
+                            .await
                     {
                         warn!(
                             "[Scheduler] Vision DB write failed for photo_id={} (ai_summary): {}",
@@ -58,12 +59,13 @@ impl Analyzer for VisionAnalyzer {
                     updated = true;
                 }
                 if let Some(ref caption) = resp.caption {
-                    if let Err(e) = sqlx::query("UPDATE photos SET caption = ?, updated_at = ? WHERE id = ?")
-                        .bind(caption)
-                        .bind(chrono::Utc::now())
-                        .bind(photo_id)
-                        .execute(db)
-                        .await
+                    if let Err(e) =
+                        sqlx::query("UPDATE photos SET caption = ?, updated_at = ? WHERE id = ?")
+                            .bind(caption)
+                            .bind(chrono::Utc::now())
+                            .bind(photo_id)
+                            .execute(db)
+                            .await
                     {
                         warn!(
                             "[Scheduler] Vision DB write failed for photo_id={} (caption): {}",
@@ -75,12 +77,13 @@ impl Analyzer for VisionAnalyzer {
                 }
                 if !resp.tags.is_empty() {
                     let tags_json = serde_json::to_string(&resp.tags).unwrap_or_default();
-                    if let Err(e) = sqlx::query("UPDATE photos SET auto_tags = ?, updated_at = ? WHERE id = ?")
-                        .bind(&tags_json)
-                        .bind(chrono::Utc::now())
-                        .bind(photo_id)
-                        .execute(db)
-                        .await
+                    if let Err(e) =
+                        sqlx::query("UPDATE photos SET auto_tags = ?, updated_at = ? WHERE id = ?")
+                            .bind(&tags_json)
+                            .bind(chrono::Utc::now())
+                            .bind(photo_id)
+                            .execute(db)
+                            .await
                     {
                         warn!(
                             "[Scheduler] Vision DB write failed for photo_id={} (auto_tags): {}",

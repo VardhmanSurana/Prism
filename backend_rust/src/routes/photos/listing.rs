@@ -518,6 +518,7 @@ enum PhotoContent {
 }
 
 async fn resolve_photo_content(
+    state: &AppState,
     photo_path: &str,
     is_locked: bool,
 ) -> Result<PhotoContent, (StatusCode, String)> {
@@ -531,12 +532,13 @@ async fn resolve_photo_content(
     // no ciphertext) fall through to plaintext serving.
     if is_locked {
         if let Some(enc_path) = resolved.encrypted {
-            let key = crate::services::vault_crypto::get_vault()
-                .get_key()
-                .ok_or((
-                    StatusCode::LOCKED,
-                    "Vault is locked. Unlock the vault to view this photo.".to_string(),
-                ))?;
+            let key = crate::routes::settings::vault_key_with_timeout(
+                crate::routes::settings::vault_idle_timeout_secs(&state).await,
+            )
+            .ok_or((
+                StatusCode::LOCKED,
+                "Vault is locked. Unlock the vault to view this photo.".to_string(),
+            ))?;
             let base = resolved.plaintext.clone().unwrap_or_else(|| {
                 PathBuf::from(enc_path.to_string_lossy().trim_end_matches(".prism_enc"))
             });
@@ -575,7 +577,7 @@ pub async fn get_photo_file(
 ) -> Result<Response, (StatusCode, String)> {
     let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
 
-    match resolve_photo_content(&photo.path, photo.is_locked).await? {
+    match resolve_photo_content(&state, &photo.path, photo.is_locked).await? {
         PhotoContent::File(file_path) => {
             crate::services::media_stream::serve_seekable_file(&headers, file_path).await
         }
@@ -686,15 +688,17 @@ async fn serve_cached_thumbnail(
 
 /// Decrypts a cached encrypted thumbnail and serves it from memory.
 async fn serve_vault_thumbnail(
+    state: &AppState,
     enc_thumb_path: &std::path::Path,
     thumb_format: crate::services::thumbnail::ThumbFormat,
 ) -> Result<Response, (StatusCode, String)> {
-    let key = crate::services::vault_crypto::get_vault()
-        .get_key()
-        .ok_or((
-            StatusCode::LOCKED,
-            "Vault is locked. Unlock the vault to view this photo.".to_string(),
-        ))?;
+    let key = crate::routes::settings::vault_key_with_timeout(
+        crate::routes::settings::vault_idle_timeout_secs(&state).await,
+    )
+    .ok_or((
+        StatusCode::LOCKED,
+        "Vault is locked. Unlock the vault to view this photo.".to_string(),
+    ))?;
     let path = enc_thumb_path.to_path_buf();
     let plain = tokio::task::spawn_blocking(move || {
         crate::services::vault_crypto::VaultManager::decrypt_file(&path, &key)
@@ -766,7 +770,7 @@ pub async fn get_photo_thumbnail(
     };
     if let Some(enc_thumb_path) = &enc_thumb_path {
         if enc_thumb_path.exists() {
-            return serve_vault_thumbnail(enc_thumb_path, thumb_format).await;
+            return serve_vault_thumbnail(&state, enc_thumb_path, thumb_format).await;
         }
     }
 
@@ -798,11 +802,11 @@ pub async fn get_photo_thumbnail(
     }
     if let Some(enc_thumb_path) = &enc_thumb_path {
         if enc_thumb_path.exists() {
-            return serve_vault_thumbnail(enc_thumb_path, thumb_format).await;
+            return serve_vault_thumbnail(&state, enc_thumb_path, thumb_format).await;
         }
     }
 
-    let content = resolve_photo_content(&meta.path, meta.is_locked).await?;
+    let content = resolve_photo_content(&state, &meta.path, meta.is_locked).await?;
 
     let (target_path, thumb_bytes) = match content {
         PhotoContent::File(source_path) if is_video => {
@@ -838,12 +842,13 @@ pub async fn get_photo_thumbnail(
             (target, None)
         }
         PhotoContent::DecryptedBytes(bytes, _) => {
-            let key = crate::services::vault_crypto::get_vault()
-                .get_key()
-                .ok_or((
-                    StatusCode::LOCKED,
-                    "Vault is locked. Unlock the vault to view this photo.".to_string(),
-                ))?;
+            let key = crate::routes::settings::vault_key_with_timeout(
+                crate::routes::settings::vault_idle_timeout_secs(&state).await,
+            )
+            .ok_or((
+                StatusCode::LOCKED,
+                "Vault is locked. Unlock the vault to view this photo.".to_string(),
+            ))?;
             let enc_thumb = tokio::task::spawn_blocking(move || {
                 generate_vault_thumbnail(
                     &bytes,
@@ -984,7 +989,7 @@ pub async fn get_photo_face_crop(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?);
     }
 
-    let source_path = match resolve_photo_content(&meta.path, false).await {
+    let source_path = match resolve_photo_content(&state, &meta.path, false).await {
         Ok(PhotoContent::File(path)) => path,
         _ => {
             return get_photo_thumbnail(
@@ -1071,7 +1076,7 @@ pub async fn get_photo_animated(
         ));
     }
 
-    let source_path = match resolve_photo_content(&photo.path, photo.is_locked).await? {
+    let source_path = match resolve_photo_content(&state, &photo.path, photo.is_locked).await? {
         PhotoContent::File(path) => path,
         // Locked media never writes plaintext derivatives to disk.
         PhotoContent::DecryptedBytes(..) => {

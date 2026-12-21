@@ -85,7 +85,8 @@ fn read_meta(dir: &FsPath) -> Option<SessionMeta> {
 }
 
 fn write_meta(dir: &FsPath, meta: &SessionMeta) -> Result<(), (StatusCode, String)> {
-    let bytes = serde_json::to_vec(meta).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let bytes =
+        serde_json::to_vec(meta).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     fs::write(meta_path(dir), bytes).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
@@ -159,7 +160,9 @@ pub async fn init_upload(
         if let Ok(entries) = fs::read_dir(&root) {
             for entry in entries.flatten() {
                 let dir = entry.path();
-                let Some(meta) = read_meta(&dir) else { continue };
+                let Some(meta) = read_meta(&dir) else {
+                    continue;
+                };
                 if meta.client_id.as_deref() == Some(client_id)
                     && meta.filename == payload.filename
                     && meta.total_bytes == payload.size
@@ -214,9 +217,12 @@ fn requested_offset(headers: &HeaderMap) -> Result<Option<u64>, (StatusCode, Str
     if raw.is_empty() {
         return Ok(None);
     }
-    raw.parse::<u64>()
-        .map(Some)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "X-Upload-Offset must be a byte count".to_string()))
+    raw.parse::<u64>().map(Some).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "X-Upload-Offset must be a byte count".to_string(),
+        )
+    })
 }
 
 /// `PUT /api/v1/photos/upload/:session/chunk`
@@ -232,7 +238,8 @@ pub async fn upload_chunk(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let dir = session_dir(&state, &session)
         .ok_or((StatusCode::BAD_REQUEST, "Invalid session id".to_string()))?;
-    let mut meta = read_meta(&dir).ok_or((StatusCode::NOT_FOUND, "Unknown upload session".to_string()))?;
+    let mut meta =
+        read_meta(&dir).ok_or((StatusCode::NOT_FOUND, "Unknown upload session".to_string()))?;
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Empty chunk".to_string()));
     }
@@ -286,11 +293,15 @@ pub async fn complete_upload(
 ) -> Result<Json<Photo>, (StatusCode, String)> {
     let dir = session_dir(&state, &session)
         .ok_or((StatusCode::BAD_REQUEST, "Invalid session id".to_string()))?;
-    let meta = read_meta(&dir).ok_or((StatusCode::NOT_FOUND, "Unknown upload session".to_string()))?;
+    let meta =
+        read_meta(&dir).ok_or((StatusCode::NOT_FOUND, "Unknown upload session".to_string()))?;
 
     let received = received_bytes(&dir);
     if received == 0 {
-        return Err((StatusCode::BAD_REQUEST, "Nothing uploaded for this session".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Nothing uploaded for this session".to_string(),
+        ));
     }
     if let Some(total) = meta.total_bytes {
         if received != total {

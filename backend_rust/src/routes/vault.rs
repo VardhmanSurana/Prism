@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+use crate::routes::settings::{check_vault_lockout, record_vault_failure, record_vault_success};
 use crate::services::vault_crypto::{from_hex, get_vault, VaultManager};
 use crate::AppState;
 
@@ -180,6 +181,18 @@ pub async fn unlock_vault(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<VaultUnlockRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    // A wrong master password is an offline-capable guess: throttle it like the
+    // Locked Folder passcode rather than allow unlimited attempts.
+    if let Err(remaining) = check_vault_lockout() {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "Too many failed attempts. Try again in {} seconds.",
+                remaining.as_secs()
+            ),
+        ));
+    }
+
     let salt_b64: String =
         sqlx::query_scalar("SELECT value FROM settings WHERE key = 'vault_salt'")
             .fetch_optional(&state.db)
@@ -197,7 +210,11 @@ pub async fn unlock_vault(
     let salt = BASE64
         .decode(salt_b64)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Corrupt salt".into()))?;
-    let pw_key = VaultManager::derive_key(&payload.password, &salt)
+    // Argon2id is CPU-bound and deliberately slow; keep it off the async runtime.
+    let password = payload.password;
+    let pw_key = tokio::task::spawn_blocking(move || VaultManager::derive_key(&password, &salt))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let wrapped = BASE64.decode(wrapped_b64).map_err(|_| {
@@ -206,8 +223,13 @@ pub async fn unlock_vault(
             "Corrupt wrapped key".into(),
         )
     })?;
-    let master_key_vec = VaultManager::decrypt_bytes(&wrapped, &pw_key)
-        .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid master password".into()))?;
+    let master_key_vec = match VaultManager::decrypt_bytes(&wrapped, &pw_key) {
+        Ok(key) => key,
+        Err(_) => {
+            record_vault_failure();
+            return Err((StatusCode::UNAUTHORIZED, "Invalid master password".into()));
+        }
+    };
 
     if master_key_vec.len() != 32 {
         return Err((
@@ -219,6 +241,7 @@ pub async fn unlock_vault(
     let mut master_key = [0u8; 32];
     master_key.copy_from_slice(&master_key_vec);
     get_vault().unlock_with_key(master_key);
+    record_vault_success();
 
     Ok(Json(
         json!({ "status": "success", "message": "Vault unlocked" }),

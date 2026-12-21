@@ -327,7 +327,12 @@ pub async fn update_photo_people(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     // Names from the phone: link to the existing person, or create one.
-    for name in payload.people.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+    for name in payload
+        .people
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+    {
         let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM people WHERE name = ?")
             .bind(name)
             .fetch_optional(&mut *tx)
@@ -339,8 +344,8 @@ pub async fn update_photo_people(
                 let res = sqlx::query("INSERT INTO people (name) VALUES (?)")
                     .bind(name)
                     .execute(&mut *tx)
-                .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
                 res.last_insert_rowid()
             }
         };
@@ -357,9 +362,7 @@ pub async fn update_photo_people(
     let delete_sql = if desired.is_empty() {
         "DELETE FROM photo_people WHERE photo_id = ?".to_string()
     } else {
-        format!(
-            "DELETE FROM photo_people WHERE photo_id = ? AND person_id NOT IN ({placeholders})"
-        )
+        format!("DELETE FROM photo_people WHERE photo_id = ? AND person_id NOT IN ({placeholders})")
     };
     let mut delete = sqlx::query(&delete_sql).bind(photo.id);
     for pid in &desired {
@@ -567,13 +570,14 @@ pub async fn rename_photo(
         }
     }
 
-    let update = sqlx::query("UPDATE photos SET filename = ?, path = ?, updated_at = ? WHERE id = ?")
-        .bind(&new_filename)
-        .bind(&new_path)
-        .bind(chrono::Utc::now())
-        .bind(photo.id)
-        .execute(&state.db)
-        .await;
+    let update =
+        sqlx::query("UPDATE photos SET filename = ?, path = ?, updated_at = ? WHERE id = ?")
+            .bind(&new_filename)
+            .bind(&new_path)
+            .bind(chrono::Utc::now())
+            .bind(photo.id)
+            .execute(&state.db)
+            .await;
     if let Err(e) = update {
         // Roll the disk rename back so DB and filesystem stay consistent.
         for (src, dst) in moved.iter().rev() {

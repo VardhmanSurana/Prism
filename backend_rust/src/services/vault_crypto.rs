@@ -6,7 +6,8 @@ use argon2::Argon2;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use parking_lot::RwLock;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
@@ -28,25 +29,50 @@ pub fn from_hex(hex_str: &str) -> Result<Vec<u8>, String> {
 
 pub struct VaultManager {
     active_key: Arc<RwLock<Option<[u8; 32]>>>,
+    /// When the key was last handed out, for the idle timeout.
+    last_use: Arc<Mutex<Instant>>,
 }
 
 impl VaultManager {
     pub fn new() -> Self {
         Self {
             active_key: Arc::new(RwLock::new(None)),
+            last_use: Arc::new(Mutex::new(Instant::now())),
         }
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.active_key.read().is_some()
+        *self.active_key.read() != None
     }
 
-    pub fn get_key(&self) -> Option<[u8; 32]> {
-        *self.active_key.read()
+    /// Returns the master key, or `None` when the vault is locked or the
+    /// session has been idle longer than `timeout_secs` (0 disables the
+    /// timeout). A timed-out session is locked on access.
+    pub fn get_key_with_timeout(&self, timeout_secs: u64) -> Option<[u8; 32]> {
+        let key = *self.active_key.read();
+        if key.is_none() {
+            return None;
+        }
+        if timeout_secs > 0 {
+            let mut last = self.last_use.lock().unwrap_or_else(|p| p.into_inner());
+            if last.elapsed() >= Duration::from_secs(timeout_secs) {
+                self.lock();
+                return None;
+            }
+            *last = Instant::now();
+            drop(last);
+        }
+        key
+    }
+
+    #[cfg(test)]
+    pub fn last_use_for_test(&self) -> std::sync::MutexGuard<'_, Instant> {
+        self.last_use.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn unlock_with_key(&self, key: [u8; 32]) {
         *self.active_key.write() = Some(key);
+        *self.last_use.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
     }
 
     pub fn lock(&self) {
@@ -197,4 +223,37 @@ pub fn get_vault() -> Arc<VaultManager> {
     VAULT_MANAGER
         .get_or_init(|| Arc::new(VaultManager::new()))
         .clone()
+}
+
+#[cfg(test)]
+mod idle_timeout_tests {
+    use super::VaultManager;
+
+    #[test]
+    fn zero_timeout_never_expires() {
+        let vault = VaultManager::new();
+        vault.unlock_with_key([7u8; 32]);
+        assert_eq!(vault.get_key_with_timeout(0), Some([7u8; 32]));
+        assert!(vault.is_unlocked());
+    }
+
+    #[test]
+    fn expired_session_locks_the_vault() {
+        let vault = VaultManager::new();
+        vault.unlock_with_key([9u8; 32]);
+        // One second timeout, then backdate the last use past it.
+        {
+            let mut last = vault.last_use_for_test();
+            *last = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        }
+        assert_eq!(vault.get_key_with_timeout(1), None);
+        assert!(!vault.is_unlocked());
+    }
+
+    #[test]
+    fn fresh_session_returns_the_key() {
+        let vault = VaultManager::new();
+        vault.unlock_with_key([3u8; 32]);
+        assert_eq!(vault.get_key_with_timeout(60), Some([3u8; 32]));
+    }
 }

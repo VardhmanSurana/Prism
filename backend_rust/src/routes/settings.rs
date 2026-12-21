@@ -900,6 +900,29 @@ pub fn reset_vault_rate_limiter() {
         .reset();
 }
 
+/// Settings key (in the general blob) for the vault idle timeout, in seconds.
+pub const VAULT_IDLE_TIMEOUT_KEY: &str = "VAULT_IDLE_TIMEOUT_SECS";
+/// Default idle timeout: 30 minutes. 0 disables it.
+pub const DEFAULT_VAULT_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
+
+/// Reads `VAULT_IDLE_TIMEOUT_SECS` from the general settings blob.
+pub async fn vault_idle_timeout_secs(state: &AppState) -> u64 {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'general_settings'")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
+    stored
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get(VAULT_IDLE_TIMEOUT_KEY).and_then(|t| t.as_u64()))
+        .unwrap_or(DEFAULT_VAULT_IDLE_TIMEOUT_SECS)
+}
+
+/// Master key for this request, honouring the idle timeout (locks on expiry).
+pub fn vault_key_with_timeout(timeout_secs: u64) -> Option<[u8; 32]> {
+    crate::services::vault_crypto::get_vault().get_key_with_timeout(timeout_secs)
+}
+
 /// POST /api/v1/settings/locked-folder/setup — Set up locked folder with passcode.
 pub async fn setup_locked_folder(
     State(state): State<Arc<AppState>>,

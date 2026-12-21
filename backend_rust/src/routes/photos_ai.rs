@@ -688,12 +688,13 @@ pub async fn toggle_lock(
                 })));
             }
 
-            let key = crate::services::vault_crypto::get_vault()
-                .get_key()
-                .ok_or((
-                    StatusCode::LOCKED,
-                    "Vault is locked. Unlock the vault before adding photos.".to_string(),
-                ))?;
+            let key = crate::routes::settings::vault_key_with_timeout(
+                crate::routes::settings::vault_idle_timeout_secs(&state).await,
+            )
+            .ok_or((
+                StatusCode::LOCKED,
+                "Vault is locked. Unlock the vault before adding photos.".to_string(),
+            ))?;
 
             let enc_path = format!("{}.prism_enc", plaintext_path.display());
             let real_path_clone = plaintext_path.clone();
@@ -728,12 +729,13 @@ pub async fn toggle_lock(
     } else {
         // Unlock path: decrypt `.prism_enc` back to the original plaintext path.
         if let Some(enc_path) = resolved.encrypted {
-            let key = crate::services::vault_crypto::get_vault()
-                .get_key()
-                .ok_or((
-                    StatusCode::LOCKED,
-                    "Vault is locked. Unlock the vault first.".to_string(),
-                ))?;
+            let key = crate::routes::settings::vault_key_with_timeout(
+                crate::routes::settings::vault_idle_timeout_secs(&state).await,
+            )
+            .ok_or((
+                StatusCode::LOCKED,
+                "Vault is locked. Unlock the vault first.".to_string(),
+            ))?;
 
             let enc_path_clone = enc_path.clone();
             let real_path_clone = plaintext_path.clone();
@@ -1056,12 +1058,13 @@ pub async fn unlock_photo(
 
     // If a `.prism_enc` ciphertext exists, decrypt it back to the original path.
     if let Some(enc_path) = resolved.encrypted {
-        let key = crate::services::vault_crypto::get_vault()
-            .get_key()
-            .ok_or((
-                StatusCode::LOCKED,
-                "Vault is locked. Unlock the vault first.".to_string(),
-            ))?;
+        let key = crate::routes::settings::vault_key_with_timeout(
+            crate::routes::settings::vault_idle_timeout_secs(&state).await,
+        )
+        .ok_or((
+            StatusCode::LOCKED,
+            "Vault is locked. Unlock the vault first.".to_string(),
+        ))?;
 
         // Restore plaintext at the original recorded path (ciphertext minus the
         // `.prism_enc` suffix), not wherever resolution happened to land.
