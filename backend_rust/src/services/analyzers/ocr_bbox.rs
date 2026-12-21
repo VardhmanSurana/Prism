@@ -51,27 +51,36 @@ impl Analyzer for OcrBboxAnalyzer {
             return true; // Not a failure — models not available yet
         }
 
+        // Hold the inference slot across the load *and* the run. That is the
+        // whole fix for the load race: the sessions are built while we own the
+        // slot, so no other job can grab VRAM between the busy check and the
+        // CUDA allocation. It also stops OCR from sharing the GPU with SAM or
+        // LaMa mid-inference, which the old best-effort check allowed.
+        let _slot = crate::services::inference_slot::acquire("ocr-bboxes").await;
         // Run the PP-OCRv4 pipeline (blocking ONNX inference, offloaded to spawn_blocking)
         let path = photo_path.to_string();
-        let result = match tokio::task::spawn_blocking(move || ocr_engine::recognize(&path)).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(e)) => {
-                // Do NOT stamp `ocr_attempted_at` here: a transient recognition
-                // failure must stay retryable (bounded by the job's MAX_RETRIES).
-                warn!(
-                    "[Scheduler] OCR bbox failed for photo_id={}: {}",
-                    photo_id, e
-                );
-                return false;
-            }
-            Err(e) => {
-                warn!(
-                    "[Scheduler] OCR bbox task panicked for photo_id={}: {}",
-                    photo_id, e
-                );
-                return false;
-            }
-        };
+        let result =
+            match tokio::task::spawn_blocking(move || ocr_engine::recognize_with_slot(&path, true))
+                .await
+            {
+                Ok(Ok(result)) => result,
+                Ok(Err(e)) => {
+                    // Do NOT stamp `ocr_attempted_at` here: a transient recognition
+                    // failure must stay retryable (bounded by the job's MAX_RETRIES).
+                    warn!(
+                        "[Scheduler] OCR bbox failed for photo_id={}: {}",
+                        photo_id, e
+                    );
+                    return false;
+                }
+                Err(e) => {
+                    warn!(
+                        "[Scheduler] OCR bbox task panicked for photo_id={}: {}",
+                        photo_id, e
+                    );
+                    return false;
+                }
+            };
 
         // Store results in DB
         if !result.full_text.is_empty() {

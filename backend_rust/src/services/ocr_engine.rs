@@ -618,13 +618,16 @@ fn ctc_decode(
 
 // ─── Full Pipeline ──────────────────────────────────────────────────────────
 
-/// Run the full PP-OCRv4 pipeline on an image file.
+/// Run the pipeline without owning the inference slot. Only the tests call
+/// this; every real caller holds the slot and uses [`recognize_with_slot`].
+#[cfg(test)]
 pub fn recognize(photo_path: &str) -> Result<OcrResult, String> {
     recognize_with_slot(photo_path, false)
 }
 
-/// Like [`recognize`], but states whether the caller already holds the
-/// inference slot. The background analyzer does not; the request path does.
+/// Runs the pipeline and states whether the caller already holds the
+/// inference slot. Every production caller holds it, so the sessions load on
+/// GPU without racing another job.
 pub fn recognize_with_slot(photo_path: &str, slot_reserved: bool) -> Result<OcrResult, String> {
     let sessions = get_sessions(slot_reserved)?;
 
