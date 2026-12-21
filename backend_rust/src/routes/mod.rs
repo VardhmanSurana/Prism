@@ -1286,6 +1286,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             get(settings::get_advanced_settings).post(settings::save_advanced_settings),
         )
         .route(
+            "/settings/profile",
+            get(settings::get_settings_profile).post(settings::import_settings_profile),
+        )
+        .route(
             "/settings/map-style",
             get(settings::get_map_style).post(settings::save_map_style),
         )

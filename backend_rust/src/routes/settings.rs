@@ -83,6 +83,129 @@ pub async fn save_advanced_settings(
     })))
 }
 
+/// get_settings_profile - Portable settings profile (`.prismprofile`) export.
+///
+/// GET /api/v1/settings/profile
+///
+/// Advanced config without machine-specific paths, plus the agent-visible
+/// feature flags. Secrets never leave the backend.
+pub async fn get_settings_profile(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let mut config = crate::services::app_config::load(&state.db).await;
+    config.upload_dir = None;
+    config.thumbnails_dir = None;
+    config.models_dir = None;
+    config.map_cache_dir = None;
+
+    let flags: Value = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM settings WHERE key = 'general_settings'",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_else(|| json!({}));
+
+    Json(json!({
+        "format": "prismprofile",
+        "version": 1,
+        "config": config,
+        "general_settings": flags,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ImportSettingsProfileRequest {
+    /// The exported profile document (`config` + optional flag overrides).
+    pub profile: Value,
+    /// `true`: stored flags win, the profile only sets what is missing.
+    /// `false` (default): the profile overwrites stored flags.
+    #[serde(default)]
+    pub only_missing: bool,
+}
+
+/// import_settings_profile - Applies a `.prismprofile` document.
+///
+/// POST /api/v1/settings/profile
+///
+/// Unknown fields are ignored by serde, so a newer profile still imports on
+/// an older build. Machine-specific paths are never imported: a profile that
+/// silently redirected the library to another machine's folders would lose
+/// photos.
+pub async fn import_settings_profile(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ImportSettingsProfileRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    // Field by field, so a profile can never move the library to another
+    // machine's folders: storage paths and plugin locations stay local.
+    let mut config = crate::services::app_config::load(&state.db).await;
+    if let Some(cfg) = payload.profile.get("config").and_then(|c| c.as_object()) {
+        let text = |key: &str| cfg.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        config.gpu_mode = text("gpu_mode").or(config.gpu_mode);
+        if let Some(v) = cfg.get("updater_enabled").and_then(|v| v.as_bool()) {
+            config.updater_enabled = v;
+        }
+        if let Some(v) = cfg
+            .get("updater_check_interval_minutes")
+            .and_then(|v| v.as_u64())
+        {
+            config.updater_check_interval_minutes = v as u32;
+        }
+        config.updater_android_manifest_url =
+            text("updater_android_manifest_url").or(config.updater_android_manifest_url);
+        config.updater_desktop_manifest_url =
+            text("updater_desktop_manifest_url").or(config.updater_desktop_manifest_url);
+        config.thumb_quality = text("thumb_quality").unwrap_or(config.thumb_quality);
+        config.thumb_format = text("thumb_format").unwrap_or(config.thumb_format);
+    }
+
+    crate::services::app_config::save(&state.db, &config)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let profile_flags = payload
+        .profile
+        .get("general_settings")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let stored_flags: Value = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM settings WHERE key = 'general_settings'",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_else(|| json!({}));
+
+    let merged = match (stored_flags.as_object(), profile_flags.as_object()) {
+        (Some(stored), Some(incoming)) if payload.only_missing => {
+            let mut out = stored.clone();
+            for (key, value) in incoming {
+                out.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+            Value::Object(out)
+        }
+        (_, Some(incoming)) => Value::Object(incoming.clone()),
+        _ => profile_flags.clone(),
+    };
+
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('general_settings', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(merged.to_string())
+    .execute(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "imported_keys": merged.as_object().map(|o| o.len()).unwrap_or(0),
+        "note": "Storage paths are never imported; directory settings stay local."
+    })))
+}
+
 /// get_settings - Retrieves get settings.
 pub async fn get_settings(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
