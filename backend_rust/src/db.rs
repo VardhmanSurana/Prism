@@ -55,7 +55,7 @@ pub async fn begin_write(pool: &DbPool) -> Result<sqlx::Transaction<'static, Sql
 
 /// Highest schema version this build understands. Bump it only by appending
 /// an entry to `MIGRATIONS`.
-const CURRENT_SCHEMA_VERSION: i32 = 5;
+const CURRENT_SCHEMA_VERSION: i32 = 6;
 
 /// Version that `create_tables` produces from scratch. Everything up to and
 /// including this number is the historical baseline; every later change must
@@ -84,6 +84,39 @@ struct Migration {
     name: &'static str,
     steps: &'static [MigrationStep],
 }
+
+/// Per-field version records for multi-master sync (schema v6).
+///
+/// One row per replicated field of an entity. `value` is the JSON-encoded
+/// current value, `clock` a JSON version vector (device id → counter),
+/// `deleted` marks a tombstone, `origin` the device that wrote the surviving
+/// value, and `seq` a monotonic cursor for the change feed.
+const SYNC_FIELD_VERSIONS_SQL: &str = "CREATE TABLE IF NOT EXISTS field_versions (\
+    entity_kind TEXT NOT NULL, \
+    entity_id TEXT NOT NULL, \
+    field TEXT NOT NULL, \
+    value TEXT NOT NULL, \
+    clock TEXT NOT NULL DEFAULT '{}', \
+    deleted INTEGER NOT NULL DEFAULT 0, \
+    origin TEXT NOT NULL DEFAULT '', \
+    seq INTEGER NOT NULL DEFAULT 0, \
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \
+    PRIMARY KEY (entity_kind, entity_id, field)\
+)";
+
+/// Losing values of concurrent edits, kept until a person picks a side.
+const SYNC_CONFLICTS_SQL: &str = "CREATE TABLE IF NOT EXISTS sync_conflicts (\
+    id INTEGER PRIMARY KEY AUTOINCREMENT, \
+    entity_kind TEXT NOT NULL, \
+    entity_id TEXT NOT NULL, \
+    field TEXT NOT NULL, \
+    losing_value TEXT NOT NULL, \
+    losing_clock TEXT NOT NULL DEFAULT '{}', \
+    losing_origin TEXT NOT NULL DEFAULT '', \
+    winning_origin TEXT NOT NULL DEFAULT '', \
+    detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \
+    UNIQUE(entity_kind, entity_id, field)\
+)";
 
 /// Append-only list of schema changes. Never edit, reorder or reuse an entry
 /// that has shipped: databases in the field have already recorded it in
@@ -138,6 +171,19 @@ const MIGRATIONS: &[Migration] = &[
             MigrationStep::Sql(
                 "CREATE INDEX IF NOT EXISTS idx_backup_items_photo \
                  ON backup_items(photo_id)",
+            ),
+        ],
+    },
+    Migration {
+        version: 6,
+        name: "multi_master_sync",
+        // Per-field version vectors for multi-master metadata sync, plus the
+        // conflict log that keeps the losing value of a concurrent edit.
+        steps: &[
+            MigrationStep::Sql(SYNC_FIELD_VERSIONS_SQL),
+            MigrationStep::Sql(SYNC_CONFLICTS_SQL),
+            MigrationStep::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_field_versions_seq ON field_versions(seq)",
             ),
         ],
     },
@@ -573,6 +619,36 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
             device_type TEXT,
             paired_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             status TEXT DEFAULT 'paired'
+        );
+
+        -- Multi-master sync state (same shape as migration v6). Fresh installs
+        -- get them here; existing databases get them through MIGRATIONS.
+        CREATE TABLE IF NOT EXISTS field_versions (
+            entity_kind TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            field TEXT NOT NULL,
+            value TEXT NOT NULL,
+            clock TEXT NOT NULL DEFAULT '{}',
+            deleted INTEGER NOT NULL DEFAULT 0,
+            origin TEXT NOT NULL DEFAULT '',
+            seq INTEGER NOT NULL DEFAULT 0,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (entity_kind, entity_id, field)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_field_versions_seq ON field_versions(seq);
+
+        CREATE TABLE IF NOT EXISTS sync_conflicts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_kind TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            field TEXT NOT NULL,
+            losing_value TEXT NOT NULL,
+            losing_clock TEXT NOT NULL DEFAULT '{}',
+            losing_origin TEXT NOT NULL DEFAULT '',
+            winning_origin TEXT NOT NULL DEFAULT '',
+            detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(entity_kind, entity_id, field)
         );
 
         CREATE TABLE IF NOT EXISTS shares (

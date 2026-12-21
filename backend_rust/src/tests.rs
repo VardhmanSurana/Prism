@@ -250,6 +250,7 @@ mod server_enhancement_tests {
             model_manager,
             pack_manager,
             lan_beacon,
+            sync_device: crate::services::sync::SyncDevice(std::sync::Arc::from("test_peer")),
         })
     }
 
@@ -933,7 +934,7 @@ mod server_enhancement_tests {
     }
 
     /// Fully parameterized test state: both media roots point at temp dirs.
-    fn create_test_state_with_dirs(
+    pub(crate) fn create_test_state_with_dirs(
         pool: crate::db::DbPool,
         uploads_dir: PathBuf,
         thumbnails_dir: PathBuf,
@@ -994,6 +995,7 @@ mod server_enhancement_tests {
             model_manager,
             pack_manager,
             lan_beacon,
+            sync_device: crate::services::sync::SyncDevice(std::sync::Arc::from("test_peer")),
         })
     }
 
@@ -5525,5 +5527,457 @@ mod face_clustering_tests {
         let result = cluster_unassigned_faces(&pool).await.unwrap();
         assert_eq!(result.faces_matched, 0, "raised threshold must not link");
         assert_eq!(result.pending_created, 1, "ambiguous face goes to triage");
+    }
+}
+
+#[cfg(test)]
+mod sync_http_tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    use crate::db::init_db;
+    use crate::routes::create_router;
+    use crate::AppState;
+
+    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// Real router, in-memory database, temp media dirs, driven with oneshot.
+    async fn app() -> (axum::Router, Arc<AppState>, tempfile::TempDir) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let state = crate::tests::server_enhancement_tests::create_test_state_with_dirs(
+            pool,
+            temp.path().join("uploads"),
+            temp.path().join("thumbnails"),
+        );
+        (create_router(state.clone()), state, temp)
+    }
+
+    async fn send(
+        app: &axum::Router,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .extension(ConnectInfo(SocketAddr::new(LOOPBACK, 51_234)));
+        let body = match body {
+            Some(payload) => {
+                builder = builder.header("content-type", "application/json");
+                Body::from(payload.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
+        )
+    }
+
+    #[tokio::test]
+    async fn change_feed_round_trips_between_instances() {
+        let (_app_a, state_a, _temp_a) = app().await;
+        let (_app_b, state_b, _temp_b) = app().await;
+        // Edits on instance A land in its feed.
+        crate::services::sync::record_local(
+            state_a.db.as_sqlite(),
+            state_a.sync_device.id(),
+            "photo",
+            "entity-1",
+            "caption",
+            "\"hi\"",
+            false,
+        )
+        .await
+        .unwrap();
+        let records = crate::services::sync::changes_since(state_a.db.as_sqlite(), 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+
+        // Instance B applies them through the HTTP handler; a replay is a no-op.
+        let app_b = create_router(state_b.clone());
+        let wire = serde_json::to_value(crate::routes::sync::WireRecord::from(records[0].clone()))
+            .unwrap();
+        let (status, body) = send(
+            &app_b,
+            Method::POST,
+            "/api/v1/sync/changes",
+            Some(json!({ "records": [wire.clone()] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["applied"], 1);
+        let (_, body) = send(
+            &app_b,
+            Method::POST,
+            "/api/v1/sync/changes",
+            Some(json!({ "records": [wire] })),
+        )
+        .await;
+        assert_eq!(body["ignored"], 1);
+
+        // And B's feed now has it for anyone else.
+        let (status, body) = send(&app_b, Method::GET, "/api/v1/sync/changes?since=0", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["records"].as_array().unwrap().len(), 1);
+        assert!(body["next_cursor"].as_i64().unwrap() > 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_edits_surface_as_conflicts_over_http() {
+        let (app_a, state_a, _temp_a) = app().await;
+        let (app_b, state_b, _temp_b) = app().await;
+        crate::services::sync::record_local(
+            state_a.db.as_sqlite(),
+            "laptop",
+            "photo",
+            "entity-9",
+            "caption",
+            "\"mine\"",
+            false,
+        )
+        .await
+        .unwrap();
+        crate::services::sync::record_local(
+            state_b.db.as_sqlite(),
+            "phone",
+            "photo",
+            "entity-9",
+            "caption",
+            "\"theirs\"",
+            false,
+        )
+        .await
+        .unwrap();
+
+        // Each side pushes its first edit to the other. The first direction sees
+        // a concurrent version (a conflict); the second already has the merged
+        // vector, so it is dominated. Either way nothing is lost.
+        for (from_db, to) in [
+            (state_a.db.as_sqlite(), &app_b),
+            (state_b.db.as_sqlite(), &app_a),
+        ] {
+            let first = crate::services::sync::changes_since(from_db, 0, 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .min_by_key(|r| r.seq)
+                .unwrap();
+            let wire = serde_json::to_value(crate::routes::sync::WireRecord::from(first)).unwrap();
+            let (status, body) = send(
+                to,
+                Method::POST,
+                "/api/v1/sync/changes",
+                Some(json!({ "records": [wire] })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                body["applied"].as_u64().unwrap() + body["conflicts"].as_u64().unwrap(),
+                1
+            );
+        }
+
+        // Both sides converged on the same winner.
+        let value_a = crate::services::sync::read_field(
+            state_a.db.as_sqlite(),
+            "photo",
+            "entity-9",
+            "caption",
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+        let value_b = crate::services::sync::read_field(
+            state_b.db.as_sqlite(),
+            "photo",
+            "entity-9",
+            "caption",
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+        assert_eq!(value_a, value_b);
+
+        // The conflict is logged where the concurrent version landed: app_b
+        // received A's edit first, and the merged vector it pushed back then
+        // merely dominates A's copy, so A has nothing to flag.
+        let (status, body) = send(&app_b, Method::GET, "/api/v1/sync/conflicts", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let conflicts = body["conflicts"].as_array().unwrap();
+        assert_eq!(conflicts.len(), 1);
+        let conflict = &conflicts[0];
+        assert_eq!(conflict["field"], "caption");
+        let (status, body) = send(&app_b, Method::POST, "/api/v1/sync/conflicts/resolve", Some(json!({
+            "entity_kind": "photo", "entity_id": "entity-9", "field": "caption", "keep_losing": true,
+        }))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["resolved"], true);
+        let (_, body) = send(&app_b, Method::GET, "/api/v1/sync/conflicts", None).await;
+        assert!(body["conflicts"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn favorite_toggle_is_versioned() {
+        let (app, state, _temp) = app().await;
+        sqlx::query(
+            "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, is_favorite) \
+             VALUES ('u-fav', 'f.jpg', '/tmp/f.jpg', 5, 5, 1.0, 0)",
+        )
+        .execute(state.db.as_sqlite())
+        .await
+        .unwrap();
+        let id: i64 = sqlx::query_scalar("SELECT id FROM photos WHERE uuid = 'u-fav'")
+            .fetch_one(state.db.as_sqlite())
+            .await
+            .unwrap();
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &format!("/api/v1/photos/{id}/favorite"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["is_favorite"], true);
+        let stored = crate::services::sync::read_field(
+            state.db.as_sqlite(),
+            "photo",
+            &crate::services::sync::entity_id_for("u-fav"),
+            "is_favorite",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stored.value, "1");
+        assert_eq!(stored.origin, "test_peer");
+    }
+
+    #[tokio::test]
+    async fn malformed_record_is_rejected() {
+        let (app, _state, _temp) = app().await;
+        let (status, _) = send(&app, Method::POST, "/api/v1/sync/changes", Some(json!({
+            "records": [{ "entity_kind": "", "entity_id": "x", "field": "caption", "value": "\"v\"" }]
+        }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[cfg(test)]
+mod multi_master_sync_tests {
+    use crate::db::init_db;
+    use crate::services::sync::{self, version_vector::VersionVector, ApplyOutcome};
+
+    fn record(device: &str, field: &str, value: &str, counter: u64) -> sync::FieldRecord {
+        let mut clock = VersionVector::default();
+        clock.0.insert(device.to_string(), counter);
+        sync::FieldRecord {
+            entity_kind: sync::ENTITY_PHOTO.to_string(),
+            entity_id: "entity-1".to_string(),
+            field: field.to_string(),
+            value: value.to_string(),
+            clock,
+            deleted: false,
+            origin: device.to_string(),
+            seq: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn local_versions_dominate_older_remote_ones() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sync::record_local(
+            &pool,
+            "laptop",
+            "photo",
+            "entity-1",
+            "caption",
+            "\"hello\"",
+            false,
+        )
+        .await
+        .unwrap();
+        let outcome = sync::apply_remote(&pool, &record("phone", "caption", "\"older\"", 1)).await;
+        // phone:1 is concurrent with laptop:1 -> deterministic tie-break.
+        assert_eq!(outcome.unwrap(), ApplyOutcome::Conflict);
+
+        let local = sync::read_field(&pool, "photo", "entity-1", "caption")
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = sync::apply_remote(
+            &pool,
+            &sync::FieldRecord {
+                clock: local.clock.clone(),
+                ..record("phone", "caption", "\"same\"", 1)
+            },
+        )
+        .await;
+        assert_eq!(outcome.unwrap(), ApplyOutcome::Ignored);
+    }
+
+    #[tokio::test]
+    async fn dominating_remote_value_wins_and_merges_vector() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sync::record_local(
+            &pool,
+            "laptop",
+            "photo",
+            "entity-1",
+            "caption",
+            "\"first\"",
+            false,
+        )
+        .await
+        .unwrap();
+        let mut clock = VersionVector::default();
+        clock.0.insert("laptop".to_string(), 1);
+        clock.0.insert("phone".to_string(), 1);
+        let remote = sync::FieldRecord {
+            clock,
+            ..record("phone", "caption", "\"second\"", 1)
+        };
+        assert_eq!(
+            sync::apply_remote(&pool, &remote).await.unwrap(),
+            ApplyOutcome::Applied
+        );
+        let stored = sync::read_field(&pool, "photo", "entity-1", "caption")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.value, "\"second\"");
+        assert_eq!(stored.clock.get("laptop"), 1);
+        assert_eq!(stored.clock.get("phone"), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_values_keep_the_loser_as_a_conflict() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sync::record_local(
+            &pool, "laptop", "photo", "entity-1", "caption", "\"mine\"", false,
+        )
+        .await
+        .unwrap();
+        let outcome = sync::apply_remote(&pool, &record("phone", "caption", "\"theirs\"", 1)).await;
+        assert_eq!(outcome.unwrap(), ApplyOutcome::Conflict);
+
+        let conflicts = sync::list_conflicts(&pool, 10).await.unwrap();
+        assert_eq!(conflicts.len(), 1);
+        let (entity_kind, entity_id, field, losing_value, _, _, _) = &conflicts[0];
+        assert_eq!(
+            (entity_kind.as_str(), entity_id.as_str(), field.as_str()),
+            ("photo", "entity-1", "caption")
+        );
+        // Deterministic winner: compare (clock json, value, origin); the stored
+        // value is one of the two, and the loser is the other.
+        let stored = sync::read_field(&pool, "photo", "entity-1", "caption")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(&stored.value, losing_value);
+        assert!(stored.value == "\"mine\"" || stored.value == "\"theirs\"");
+    }
+
+    #[tokio::test]
+    async fn conflict_resolution_keeps_the_chosen_side() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sync::record_local(
+            &pool, "laptop", "photo", "entity-1", "caption", "\"mine\"", false,
+        )
+        .await
+        .unwrap();
+        sync::apply_remote(&pool, &record("phone", "caption", "\"theirs\"", 1))
+            .await
+            .unwrap();
+        let losing = sync::list_conflicts(&pool, 1).await.unwrap().remove(0).3;
+
+        assert!(
+            sync::resolve_conflict(&pool, "laptop", "photo", "entity-1", "caption", true)
+                .await
+                .unwrap()
+        );
+        let stored = sync::read_field(&pool, "photo", "entity-1", "caption")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.value, losing);
+        // The resolution is itself a new local version.
+        assert!(stored.clock.get("laptop") >= 2);
+        assert!(sync::list_conflicts(&pool, 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn change_feed_is_cursor_based_and_idempotent() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sync::record_local(
+            &pool, "laptop", "photo", "entity-1", "caption", "\"a\"", false,
+        )
+        .await
+        .unwrap();
+        sync::record_local(
+            &pool, "laptop", "photo", "entity-2", "caption", "\"b\"", false,
+        )
+        .await
+        .unwrap();
+        let first = sync::changes_since(&pool, 0, 1).await.unwrap();
+        assert_eq!(first.len(), 1);
+        let cursor = first[0].seq;
+        let rest = sync::changes_since(&pool, cursor, 10).await.unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_ne!(rest[0].entity_id, first[0].entity_id);
+
+        // Replaying a record the peer already has changes nothing.
+        let repeat = sync::apply_remote(&pool, &rest[0]).await.unwrap();
+        assert_eq!(repeat, ApplyOutcome::Ignored);
+    }
+
+    #[tokio::test]
+    async fn capture_library_seeds_photo_fields_once() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, is_favorite, caption) \
+             VALUES ('u-1', 'a.jpg', '/tmp/a.jpg', 10, 10, 1.0, 1, 'sunset')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sync::capture_library(&pool, "laptop").await;
+        let favorite = sync::read_field(&pool, "photo", &sync::entity_id_for("u-1"), "is_favorite")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(favorite.value, "1");
+
+        // A second capture must not overwrite a merged value with a column read.
+        sqlx::query("UPDATE photos SET caption = 'changed elsewhere' WHERE uuid = 'u-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sync::capture_library(&pool, "phone").await;
+        let caption = sync::read_field(&pool, "photo", &sync::entity_id_for("u-1"), "caption")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(caption.value, "\"sunset\"");
+        assert_eq!(caption.origin, "laptop");
     }
 }

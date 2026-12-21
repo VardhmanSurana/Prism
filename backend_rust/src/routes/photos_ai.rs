@@ -941,6 +941,33 @@ pub async fn update_photo_metadata(
         .execute(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // Versioned records so caption/date/location edits reach peers.
+    let sync_id = crate::services::sync::entity_id_for(
+        photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+    );
+    for (field, value) in [
+        ("caption", payload.caption.as_deref().map(|v| json!(v))),
+        (
+            "date_taken",
+            payload.date_taken.as_deref().map(|v| json!(v)),
+        ),
+        ("city", payload.city.as_deref().map(|v| json!(v))),
+        ("state", payload.state.as_deref().map(|v| json!(v))),
+        ("country", payload.country.as_deref().map(|v| json!(v))),
+    ] {
+        if let Some(value) = value {
+            let _ = crate::services::sync::record_local(
+                state.db.as_sqlite(),
+                state.sync_device.id(),
+                crate::services::sync::ENTITY_PHOTO,
+                &sync_id,
+                field,
+                &value.to_string(),
+                false,
+            )
+            .await;
+        }
+    }
     Ok(Json(
         json!({ "photo_id": photo.id, "status": "success", "updated_fields": sets.len() }),
     ))

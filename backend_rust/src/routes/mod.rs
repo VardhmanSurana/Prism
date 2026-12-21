@@ -27,6 +27,7 @@ pub mod quicklook;
 pub mod settings;
 pub mod shares;
 pub mod stories;
+pub mod sync;
 pub mod system;
 pub mod telemetry_api;
 pub mod utilities;
@@ -1550,6 +1551,12 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/lan/nearby", get(lan_sync::get_nearby_peers))
         .route("/lan/network-info", get(lan_sync::get_network_info))
         .route("/lan/push-to-peer", post(lan_sync::push_to_peer))
+        .route(
+            "/sync/changes",
+            get(sync::get_changes).post(sync::push_changes),
+        )
+        .route("/sync/conflicts", get(sync::get_conflicts))
+        .route("/sync/conflicts/resolve", post(sync::resolve_conflict))
         .route("/stories/generate", post(stories::generate_story))
         .route("/stories/event/:event_id", get(stories::get_event_story))
         .route("/video/export", post(video::start_export))

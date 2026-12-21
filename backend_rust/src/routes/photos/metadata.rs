@@ -25,6 +25,20 @@ pub async fn toggle_favorite(
         .execute(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // Versioned record so the change reaches peers (multi-master sync).
+    let sync_id = crate::services::sync::entity_id_for(
+        photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+    );
+    let _ = crate::services::sync::record_local(
+        state.db.as_sqlite(),
+        state.sync_device.id(),
+        crate::services::sync::ENTITY_PHOTO,
+        &sync_id,
+        "is_favorite",
+        &json!(new_fav as i64).to_string(),
+        false,
+    )
+    .await;
 
     Ok(Json(
         json!({ "id": photo.id, "uuid": photo.uuid, "is_favorite": new_fav }),

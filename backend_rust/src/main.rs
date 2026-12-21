@@ -68,6 +68,8 @@ pub struct AppState {
     pub model_manager: Arc<ModelManager>,
     pub pack_manager: Arc<PackManager>,
     pub lan_beacon: Arc<LanBeaconService>,
+    /// This install's device id, the key of its own version-vector entry.
+    pub sync_device: crate::services::sync::SyncDevice,
 }
 
 #[tokio::main]
@@ -255,13 +257,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let model_manager = Arc::new(model_manager_instance);
 
+    let sync_device = crate::services::sync::SyncDevice(Arc::from(local_peer_id.as_str()));
     let lan_beacon = Arc::new(LanBeaconService::new(local_peer_id, config.port));
     lan_beacon.start();
 
     let state = Arc::new(AppState {
         state_id: next_state_id(),
         config: config.clone(),
-        db: db::Db::sqlite(db_pool),
+        db: db::Db::sqlite(db_pool.clone()),
         background_counts_cache: parking_lot::Mutex::new(None),
         vault_key: parking_lot::RwLock::new(vault_key),
         thumb_inflight: parking_lot::Mutex::new(std::collections::HashMap::new()),
@@ -273,7 +276,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         model_manager,
         pack_manager,
         lan_beacon,
+        sync_device,
     });
+
+    // Capture this install's current metadata into versioned records so the
+    // first sync with a peer has something to send (idempotent; only fields
+    // with no version record yet are captured).
+    crate::services::sync::capture_library(&db_pool, state.sync_device.id()).await;
 
     // Spawn the watch-folder indexer: startup + periodic scan of watched
     // folders and live FS-event imports (notify crate).

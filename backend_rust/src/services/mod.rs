@@ -30,6 +30,7 @@ pub mod segmentation;
 pub mod siglip;
 pub mod stories;
 pub mod subtitle_gen;
+pub mod sync;
 pub mod telemetry;
 pub mod thumbnail;
 pub mod vector_index;
