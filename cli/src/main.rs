@@ -39,6 +39,11 @@ struct Cli {
     #[arg(short, long, global = true)]
     verbose: bool,
 
+    /// Safe mode: make no request at all, only print what would be called.
+    /// Useful when a plugin or script drives the CLI and might misbehave.
+    #[arg(long, global = true)]
+    safe_mode: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -281,12 +286,25 @@ impl PrismClient {
     }
 }
 
+/// What `--safe-mode` prints instead of running the command: the exact
+/// invocation, minus the flag, with secrets left out.
+fn safe_mode_notice<I: IntoIterator<Item = String>>(args: I) -> String {
+    let rest: Vec<String> = args.into_iter().filter(|arg| arg != "--safe-mode").collect();
+    format!("[safe mode] no request sent: prism {}", rest.join(" "))
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 #[tokio::main]
 /// main - Entry point for the Prism CLI.
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if cli.safe_mode {
+        // No client is built and no request is sent: safe mode exists so a
+        // plugin or script driving the CLI cannot change anything by accident.
+        println!("{}", safe_mode_notice(std::env::args().skip(1)));
+        return Ok(());
+    }
     let client = PrismClient::new(cli.api_url, cli.verbose, cli.api_key, cli.auth_token);
 
     match &cli.command {
@@ -992,5 +1010,22 @@ mod tests {
             Command::View { path } => assert_eq!(path, "/tmp/photo.jpg"),
             _ => panic!("Expected Command::View"),
         }
+    }
+
+    #[test]
+    fn test_safe_mode_is_a_global_flag() {
+        let parsed = Cli::try_parse_from(["prism", "--safe-mode", "status"]).unwrap();
+        assert!(parsed.safe_mode);
+        assert!(!Cli::try_parse_from(["prism", "status"]).unwrap().safe_mode);
+    }
+
+    #[test]
+    fn test_safe_mode_notice_echoes_the_invocation_without_the_flag() {
+        let notice = safe_mode_notice(
+            ["--safe-mode", "photos", "delete", "12"]
+                .iter()
+                .map(|arg| arg.to_string()),
+        );
+        assert_eq!(notice, "[safe mode] no request sent: prism photos delete 12");
     }
 }
