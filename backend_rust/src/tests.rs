@@ -2743,6 +2743,80 @@ mod server_enhancement_tests {
         assert!(hits.iter().any(|(id, _)| *id >= 1 && *id <= 3));
     }
 
+    /// A deleted photo must not come back from the persisted dump, and its
+    /// vector must stop answering searches immediately (tombstone).
+    #[tokio::test]
+    async fn test_vector_index_reconciles_deleted_and_backfilled_ids() {
+        use crate::services::vector_index::VectorIndex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_url = format!("sqlite://{}/prism.db", dir.path().display());
+        let pool = init_db(&db_url).await.unwrap();
+
+        let embedding: Vec<f32> = (0..768).map(|j| ((j as f32) + 1.0).sin()).collect();
+        let blob: Vec<u8> = embedding.iter().flat_map(|v| v.to_le_bytes()).collect();
+        for i in 1..=3i64 {
+            sqlx::query(
+                "INSERT INTO photos (filename, path, width, height, aspect_ratio, embedding_blob) \
+                 VALUES (?, ?, 1, 1, 1.0, ?)",
+            )
+            .bind(format!("photo_{i}.jpg"))
+            .bind(format!("/tmp/photo_{i}.jpg"))
+            .bind(&blob)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let index = VectorIndex::new(pool.clone(), dir.path().to_path_buf());
+        index.rebuild_from_db().await;
+        assert_eq!(index.len(), 3);
+
+        // Tombstone: search must not return the removed id.
+        index.remove(2);
+        assert_eq!(index.len(), 2);
+        assert!(index.search(&embedding, 10).iter().all(|(id, _)| *id != 2));
+
+        // Restart with photo 1 deleted from the DB: the dump still holds it.
+        sqlx::query("DELETE FROM photos WHERE id = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        drop(index);
+        let reloaded = VectorIndex::new(pool.clone(), dir.path().to_path_buf());
+        reloaded.init().await;
+        assert_eq!(reloaded.len(), 2, "deleted id must be tombstoned on load");
+        assert!(reloaded
+            .search(&embedding, 10)
+            .iter()
+            .all(|(id, _)| *id != 1));
+
+        // A lower id embedded after the dump forces a rebuild: photo 2 was
+        // trashed when the dump was written, then restored and re-indexed.
+        sqlx::query("UPDATE photos SET is_trash = 1 WHERE id = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rebuilt = VectorIndex::new(pool.clone(), dir.path().to_path_buf());
+        rebuilt.rebuild_from_db().await;
+        assert_eq!(rebuilt.len(), 1, "only the live photo is dumped");
+        drop(rebuilt);
+
+        sqlx::query("UPDATE photos SET is_trash = 0 WHERE id = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let reconciled = VectorIndex::new(pool.clone(), dir.path().to_path_buf());
+        reconciled.init().await;
+        assert!(
+            reconciled
+                .search(&embedding, 10)
+                .iter()
+                .any(|(id, _)| *id == 2),
+            "a restored photo missing from the dump must be re-indexed"
+        );
+    }
+
     // ── Media Graph M1: fused extraction parity + agent retrieval router ──
     // docs/spec/media-graph.md §3.1–3.2, §7.
 

@@ -21,6 +21,9 @@ const MAX_LAYER: usize = 16;
 const EF_CONSTRUCTION: usize = 200;
 const DEFAULT_EF: usize = 100;
 
+/// Rebuild instead of tombstoning once this share of the graph is dead.
+const REBUILD_TOMBSTONE_PERCENT: usize = 10;
+
 const DUMP_BASENAME: &str = "prism_hnsw";
 const DUMP_VERSION: u32 = 1;
 
@@ -56,6 +59,11 @@ struct VectorInner {
     id_map: Vec<i64>,
     /// Guards against duplicate internal ids when a photo is re-embedded.
     indexed: HashSet<i64>,
+    /// Photo ids whose rows were deleted (purge / reset). hnsw_rs has no
+    /// delete, so vectors stay in the graph and are filtered on search; the
+    /// set is rebuilt from the database on load and the index rebuilt once it
+    /// grows past `REBUILD_TOMBSTONE_RATIO` of the graph.
+    removed: HashSet<i64>,
 }
 
 impl VectorIndex {
@@ -72,6 +80,7 @@ impl VectorIndex {
                 hnsw,
                 id_map: Vec::new(),
                 indexed: HashSet::new(),
+                removed: HashSet::new(),
             })),
             db,
             data_dir,
@@ -144,6 +153,42 @@ impl VectorIndex {
             return false;
         }
 
+        // Id-level reconciliation. The count/max-id guard above cannot see a
+        // photo deleted and another added (net zero), a photo re-embedded
+        // under the same id, or a lower id embedded after the dump (backfill
+        // or retry). Compare the dump's id set with the live one:
+        // - a live id <= max_photo_id missing from the dump means the dump is
+        //   incomplete → rebuild;
+        // - dump ids no longer live are tombstoned (filtered from search);
+        //   if too many, a rebuild is cheaper than carrying the dead vectors.
+        let live_ids: HashSet<i64> = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM photos WHERE is_trash = 0 AND embedding_blob IS NOT NULL",
+        )
+        .fetch_all(&self.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+        let dumped: HashSet<i64> = id_map.iter().copied().collect();
+        if live_ids
+            .iter()
+            .any(|id| *id <= manifest.max_photo_id && !dumped.contains(id))
+        {
+            info!(
+                "[VectorIndex] persisted index misses embedded ids (backfill/retry since dump); rebuilding"
+            );
+            return false;
+        }
+        let stale: HashSet<i64> = dumped.difference(&live_ids).copied().collect();
+        if stale.len() * 100 > id_map.len() * REBUILD_TOMBSTONE_PERCENT {
+            info!(
+                "[VectorIndex] {} of {} persisted vectors are stale; rebuilding",
+                stale.len(),
+                id_map.len()
+            );
+            return false;
+        }
+
         let dir = self.data_dir.clone();
         let basename = manifest.basename.clone();
         let loaded = tokio::task::spawn_blocking(move || {
@@ -168,6 +213,7 @@ impl VectorIndex {
         };
 
         let mut indexed: HashSet<i64> = id_map.iter().copied().collect();
+        let removed = stale;
         let mut appended = 0usize;
 
         // Apply the append delta — photos embedded since the last dump.
@@ -200,15 +246,17 @@ impl VectorIndex {
         }
 
         let loaded_count = id_map.len();
+        let stale_count = removed.len();
         {
             let mut w = self.inner.write();
             w.hnsw = hnsw;
             w.id_map = id_map;
             w.indexed = indexed;
+            w.removed = removed;
         }
         info!(
-            "[VectorIndex] Loaded persisted index: {} vectors ({} from dump, {} appended)",
-            loaded_count, manifest.count, appended
+            "[VectorIndex] Loaded persisted index: {} vectors ({} from dump, {} appended, {} tombstoned)",
+            loaded_count, manifest.count, appended, stale_count
         );
         true
     }
@@ -262,6 +310,7 @@ impl VectorIndex {
             w.hnsw = hnsw;
             w.id_map = id_map;
             w.indexed = indexed;
+            w.removed = HashSet::new();
         }
         info!(
             "[VectorIndex] Rebuilt with {} vectors (total rows with embeddings: {})",
@@ -270,6 +319,10 @@ impl VectorIndex {
 
         if loaded > 0 {
             self.persist_snapshot().await;
+        } else {
+            // Nothing left to index: drop the old dump so the next boot does
+            // not resurrect vectors for deleted photos.
+            clear_persisted_index(&self.data_dir);
         }
     }
 
@@ -332,6 +385,11 @@ impl VectorIndex {
             return;
         }
         let mut w = self.inner.write();
+        if w.removed.contains(&photo_id) {
+            // The row was deleted; its old vector is still in the graph and
+            // cannot be updated. A rebuild reconciles it.
+            return;
+        }
         if !w.indexed.insert(photo_id) {
             // Already indexed. The DB blob is newer, but hnsw_rs has no update;
             // the next full rebuild (or delta recovery) picks it up.
@@ -340,6 +398,15 @@ impl VectorIndex {
         let internal_id = w.id_map.len();
         w.id_map.push(photo_id);
         w.hnsw.insert((embedding, internal_id));
+    }
+
+    /// Marks a photo's vectors as deleted. Cheap (no graph surgery); search
+    /// skips them and the next load/rebuild drops them for good.
+    pub fn remove(&self, photo_id: i64) {
+        let mut w = self.inner.write();
+        if w.indexed.contains(&photo_id) {
+            w.removed.insert(photo_id);
+        }
     }
 
     pub fn search(&self, query: &[f32], k: usize) -> Vec<(i64, f32)> {
@@ -356,6 +423,9 @@ impl VectorIndex {
             .iter()
             .filter_map(|n| {
                 let photo_id = *r.id_map.get(n.d_id)?;
+                if r.removed.contains(&photo_id) {
+                    return None;
+                }
                 Some((photo_id, n.distance))
             })
             .collect()
@@ -365,9 +435,10 @@ impl VectorIndex {
         self.inner.read().hnsw.get_nb_point() > 0
     }
 
-    #[allow(dead_code)]
+    /// Number of searchable vectors (the graph minus tombstones).
     pub fn len(&self) -> usize {
-        self.inner.read().hnsw.get_nb_point()
+        let r = self.inner.read();
+        r.hnsw.get_nb_point().saturating_sub(r.removed.len())
     }
 }
 

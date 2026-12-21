@@ -105,6 +105,15 @@ pub async fn purge_photo_app_data(
 
     tx.commit().await.map_err(|e| e.to_string())?;
 
+    // Drop the vectors of the row(s) just deleted so semantic search cannot
+    // return a photo that no longer exists (the HNSW graph has no delete).
+    if let Some(index) = crate::services::vector_index::get_vector_index() {
+        index.remove(photo_id);
+        if let Some(live_vid_id) = paired_live_video_id {
+            index.remove(live_vid_id);
+        }
+    }
+
     // Derived files on disk (media file + .xmp sidecar are NEVER touched):
     // - thumbnails: all size variants share the `{id}_thumb` prefix
     // - segmentation masks: `mask_{id}_background[_model].png` under masks dir
