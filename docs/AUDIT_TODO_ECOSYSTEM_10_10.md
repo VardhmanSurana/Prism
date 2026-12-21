@@ -106,8 +106,9 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
 - [x] Ship the `.prismprofile` portable settings export/import (`PRODUCT_COHERENCE_ROADMAP.md`
   Phase 5, still only "planned") — `GET/POST /api/v1/settings/profile` plus Export/Import
   buttons in Advanced Settings; storage paths stay local by design.
-- [ ] Finish the Durable Activity Center header drawer (`PRODUCT_COHERENCE_ROADMAP.md` Phase 3
-  — `JobsView` exists under Utilities, but there's no global at-a-glance drawer yet).
+- [x] Finish the Durable Activity Center header drawer (`PRODUCT_COHERENCE_ROADMAP.md` Phase 3
+  — the notifications popover and the Utilities Jobs tab now share one attention summary,
+  and "Open Activity Center" deep-links to `#utilities/jobs`).
 - [ ] Add remote/offsite backup guidance or a built-in one-click encrypted off-box backup
   target (even just "push an encrypted archive to a user-provided S3/B2/WebDAV endpoint") —
   today the product's only backup story is a local `tar.gz` the user must remember to run.
