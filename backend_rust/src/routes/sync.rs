@@ -158,30 +158,35 @@ pub async fn get_conflicts(
     let rows = sync::list_conflicts(state.db.as_sqlite(), 200)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let conflicts: Vec<Value> = rows
-        .into_iter()
-        .map(
-            |(
-                entity_kind,
-                entity_id,
-                field,
-                losing_value,
-                losing_clock,
-                losing_origin,
-                winning_origin,
-            )| {
-                json!({
-                    "entity_kind": entity_kind,
-                    "entity_id": entity_id,
-                    "field": field,
-                    "losing_value": losing_value,
-                    "losing_clock": VersionVector::parse(&losing_clock),
-                    "losing_origin": losing_origin,
-                    "winning_origin": winning_origin,
-                })
-            },
-        )
-        .collect();
+    let db = state.db.as_sqlite();
+    let mut conflicts = Vec::with_capacity(rows.len());
+    for (
+        entity_kind,
+        entity_id,
+        field,
+        losing_value,
+        losing_clock,
+        losing_origin,
+        winning_origin,
+    ) in rows
+    {
+        // The surviving value, so the UI can show both sides of the choice.
+        let current_value = sync::read_field(db, &entity_kind, &entity_id, &field)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.value);
+        conflicts.push(json!({
+            "entity_kind": entity_kind,
+            "entity_id": entity_id,
+            "field": field,
+            "current_value": current_value,
+            "losing_value": losing_value,
+            "losing_clock": VersionVector::parse(&losing_clock),
+            "losing_origin": losing_origin,
+            "winning_origin": winning_origin,
+        }));
+    }
     Ok(Json(json!({ "conflicts": conflicts })))
 }
 
