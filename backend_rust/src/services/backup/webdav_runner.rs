@@ -16,8 +16,8 @@ use tracing::{info, warn};
 
 use super::{
     enqueue_candidates, is_webdav_enabled, load_webdav_config, mark_failed,
-    mark_failed_permanently, next_pending, part_span, read_part, skip_orphans,
-    webdav_part_path, WebdavBackupConfig, WebdavClient, WebdavError, WEBDAV,
+    mark_failed_permanently, next_pending, part_span, read_part, skip_orphans, webdav_part_path,
+    WebdavBackupConfig, WebdavClient, WebdavError, WEBDAV,
 };
 use crate::db::DbPool;
 use crate::AppState;

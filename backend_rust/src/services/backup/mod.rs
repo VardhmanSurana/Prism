@@ -22,9 +22,9 @@ use crate::services::secrets;
 use telegram::MAX_UPLOAD_MB;
 
 pub use runner::spawn_backup_runner;
-pub use webdav_runner::{spawn_webdav_runner, wake_webdav_runner};
 pub use telegram::{TelegramClient, TelegramError};
 pub use webdav::{WebdavClient, WebdavError};
+pub use webdav_runner::{spawn_webdav_runner, wake_webdav_runner};
 
 /// Queue rows are keyed by destination; Telegram is the default one.
 pub const TELEGRAM: &str = "telegram";
@@ -641,8 +641,12 @@ mod tests {
 pub async fn load_webdav_config(db: &DbPool, master_key: &[u8; 32]) -> WebdavBackupConfig {
     WebdavBackupConfig {
         enabled: get_setting(db, WEBDAV_SETTING_ENABLED).await.as_deref() == Some("true"),
-        url: get_setting(db, WEBDAV_SETTING_URL).await.unwrap_or_default(),
-        username: get_setting(db, WEBDAV_SETTING_USERNAME).await.unwrap_or_default(),
+        url: get_setting(db, WEBDAV_SETTING_URL)
+            .await
+            .unwrap_or_default(),
+        username: get_setting(db, WEBDAV_SETTING_USERNAME)
+            .await
+            .unwrap_or_default(),
         password: secrets::get_secret(db, master_key, WEBDAV_PASSWORD_SECRET)
             .await
             .filter(|password| !password.is_empty()),
@@ -651,7 +655,9 @@ pub async fn load_webdav_config(db: &DbPool, master_key: &[u8; 32]) -> WebdavBac
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(100)
             .clamp(1, 1024),
-        include_videos: get_setting(db, WEBDAV_SETTING_INCLUDE_VIDEOS).await.as_deref()
+        include_videos: get_setting(db, WEBDAV_SETTING_INCLUDE_VIDEOS)
+            .await
+            .as_deref()
             != Some("false"),
     }
 }
@@ -702,7 +708,11 @@ pub async fn save_webdav_config(
     put_setting(
         db,
         WEBDAV_SETTING_INCLUDE_VIDEOS,
-        if patch.include_videos { "true" } else { "false" },
+        if patch.include_videos {
+            "true"
+        } else {
+            "false"
+        },
     )
     .await?;
 
@@ -724,8 +734,6 @@ pub fn webdav_part_path(item: &QueuedItem) -> String {
     let prefix: String = item.content_sha256.chars().take(2).collect();
     format!(
         "prism-parts/{}/{}_p{}",
-        prefix,
-        item.content_sha256,
-        item.part_index
+        prefix, item.content_sha256, item.part_index
     )
 }

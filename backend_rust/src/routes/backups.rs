@@ -7,9 +7,7 @@ use axum::{extract::State, http::StatusCode, Json};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::services::backup::{
-    self, runner, TelegramBackupPatch, TelegramClient, WebdavClient,
-};
+use crate::services::backup::{self, runner, TelegramBackupPatch, TelegramClient, WebdavClient};
 use crate::AppState;
 
 async fn settings_json(state: &AppState) -> Value {
@@ -254,10 +252,9 @@ pub async fn run_webdav_backup(
         max_upload_mb: config.max_upload_mb,
         include_videos: config.include_videos,
     };
-    let summary =
-        backup::enqueue_candidates(&state.db, &telegram_shaped, backup::WEBDAV, 500)
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let summary = backup::enqueue_candidates(&state.db, &telegram_shaped, backup::WEBDAV, 500)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     backup::wake_webdav_runner();
     Ok(Json(json!({
         "queued": summary.queued,

@@ -13,7 +13,10 @@ pub enum WebdavError {
     /// Network/transport failure, already sanitised (no URL, no credentials).
     Http(String),
     /// The server answered with a non-success status.
-    Status { code: u16, path: String },
+    Status {
+        code: u16,
+        path: String,
+    },
     Io(String),
 }
 
@@ -62,7 +65,11 @@ pub struct WebdavClient {
 }
 
 impl WebdavClient {
-    pub fn new(base_url: impl Into<String>, username: impl Into<String>, password: impl Into<String>) -> Self {
+    pub fn new(
+        base_url: impl Into<String>,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
             .build()
@@ -85,7 +92,11 @@ impl WebdavClient {
         format!("Basic {}", BASE64.encode(raw))
     }
 
-    async fn check(&self, response: reqwest::Response, path: &str) -> Result<reqwest::Response, WebdavError> {
+    async fn check(
+        &self,
+        response: reqwest::Response,
+        path: &str,
+    ) -> Result<reqwest::Response, WebdavError> {
         let status = response.status();
         if status.is_success() {
             Ok(response)
@@ -177,8 +188,14 @@ mod tests {
     #[test]
     fn urls_join_without_double_slashes() {
         let client = WebdavClient::new("https://dav.example.com/backup/", "u", "p");
-        assert_eq!(client.url("parts/a.bin"), "https://dav.example.com/backup/parts/a.bin");
-        assert_eq!(client.url("/parts/a.bin"), "https://dav.example.com/backup/parts/a.bin");
+        assert_eq!(
+            client.url("parts/a.bin"),
+            "https://dav.example.com/backup/parts/a.bin"
+        );
+        assert_eq!(
+            client.url("/parts/a.bin"),
+            "https://dav.example.com/backup/parts/a.bin"
+        );
     }
 
     #[test]
@@ -189,9 +206,25 @@ mod tests {
 
     #[test]
     fn status_errors_are_transient_only_for_server_side_codes() {
-        assert!(WebdavError::Status { code: 503, path: "x".into() }.is_transient());
-        assert!(WebdavError::Status { code: 429, path: "x".into() }.is_transient());
-        assert!(!WebdavError::Status { code: 401, path: "x".into() }.is_transient());
-        assert!(!WebdavError::Status { code: 404, path: "x".into() }.is_transient());
+        assert!(WebdavError::Status {
+            code: 503,
+            path: "x".into()
+        }
+        .is_transient());
+        assert!(WebdavError::Status {
+            code: 429,
+            path: "x".into()
+        }
+        .is_transient());
+        assert!(!WebdavError::Status {
+            code: 401,
+            path: "x".into()
+        }
+        .is_transient());
+        assert!(!WebdavError::Status {
+            code: 404,
+            path: "x".into()
+        }
+        .is_transient());
     }
 }

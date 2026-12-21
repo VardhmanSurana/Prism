@@ -877,8 +877,7 @@ pub async fn update_auth_settings(
 
     // A remote client that was relying on trust being on must see the change
     // now, not within the two-second cache window.
-    Json(json!({ "status": "success", "trust_loopback": request.trust_loopback }))
-        .into_response()
+    Json(json!({ "status": "success", "trust_loopback": request.trust_loopback })).into_response()
 }
 
 fn require_admin(principal: Option<&RequestPrincipal>) -> Result<&RequestPrincipal, Box<Response>> {

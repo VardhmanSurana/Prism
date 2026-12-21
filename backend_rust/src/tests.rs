@@ -3702,7 +3702,10 @@ mod server_enhancement_tests {
                 )
                 .await;
             assert_eq!(res.status(), StatusCode::FORBIDDEN);
-            assert_eq!(body_json(res).await["reason"], json!("setup_token_required"));
+            assert_eq!(
+                body_json(res).await["reason"],
+                json!("setup_token_required")
+            );
             let res = server
                 .post_json(
                     "/api/v1/auth/setup",
