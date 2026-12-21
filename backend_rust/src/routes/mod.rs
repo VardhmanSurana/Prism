@@ -1377,6 +1377,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             post(backups::test_telegram_backup),
         )
         .route("/backups/telegram/run", post(backups::run_telegram_backup))
+        .route("/backups/webdav", get(backups::get_webdav_backup).put(backups::save_webdav_backup))
+        .route("/backups/webdav/test", post(backups::test_webdav_backup))
+        .route("/backups/webdav/run", post(backups::run_webdav_backup))
+        .route("/backups/webdav/retry", post(backups::retry_webdav_backup))
         .route(
             "/backups/telegram/retry",
             post(backups::retry_telegram_backup),

@@ -7,7 +7,9 @@ use axum::{extract::State, http::StatusCode, Json};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::services::backup::{self, runner, TelegramBackupPatch, TelegramClient};
+use crate::services::backup::{
+    self, runner, TelegramBackupPatch, TelegramClient, WebdavClient,
+};
 use crate::AppState;
 
 async fn settings_json(state: &AppState) -> Value {
@@ -142,4 +144,131 @@ pub async fn retry_telegram_backup(State(state): State<Arc<AppState>>) -> Json<V
 pub async fn get_backup_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let status = backup::backup_status(&state.db).await;
     Json(json!(status))
+}
+
+// ---------------------------------------------------------------------------
+// WebDAV destination
+// ---------------------------------------------------------------------------
+
+async fn webdav_settings_json(state: &AppState) -> Value {
+    let master_key = *state.vault_key.read();
+    let config = backup::load_webdav_config(&state.db, &master_key).await;
+    let status = backup::backup_status_for(&state.db, backup::WEBDAV).await;
+    json!({
+        "enabled": config.enabled,
+        "url": config.url,
+        "username": config.username,
+        "has_password": config.password.is_some(),
+        "partial_credentials": config.has_partial_credentials(),
+        "max_upload_mb": config.max_upload_mb,
+        "part_size_bytes": config.part_size_bytes(),
+        "include_videos": config.include_videos,
+        "status": status,
+    })
+}
+
+/// GET /api/v1/backups/webdav
+pub async fn get_webdav_backup(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(webdav_settings_json(&state).await)
+}
+
+/// PUT /api/v1/backups/webdav
+pub async fn save_webdav_backup(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<backup::WebdavBackupPatch>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let master_key = *state.vault_key.read();
+    backup::save_webdav_config(&state.db, &master_key, &patch)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    backup::wake_webdav_runner();
+    Ok(Json(webdav_settings_json(&state).await))
+}
+
+/// POST /api/v1/backups/webdav/test
+///
+/// Creates (or confirms) the parts folder and uploads a tiny marker file, then
+/// deletes it. Proves URL + credentials + write permission without touching
+/// any library data.
+pub async fn test_webdav_backup(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let master_key = *state.vault_key.read();
+    let config = backup::load_webdav_config(&state.db, &master_key).await;
+    if config.url.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Save a server URL first.".to_string(),
+        ));
+    }
+    let client = WebdavClient::new(
+        &config.url,
+        &config.username,
+        config.password.as_deref().unwrap_or_default(),
+    );
+
+    client
+        .mkcol("prism-parts")
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let marker = format!("prism-parts/.prism-write-test-{}", std::process::id());
+    client
+        .put(&marker, b"prism".to_vec())
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let round_trip = client
+        .get(&marker)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let _ = client.delete(&marker).await;
+
+    Ok(Json(json!({
+        "ok": round_trip == b"prism",
+        "bytes": round_trip.len(),
+    })))
+}
+
+/// POST /api/v1/backups/webdav/run
+pub async fn run_webdav_backup(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let master_key = *state.vault_key.read();
+    let config = backup::load_webdav_config(&state.db, &master_key).await;
+    if !config.enabled {
+        return Err((
+            StatusCode::CONFLICT,
+            "Enable WebDAV backup first.".to_string(),
+        ));
+    }
+    if !config.is_ready() {
+        return Err((
+            StatusCode::CONFLICT,
+            "Add the server URL and password first.".to_string(),
+        ));
+    }
+
+    let telegram_shaped = backup::TelegramBackupConfig {
+        enabled: config.enabled,
+        chat_id: String::new(),
+        bot_token: None,
+        max_upload_mb: config.max_upload_mb,
+        include_videos: config.include_videos,
+    };
+    let summary =
+        backup::enqueue_candidates(&state.db, &telegram_shaped, backup::WEBDAV, 500)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    backup::wake_webdav_runner();
+    Ok(Json(json!({
+        "queued": summary.queued,
+        "scanned": summary.scanned,
+        "skipped": summary.skipped,
+    })))
+}
+
+/// POST /api/v1/backups/webdav/retry
+pub async fn retry_webdav_backup(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let retried = backup::retry_failed(&state.db, backup::WEBDAV).await;
+    backup::wake_webdav_runner();
+    Json(json!({ "retried": retried }))
 }

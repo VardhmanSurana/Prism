@@ -15,7 +15,6 @@ pub enum WebdavError {
     /// The server answered with a non-success status.
     Status { code: u16, path: String },
     Io(String),
-    Invalid(String),
 }
 
 impl WebdavError {
@@ -25,7 +24,6 @@ impl WebdavError {
             Self::Http(_) => true,
             Self::Status { code, .. } => *code == 408 || *code == 429 || *code >= 500,
             Self::Io(_) => true,
-            Self::Invalid(_) => false,
         }
     }
 }
@@ -38,7 +36,6 @@ impl std::fmt::Display for WebdavError {
                 write!(f, "WebDAV server answered HTTP {code} for {path}")
             }
             Self::Io(message) => write!(f, "File error: {message}"),
-            Self::Invalid(message) => write!(f, "{message}"),
         }
     }
 }

@@ -285,6 +285,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     crate::services::auth::spawn_session_sweeper(state.db.as_sqlite().clone());
     // Opt-in Telegram backup queue: idle until enabled in Settings.
     crate::services::backup::spawn_backup_runner(Arc::clone(&state));
+    // Opt-in WebDAV backup queue: same idle-until-enabled contract.
+    crate::services::backup::spawn_webdav_runner(Arc::clone(&state));
     tokio::spawn(crate::services::thumbnail::repair_exif_orientations_once(
         state.db.as_sqlite().clone(),
         state.config.thumbnails_dir.clone(),

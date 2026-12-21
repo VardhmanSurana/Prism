@@ -8,6 +8,7 @@
 pub mod runner;
 pub mod telegram;
 pub mod webdav;
+pub mod webdav_runner;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,7 @@ use crate::services::secrets;
 use telegram::MAX_UPLOAD_MB;
 
 pub use runner::spawn_backup_runner;
+pub use webdav_runner::{spawn_webdav_runner, wake_webdav_runner};
 pub use telegram::{TelegramClient, TelegramError};
 pub use webdav::{WebdavClient, WebdavError};
 
@@ -35,6 +37,14 @@ const SETTING_ENABLED: &str = "telegram_backup_enabled";
 const SETTING_CHAT_ID: &str = "telegram_backup_chat_id";
 const SETTING_MAX_MB: &str = "telegram_backup_max_upload_mb";
 const SETTING_INCLUDE_VIDEOS: &str = "telegram_backup_include_videos";
+
+/// WebDAV destination; the password is stored in the vault like the bot token.
+pub const WEBDAV_PASSWORD_SECRET: &str = "webdav_backup_password";
+const WEBDAV_SETTING_ENABLED: &str = "webdav_backup_enabled";
+const WEBDAV_SETTING_URL: &str = "webdav_backup_url";
+const WEBDAV_SETTING_USERNAME: &str = "webdav_backup_username";
+const WEBDAV_SETTING_MAX_MB: &str = "webdav_backup_max_upload_mb";
+const WEBDAV_SETTING_INCLUDE_VIDEOS: &str = "webdav_backup_include_videos";
 
 /// Maximum upload attempts per part before it is parked as `failed`.
 pub const MAX_ATTEMPTS: i64 = 5;
@@ -258,6 +268,39 @@ pub fn read_part(path: &Path, offset: u64, length: u64) -> std::io::Result<Vec<u
     let mut buffer = Vec::with_capacity(length as usize);
     file.take(length).read_to_end(&mut buffer)?;
     Ok(buffer)
+}
+
+#[derive(Debug, Clone)]
+pub struct WebdavBackupConfig {
+    pub enabled: bool,
+    pub url: String,
+    pub username: String,
+    pub password: Option<String>,
+    pub max_upload_mb: u32,
+    pub include_videos: bool,
+}
+
+impl WebdavBackupConfig {
+    /// Enabled *and* configured: the only state in which uploads may run.
+    pub fn is_ready(&self) -> bool {
+        self.enabled
+            && !self.url.trim().is_empty()
+            && self
+                .password
+                .as_deref()
+                .is_some_and(|password| !password.is_empty())
+    }
+
+    pub fn part_size_bytes(&self) -> u64 {
+        u64::from(self.max_upload_mb.clamp(1, 1024)) * 1024 * 1024
+    }
+
+    /// Credentials are optional for servers that allow anonymous writes, but a
+    /// username without a password (or the reverse) is a configuration error
+    /// the UI should show rather than a silent 401 later.
+    pub fn has_partial_credentials(&self) -> bool {
+        !self.username.trim().is_empty() && self.password.is_none()
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -588,4 +631,101 @@ mod tests {
         config.enabled = false;
         assert!(!config.is_ready());
     }
+}
+
+// ---------------------------------------------------------------------------
+// WebDAV destination
+// ---------------------------------------------------------------------------
+
+/// Loads the WebDAV destination settings; the password comes from the vault.
+pub async fn load_webdav_config(db: &DbPool, master_key: &[u8; 32]) -> WebdavBackupConfig {
+    WebdavBackupConfig {
+        enabled: get_setting(db, WEBDAV_SETTING_ENABLED).await.as_deref() == Some("true"),
+        url: get_setting(db, WEBDAV_SETTING_URL).await.unwrap_or_default(),
+        username: get_setting(db, WEBDAV_SETTING_USERNAME).await.unwrap_or_default(),
+        password: secrets::get_secret(db, master_key, WEBDAV_PASSWORD_SECRET)
+            .await
+            .filter(|password| !password.is_empty()),
+        max_upload_mb: get_setting(db, WEBDAV_SETTING_MAX_MB)
+            .await
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(100)
+            .clamp(1, 1024),
+        include_videos: get_setting(db, WEBDAV_SETTING_INCLUDE_VIDEOS).await.as_deref()
+            != Some("false"),
+    }
+}
+
+/// The patch shape shared with Telegram, with an optional password that is
+/// only written when supplied.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WebdavBackupPatch {
+    pub enabled: bool,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default = "default_webdav_max_mb")]
+    pub max_upload_mb: u32,
+    #[serde(default = "default_include_videos")]
+    pub include_videos: bool,
+}
+
+fn default_webdav_max_mb() -> u32 {
+    100
+}
+
+pub async fn save_webdav_config(
+    db: &DbPool,
+    master_key: &[u8; 32],
+    patch: &WebdavBackupPatch,
+) -> Result<(), String> {
+    if patch.enabled && patch.url.trim().is_empty() {
+        return Err("A server URL is required to enable WebDAV backup.".to_string());
+    }
+    put_setting(
+        db,
+        WEBDAV_SETTING_ENABLED,
+        if patch.enabled { "true" } else { "false" },
+    )
+    .await?;
+    put_setting(db, WEBDAV_SETTING_URL, patch.url.trim()).await?;
+    put_setting(db, WEBDAV_SETTING_USERNAME, patch.username.trim()).await?;
+    put_setting(
+        db,
+        WEBDAV_SETTING_MAX_MB,
+        &patch.max_upload_mb.clamp(1, 1024).to_string(),
+    )
+    .await?;
+    put_setting(
+        db,
+        WEBDAV_SETTING_INCLUDE_VIDEOS,
+        if patch.include_videos { "true" } else { "false" },
+    )
+    .await?;
+
+    if let Some(password) = patch.password.as_deref() {
+        if !password.is_empty() {
+            secrets::set_secret(db, master_key, WEBDAV_PASSWORD_SECRET, password).await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn is_webdav_enabled(db: &DbPool) -> bool {
+    get_setting(db, WEBDAV_SETTING_ENABLED).await.as_deref() == Some("true")
+}
+
+/// Relative path of one part in the remote folder, e.g.
+/// `prism-parts/ab/abcdef0123456789.p0`.
+pub fn webdav_part_path(item: &QueuedItem) -> String {
+    let prefix: String = item.content_sha256.chars().take(2).collect();
+    format!(
+        "prism-parts/{}/{}_p{}",
+        prefix,
+        item.content_sha256,
+        item.part_index
+    )
 }
