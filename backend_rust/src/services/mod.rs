@@ -9,6 +9,7 @@ pub mod editor_models;
 pub mod embedding_gemma2;
 pub mod embeddings;
 pub mod enhance;
+pub mod event_bus;
 pub mod exif;
 pub mod face_engine;
 pub mod florence2;

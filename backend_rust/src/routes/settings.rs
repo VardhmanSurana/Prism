@@ -10,6 +10,7 @@ use std::convert::Infallible;
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::IntervalStream;
 use tokio_stream::{Stream, StreamExt};
 
@@ -552,18 +553,31 @@ async fn status_event(state: &AppState) -> Event {
 /// GET /api/v1/settings/events
 ///
 /// Pushes a real `status` event every few seconds (the client applies it to
-/// the sync store) instead of a hardcoded idle payload.
+/// the sync store) and forwards bus events (`new_photo`, `photo_trashed`,
+/// `photo_updated`, `job_completed`) as they are published.
 pub async fn sse_events(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let interval = tokio::time::interval(Duration::from_secs(2));
     let state = state.clone();
-    let stream = IntervalStream::new(interval).then(move |_| {
+    let status_stream = IntervalStream::new(interval).then(move |_| {
         let state = state.clone();
-        async move { Ok(status_event(&state).await) }
+        async move { status_event(&state).await }
     });
 
-    Sse::new(stream).keep_alive(
+    // Lagged (queue overflowed) or closed bus: skip and keep streaming; the
+    // client refetches on its own when it needs the missed events.
+    let bus_stream =
+        BroadcastStream::new(crate::services::event_bus::subscribe()).filter_map(|result| {
+            match result {
+                Ok(event) => Some(Event::default().data(event.to_json())),
+                Err(_) => None,
+            }
+        });
+
+    let merged = tokio_stream::StreamExt::merge(status_stream, bus_stream).map(Ok);
+
+    Sse::new(merged).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(10))
             .text("keep-alive"),
