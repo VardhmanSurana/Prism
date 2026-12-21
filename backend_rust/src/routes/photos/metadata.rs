@@ -47,6 +47,10 @@ pub async fn toggle_trash(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    crate::services::event_bus::publish_photo_trashed(
+        photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+    );
+
     Ok(Json(
         json!({ "id": photo.id, "uuid": photo.uuid, "is_trash": new_trash }),
     ))
@@ -65,6 +69,10 @@ pub async fn restore_photo(
         .execute(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    crate::services::event_bus::publish_photo_updated(
+        &json!({ "id": photo.id, "uuid": photo.uuid, "is_trash": false }),
+    );
 
     Ok(Json(
         json!({ "id": photo.id, "uuid": photo.uuid, "is_trash": false }),

@@ -340,6 +340,11 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     state.worker.notify.notify_one();
 
     let photo = load_photo_with_url(&state.db, id).await?;
+    // Tell connected clients immediately; the SSE `status` poll alone can lag
+    // behind a fast batch import by seconds.
+    if let Ok(value) = serde_json::to_value(&photo) {
+        crate::services::event_bus::publish_new_photo(&value);
+    }
     Ok((photo, true))
 }
 

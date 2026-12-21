@@ -1157,6 +1157,13 @@ async fn process_job(
 
     update_job_status(db, job.job_id, &stage_names, &results).await;
 
+    let outcome = if results.iter().all(|s| *s) {
+        "completed"
+    } else {
+        "failed"
+    };
+    crate::services::event_bus::publish_job_completed(&job.job_type, Some(job.photo_id), outcome);
+
     if results.iter().all(|s| *s) {
         worker.completed.fetch_add(1, Ordering::Relaxed);
     } else {
