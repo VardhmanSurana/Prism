@@ -103,8 +103,9 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
 
 ## 5. Instant setup / zero-friction for the non-technical daily user — 5/10 → 10/10
 
-- [ ] Ship the `.prismprofile` portable settings export/import (`PRODUCT_COHERENCE_ROADMAP.md`
-  Phase 5, still only "planned").
+- [x] Ship the `.prismprofile` portable settings export/import (`PRODUCT_COHERENCE_ROADMAP.md`
+  Phase 5, still only "planned") — `GET/POST /api/v1/settings/profile` plus Export/Import
+  buttons in Advanced Settings; storage paths stay local by design.
 - [ ] Finish the Durable Activity Center header drawer (`PRODUCT_COHERENCE_ROADMAP.md` Phase 3
   — `JobsView` exists under Utilities, but there's no global at-a-glance drawer yet).
 - [ ] Add remote/offsite backup guidance or a built-in one-click encrypted off-box backup
