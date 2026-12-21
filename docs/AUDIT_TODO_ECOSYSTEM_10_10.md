@@ -115,8 +115,11 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   the Telegram one; parts are named by content hash under `prism-parts/` so a restore needs no
   index. S3/B2 are not wired yet: they speak a different API, so the same queue would need a
   second client.
-- [ ] Reduce the admin-claim window risk (see §3) so "instant setup" doesn't silently include a
-  "whoever's device reaches the setup page first wins" trap on a shared home network.
+- [x] Reduce the admin-claim window risk (see §3) so "instant setup" doesn't silently include a
+  "whoever's device reaches the setup page first wins" trap on a shared home network — the
+  admin can set a setup token (Utilities → Security, `auth_setup_token`); with one set,
+  `/auth/setup` refuses claimers that do not carry it. Default stays open, so a fresh install
+  is never locked out.
 - [ ] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — currently
   "Next," not started — so third-party customization doesn't risk the whole app on first try.
 
