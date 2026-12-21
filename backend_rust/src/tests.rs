@@ -4997,6 +4997,176 @@ mod server_enhancement_tests {
             assert_eq!(res.status(), StatusCode::NOT_FOUND);
         }
     }
+
+    // ── End-to-end smoke: import → index → search → edit → export → share → ──
+    // ── vault lock/unlock, driven through the real router.                 ──
+
+    mod smoke_tests {
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use http_body_util::BodyExt;
+        use serde_json::{json, Value};
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        use super::{create_test_state_with_dirs, init_db, make_jpeg_bytes, VAULT_TEST_LOCK};
+        use crate::routes::create_router;
+        use crate::AppState;
+
+        /// One in-memory library behind the real router, with temp media dirs.
+        struct Smoke {
+            app: axum::Router,
+            state: Arc<AppState>,
+            media_dir: std::path::PathBuf,
+            _temp: TempDir,
+        }
+
+        impl Smoke {
+            async fn new() -> Self {
+                let pool = init_db("sqlite::memory:").await.unwrap();
+                let temp = TempDir::new().unwrap();
+                let media_dir = temp.path().join("media");
+                std::fs::create_dir_all(&media_dir).unwrap();
+                let state = create_test_state_with_dirs(
+                    pool,
+                    temp.path().join("uploads"),
+                    temp.path().join("thumbnails"),
+                );
+                let app = create_router(state.clone());
+                Self {
+                    app,
+                    state,
+                    media_dir,
+                    _temp: temp,
+                }
+            }
+
+            async fn send(&self, req: Request<Body>) -> (StatusCode, Vec<u8>) {
+                let res = self.app.clone().oneshot(req).await.unwrap();
+                let status = res.status();
+                let bytes = res.into_body().collect().await.unwrap().to_bytes();
+                (status, bytes.to_vec())
+            }
+
+            async fn get(&self, uri: &str) -> (StatusCode, Value) {
+                let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+                let (status, bytes) = self.send(req).await;
+                (
+                    status,
+                    serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+                )
+            }
+
+            async fn post(&self, uri: &str, payload: Value) -> (StatusCode, Value) {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap();
+                let (status, bytes) = self.send(req).await;
+                (
+                    status,
+                    serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+                )
+            }
+
+            /// Writes a small JPEG into the temp media dir and imports it.
+            async fn import_photo(&self, name: &str) -> crate::models::Photo {
+                let path = self.media_dir.join(name);
+                std::fs::write(&path, make_jpeg_bytes(40, 30, [9, 9, 9])).unwrap();
+                let (photo, _) = crate::services::importer::import_file(&self.state, &path)
+                    .await
+                    .unwrap();
+                photo
+            }
+        }
+
+        /// Walks the whole user journey on one library: every step must succeed on
+        /// the previous step's output, not on a freshly seeded fixture.
+        #[tokio::test]
+        async fn smoke_import_index_search_edit_export_share_vault() {
+            let _lock = VAULT_TEST_LOCK.lock().await;
+            let smoke = Smoke::new().await;
+
+            // 1. Import (indexing): a file on disk becomes a photo row.
+            let photo = smoke.import_photo("sunset.jpg").await;
+            let key = photo.uuid.clone().unwrap();
+
+            // 2. Search: keyword search finds it by filename through the router.
+            let (status, results) = smoke.get("/api/v1/utilities/search/fused?q=sunset").await;
+            assert_eq!(status, StatusCode::OK);
+            let names: Vec<String> = results["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["filename"].as_str().unwrap_or_default().to_string())
+                .collect();
+            assert!(names.contains(&"sunset.jpg".to_string()), "got {names:?}");
+
+            // 3. Edit: toggling a favorite is reflected in the listing.
+            let (status, body) = smoke
+                .post(&format!("/api/v1/photos/{key}/favorite"), json!({}))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["is_favorite"], true);
+            let (_, favorites) = smoke.get("/api/v1/photos?is_favorite=true").await;
+            assert_eq!(favorites.as_array().unwrap().len(), 1);
+
+            // 4. Export: the photo's on-disk path comes back for copying out.
+            let (status, exported) = smoke
+                .post("/api/v1/photos/export", json!({ "photo_ids": [photo.id] }))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(exported["photo_count"], 1);
+            assert_eq!(exported["paths"][0], photo.path);
+
+            // 5. Share: a share link anonymously resolves to the same photo.
+            let (status, share) = smoke
+                .post(
+                    "/api/v1/shares",
+                    json!({ "resource_type": "photo", "resource_id": key }),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "share creation failed: {share}");
+            let token = share["share_token"].as_str().unwrap();
+            let (status, shared) = smoke.get(&format!("/api/v1/shares/{token}")).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(shared["photo"]["filename"], "sunset.jpg");
+
+            // 6. Vault: lock the photo, then unlock it and get the bytes back.
+            use crate::routes::photos_ai::{toggle_lock, unlock_photo, LockRequest};
+            use axum::extract::{Json, Path, State};
+            let setup = crate::routes::vault::setup_vault(
+                State(smoke.state.clone()),
+                Json(crate::routes::vault::VaultSetupRequest {
+                    password: "smokeVault1".to_string(),
+                    enable_os_escrow: false,
+                }),
+            )
+            .await;
+            assert!(setup.is_ok(), "vault setup failed");
+            let original = std::fs::read(&photo.path).unwrap();
+            let locked = toggle_lock(
+                State(smoke.state.clone()),
+                Path(key.clone()),
+                Json(LockRequest {
+                    lock: true,
+                    passcode: None,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(locked.0["is_locked"], true);
+            assert!(!std::path::Path::new(&photo.path).exists());
+            let _ = unlock_photo(State(smoke.state.clone()), Path(key))
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(&photo.path).unwrap(), original);
+        }
+    }
 }
 
 #[cfg(test)]
