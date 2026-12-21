@@ -120,8 +120,10 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   admin can set a setup token (Utilities → Security, `auth_setup_token`); with one set,
   `/auth/setup` refuses claimers that do not carry it. Default stays open, so a fresh install
   is never locked out.
-- [ ] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — currently
+- [~] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — currently
   "Next," not started — so third-party customization doesn't risk the whole app on first try.
+  Safe Mode for the CLI half is done (`prism --safe-mode` prints the invocation and sends no
+  request); manifest permission checks and schema-driven plugin settings are still open.
 
 ## 6. Mobile ↔ desktop AI parity — currently implicit gap, make explicit — target 10/10
 
