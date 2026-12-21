@@ -700,7 +700,7 @@ async fn cmd_config(
 ) -> Result<()> {
     match (key, value) {
         (None, _) => {
-            let settings: serde_json::Value = c.get_json("/api/v1/settings").await?;
+            let settings: serde_json::Value = c.get_json("/api/v1/settings/general").await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&settings)?);
             } else if let Some(obj) = settings.as_object() {
@@ -715,7 +715,7 @@ async fn cmd_config(
             }
         }
         (Some(k), None) => {
-            let settings: serde_json::Value = c.get_json("/api/v1/settings").await?;
+            let settings: serde_json::Value = c.get_json("/api/v1/settings/general").await?;
             let val = settings.get(k);
             if json {
                 let res = serde_json::json!({ k: val });
@@ -728,8 +728,15 @@ async fn cmd_config(
             }
         }
         (Some(k), Some(v)) => {
-            let payload = serde_json::json!({ k: v });
-            let res: serde_json::Value = c.post_json("/api/v1/settings/general", &payload).await?;
+            // /settings/general replaces the whole blob, so merge into the
+            // current settings instead of posting a lone key.
+            let mut settings: serde_json::Value =
+                c.get_json("/api/v1/settings/general").await?;
+            let obj = settings
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("settings payload is not a JSON object"))?;
+            obj.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+            let res: serde_json::Value = c.post_json("/api/v1/settings/general", &settings).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
