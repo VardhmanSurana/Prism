@@ -91,8 +91,10 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
 - [x] Fix the three deferred CLI commands (`prism export`, `prism config`, `prism import`).
 - [x] Add HNSW↔SQLite reconciliation on load plus a tombstone policy so the vector index stops
   drifting from the source of truth (`AUDIT_TODO.md` P2).
-- [~] Resolve the ONNX CPU/GPU inference-slot race (`AUDIT_TODO.md` P2) — the self-blocking fix
-  landed; the TOCTOU window for the unslotted analyzer remains (needs a load permit).
+- [x] Resolve the ONNX CPU/GPU inference-slot race (`AUDIT_TODO.md` P2) — the self-blocking fix
+  landed, and the background OCR analyzer now holds the slot across both the session load and
+  the run (`src/services/analyzers/ocr_bbox.rs`), so nothing can take VRAM between the check
+  and the allocation.
 - [x] Wire `PROXY_QUALITY` through to the actual encoder selection, or remove the dead setting
   from the UI (`AUDIT_TODO.md` P3) — the dead select is removed and the real proxy codec
   setting (h264/hevc/vp9/av1) drives `video_proxy`'s encoder choice.
