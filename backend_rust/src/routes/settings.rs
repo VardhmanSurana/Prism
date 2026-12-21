@@ -511,13 +511,56 @@ pub async fn purge_folder(
     })))
 }
 
-/// sse_events - Performs sse events.
-pub async fn sse_events() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let interval = tokio::time::interval(Duration::from_secs(5));
-    let stream = IntervalStream::new(interval).map(|_| {
-        Ok(Event::default().data(
-            r#"{"type":"status","data":{"is_scanning":false,"total_files":0,"processed_files":0,"progress":100}}"#
-        ))
+/// One `status` event: worker queue + watch-folder scan state, the shape the
+/// frontend's sync store expects (`is_processing`, `queue_size`, ...).
+async fn status_event(state: &AppState) -> Event {
+    let mut is_processing = false;
+    let mut queue_size: i64 = 0;
+    if let Ok(rows) = sqlx::query_as::<_, (String, i64)>(
+        "SELECT status, COUNT(*) FROM background_jobs GROUP BY status",
+    )
+    .fetch_all(&state.db)
+    .await
+    {
+        for (status, count) in rows {
+            match status.as_str() {
+                "pending" | "processing" => {
+                    queue_size += count;
+                    if status == "processing" {
+                        is_processing = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let watcher = crate::services::watcher::snapshot_status();
+    let data = json!({
+        "is_scanning": watcher.is_scanning,
+        "total_files": watcher.total_imported,
+        "processed_files": watcher.last_scan_imported,
+        "progress": if watcher.is_scanning { 0 } else { 100 },
+        "is_running": !state.worker.status_snapshot().paused,
+        "is_processing": is_processing,
+        "queue_size": queue_size,
+    });
+    Event::default().data(json!({ "type": "status", "data": data }).to_string())
+}
+
+/// sse_events - Server-sent events for the frontend event bus.
+///
+/// GET /api/v1/settings/events
+///
+/// Pushes a real `status` event every few seconds (the client applies it to
+/// the sync store) instead of a hardcoded idle payload.
+pub async fn sse_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let interval = tokio::time::interval(Duration::from_secs(2));
+    let state = state.clone();
+    let stream = IntervalStream::new(interval).then(move |_| {
+        let state = state.clone();
+        async move { Ok(status_event(&state).await) }
     });
 
     Sse::new(stream).keep_alive(

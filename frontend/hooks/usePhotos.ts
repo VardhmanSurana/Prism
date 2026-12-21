@@ -162,7 +162,11 @@ export function usePhotos(filters: SearchFilters | null = null) {
      * unsubTrash - Performs unsub trash.
      */
     const unsubTrash = eventService.subscribe('photo_trashed', (data) => {
-      setPhotos(prev => prev.filter(p => p.id !== data.photoId));
+      // Local emits pass a numeric id, the backend a uuid string; compare as
+      // strings against both keys so trashed photos leave the grid either way.
+      setPhotos(prev =>
+        prev.filter(p => String(p.id) !== String(data.photoId) && String(p.uuid) !== String(data.photoId)),
+      );
     });
 
     /**
