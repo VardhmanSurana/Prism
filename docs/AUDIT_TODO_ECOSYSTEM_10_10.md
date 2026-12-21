@@ -76,23 +76,21 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   `/auth/setup` owns the library") with an actual fix, not just a warning banner: e.g. require
   the claim request to originate from loopback for the first N seconds after a fresh install,
   or generate a one-time setup code printed to the server console/log.
-- [ ] Add inactivity/idle timeout options for the desktop vault session (`SECURITY.md` notes
-  "no inactivity timeout" today) and align it with the mobile vault's lock behavior for a
-  consistent cross-device security model.
-- [ ] Rate-limit `/vault/unlock` itself (currently only the Locked Folder passcode is
-  rate-limited per `SECURITY.md`).
+- [x] Add inactivity/idle timeout options for the desktop vault session (`SECURITY.md` noted
+  "no inactivity timeout") — `VAULT_IDLE_TIMEOUT_SECS` general setting (default 30 min, 0
+  disables); `VaultManager::get_key_with_timeout` locks on expiry. Mobile alignment still open.
+- [x] Rate-limit `/vault/unlock` itself — shares the Locked Folder lockout (5 failures → 15 min 429).
 
 ## 4. Production readiness / stability — 4/10 → 10/10
 
-- [ ] Implement real push events (`tokio::sync::broadcast` + emit points) to replace the
-  faked 5-second-interval SSE status (`AUDIT_TODO.md`, deferred item) — the UI currently lies
-  about real-time state.
-- [ ] Fix the three deferred CLI commands (`prism export`, `prism config`, `prism import`) —
-  currently broken by request-shape mismatches (`AUDIT_TODO.md` P1).
-- [ ] Add HNSW↔SQLite reconciliation on load plus a tombstone policy so the vector index stops
-  drifting from the source of truth (`AUDIT_TODO.md` P2, deferred).
-- [ ] Resolve the ONNX CPU/GPU inference-slot race (`AUDIT_TODO.md` P2, deferred) with proper
-  benchmarking before re-enabling GPU execution paths that may double-book a slot.
+- [~] Implement real push events (`tokio::sync::broadcast` + emit points) to replace the
+  faked 5-second-interval SSE status (`AUDIT_TODO.md`) — the status stream is now live, the
+  broadcast bus for per-photo/job events is still open.
+- [x] Fix the three deferred CLI commands (`prism export`, `prism config`, `prism import`).
+- [x] Add HNSW↔SQLite reconciliation on load plus a tombstone policy so the vector index stops
+  drifting from the source of truth (`AUDIT_TODO.md` P2).
+- [~] Resolve the ONNX CPU/GPU inference-slot race (`AUDIT_TODO.md` P2) — the self-blocking fix
+  landed; the TOCTOU window for the unslotted analyzer remains (needs a load permit).
 - [ ] Wire `PROXY_QUALITY` through to the actual encoder selection, or remove the dead setting
   from the UI (`AUDIT_TODO.md` P3) — a setting that does nothing erodes trust fast for a
   "it just works" product.

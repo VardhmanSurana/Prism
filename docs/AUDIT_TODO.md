@@ -89,24 +89,25 @@ untouched suites (`mobileStore.test.ts`, `TransformPanel.test.tsx`).
 - [x] `A3` **`is_favorite=false` ignored; `search` never bound** ✅ — both bound
   (`backend_rust/src/routes/photos/listing.rs:76-78`); `search` routes through FTS trigram with
   LIKE fallback (`:106-128`).
-- [>] **Realtime events are fake** — `/settings/events`
-  (`backend_rust/src/routes/settings.rs:514`) emits a hardcoded status every 5 s;
-  `new_photo`, `photo_trashed`, `job_completed`, `reconnected` never fire from the server
-  (the frontend emits `reconnected`/`photo_trashed` locally).
-  Deferred: needs a real broadcast bus (backend `tokio::sync::broadcast` + emit points in
-  routes/worker). Separate feature-sized change.
+- [x] **Realtime events are fake** ✅ (status stream) / [ ] remaining: broadcast bus
+  - The `status` SSE event now carries live queue/scan state (`status_event` in
+    `backend_rust/src/routes/settings.rs`), replacing the hardcoded idle payload.
+  - Still open: `new_photo`, `photo_trashed`, `job_completed` never fire from the server (a
+    `tokio::sync::broadcast` bus + emit points in routes/worker is a separate feature-sized
+    change). The frontend emits `reconnected`/`photo_trashed` locally.
 - [x] **Video editor text/overlays never render in preview or export** ✅
   - Preview draws active overlays on a 2D canvas (`frontend/components/Editor/VideoEditor/PreviewArea.tsx:61,103,694`);
     export renders text via `drawtext` and stickers via PNG overlay
     (`backend_rust/src/services/video_export.rs:1587-1629`). Overlays are a dedicated
     `overlays` lane, not `tracks[0]` (`store/nle/types.ts`, `Timeline.tsx` lanes
     `spine`/`overlays`/`audio`).
-- [>] **CLI broken commands** — `prism export` sends `{album_id, output_dir}` to
-  `POST /api/v1/photos/export` (`backend_rust/src/routes/photos_ai.rs:779`), which requires
-  `photo_ids`; `prism config key value` posts `{key: value}` to `/settings/general`, which
-  replaces the whole stored `general_settings` blob (`backend_rust/src/routes/settings.rs:132`);
-  `prism import` only calls `/photos/expand-directory` and never indexes (`cli/src/main.rs:545`).
-  Deferred: needs product decisions on CLI semantics.
+- [x] **CLI broken commands** ✅
+  - `prism export` now resolves `--album-id` (or the new `--photo-ids`) to ids, asks the server
+    for the existing file paths, and copies them into `--output-dir` locally.
+  - `prism config` reads `/settings/general` and merges a single key instead of replacing the
+    whole blob.
+  - `prism import` indexes the expanded files through the new `POST /photos/import-batch`
+    (and `expand-directory` now honours `recursive`).
 
 ## P2 — Data integrity & scheduler correctness
 
@@ -130,13 +131,18 @@ untouched suites (`mobileStore.test.ts`, `TransformPanel.test.tsx`).
   (`backend_rust/src/services/worker.rs:1303`); test at `:1680`.
 - [x] `A2` **Florence-2 ran blocking decode on the async runtime** ✅ — uses
   `caption_async` / `detect_async` (`backend_rust/src/services/florence2.rs:577,616`).
-- [>] **HNSW index drifts from SQLite** — max-id watermark misses backfilled older photos;
-  deletes never remove vectors (`backend_rust/src/services/vector_index.rs:132-147`). Deferred:
-  needs full reconciliation on load + tombstone policy.
-- [>] **ONNX sessions pinned to CPU** — `is_busy_sync()`
-  (`backend_rust/src/services/inference_slot.rs:68`) is checked from `build_tier1_session`
-  (`backend_rust/src/services/onnx_helper.rs:138`) while the inference slot may already be held.
-  Deferred: changes slot semantics; needs benchmarking.
+- [x] **HNSW index drifts from SQLite** ✅
+  - On load the dump's id set is reconciled with the live one: missing live ids force a
+    rebuild, stale ids are tombstoned (filtered from search) and a >10% stale share rebuilds.
+  - `purge_photo_app_data` tombstones the deleted rows, and an empty rebuild drops the old
+    dump instead of resurrecting deleted photos (`backend_rust/src/services/vector_index.rs`).
+- [x] **ONNX sessions pinned to CPU** ✅
+  - Callers that already hold the inference slot (SAM decoder, U2NetP, face parsing, OCR
+    request path) use `build_tier1_session_reserved`, which no longer mistakes their own guard
+    for contention.
+  - The unslotted OCR analyzer keeps the busy check, now logged instead of a silent CPU
+    fallback. The TOCTOU window between the check and the CUDA allocation remains (needs a load
+    permit).
 
 ## P3 — Performance
 
