@@ -15,18 +15,26 @@ Status legend: `[ ]` open · `[~]` partial (already in `PRODUCT_COHERENCE_ROADMA
 
 The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-to-any-device).
 
-- [ ] Replace "primary server + clients" with a real multi-master sync protocol: per-field
+- [x] Replace "primary server + clients" with a real multi-master sync protocol: per-field
   vector clocks or CRDTs for favorites/albums/tags/edits, not just favorites+albums with
   last-write-wins (`docs/PRODUCT_COHERENCE_ROADMAP.md` §5; `prism-mobile/src/lib/sync.ts`).
-- [ ] Give the server a real `updated_at` on every mutable photo field so the client can do
+  Done for the desktop/server metadata plane: `field_versions` stores a version vector per
+  field, `/api/v1/sync/changes` exchanges them both ways, concurrent edits keep the loser in
+  `sync_conflicts` (Settings → Backup → Sync conflicts). The mobile client still needs to speak
+  this protocol; see the note below.
+- [x] Give the server a real `updated_at` on every mutable photo field so the client can do
   proper LWW instead of the current heuristic ("if the phone never changed it, assume the
-  server is newer") in `sync.ts:originFor`/`runSync`.
+  server is newer") in `sync.ts:originFor`/`runSync`. Every mutating route stamps
+  `photos.updated_at`, and the fields that replicate now carry version vectors instead of
+  relying on the timestamp heuristic.
 - [ ] Ship a native UDP listener module for the phone so it uses the same 8272 beacon the
   desktop already broadcasts, instead of brute-force-probing 254 addresses on the local /24
   (`prism-mobile/src/lib/discovery.ts`). The current approach is slow, drains battery, and
   misses non-/24 subnets.
-- [ ] Extend sync beyond favorites + albums to tags, captions, edit history, and face/person
-  labels (`CONNECT.md` §4 still lists these unchecked).
+- [~] Extend sync beyond favorites + albums to tags, captions, edit history, and face/person
+  labels (`CONNECT.md` §4 still lists these unchecked). Captions, date, location, favorites,
+  album names and person names now replicate through the versioned feed; tags, edit history
+  and face/person assignments still need their write sites wired in.
 - [ ] Decide and implement a real "connect anywhere" story: today everything is LAN-only; add
   an optional relay/remote-access mode (e.g. WireGuard-style tunnel or a thin relay server)
   so "my devices find each other" also works off the home network, which Obsidian Sync and
