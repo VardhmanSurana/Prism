@@ -1531,6 +1531,56 @@ mod server_enhancement_tests {
         assert!(res.status().is_success());
     }
 
+    /// A settings profile round-trips through export → import, but never
+    /// carries machine-specific storage paths.
+    #[tokio::test]
+    async fn test_settings_profile_export_import() {
+        use crate::routes::settings::{
+            get_settings_profile, import_settings_profile, ImportSettingsProfileRequest,
+        };
+        use axum::extract::{Json, State};
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state(pool.clone());
+
+        let mut config = crate::services::app_config::load(&pool).await;
+        config.upload_dir = Some("/mnt/elsewhere/uploads".to_string());
+        config.gpu_mode = Some("cuda".to_string());
+        crate::services::app_config::save(&pool, &config)
+            .await
+            .unwrap();
+
+        let exported = get_settings_profile(State(state.clone())).await.0;
+        assert_eq!(exported["format"], "prismprofile");
+        assert_eq!(exported["config"]["gpu_mode"], "cuda");
+        assert!(
+            exported["config"]["upload_dir"].is_null(),
+            "storage paths must not travel in a profile"
+        );
+
+        // Mutate the live config, then import the old profile back.
+        config.gpu_mode = Some("cpu".to_string());
+        crate::services::app_config::save(&pool, &config)
+            .await
+            .unwrap();
+        let _ = import_settings_profile(
+            State(state.clone()),
+            Json(ImportSettingsProfileRequest {
+                profile: exported.clone(),
+                only_missing: false,
+            }),
+        )
+        .await
+        .unwrap();
+        let reloaded = crate::services::app_config::load(&pool).await;
+        assert_eq!(reloaded.gpu_mode.as_deref(), Some("cuda"));
+        assert_eq!(
+            reloaded.upload_dir.as_deref(),
+            Some("/mnt/elsewhere/uploads"),
+            "import must not touch the local storage paths"
+        );
+    }
+
     // ── Media streaming: HTTP Range + path allowlist ──────────────────────
 
     #[test]
