@@ -96,9 +96,10 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
 - [x] Wire `PROXY_QUALITY` through to the actual encoder selection, or remove the dead setting
   from the UI (`AUDIT_TODO.md` P3) — the dead select is removed and the real proxy codec
   setting (h264/hevc/vp9/av1) drives `video_proxy`'s encoder choice.
-- [ ] Add an automated end-to-end smoke test suite (upload → index → search → edit → export →
+- [x] Add an automated end-to-end smoke test suite (upload → index → search → edit → export →
   share → vault lock/unlock) that runs on every release, not just the unit/integration tests
-  already in place — this is what would catch the next UTF-8-panic-class bug before release.
+  already in place — `smoke_tests` in `backend_rust/src/tests.rs` walks the whole journey
+  through the real router on one library, and `cargo test` runs it with the rest.
 
 ## 5. Instant setup / zero-friction for the non-technical daily user — 5/10 → 10/10
 
