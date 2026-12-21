@@ -7,6 +7,7 @@
 
 pub mod runner;
 pub mod telegram;
+pub mod webdav;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,11 @@ use telegram::MAX_UPLOAD_MB;
 
 pub use runner::spawn_backup_runner;
 pub use telegram::{TelegramClient, TelegramError};
+pub use webdav::{WebdavClient, WebdavError};
+
+/// Queue rows are keyed by destination; Telegram is the default one.
+pub const TELEGRAM: &str = "telegram";
+pub const WEBDAV: &str = "webdav";
 
 /// Vault key for the bot token; the token is never stored in plain settings.
 pub const TOKEN_SECRET: &str = "telegram_bot_token";
@@ -274,6 +280,7 @@ struct Candidate {
 pub async fn enqueue_candidates(
     db: &DbPool,
     config: &TelegramBackupConfig,
+    destination: &str,
     limit: i64,
 ) -> Result<EnqueueSummary, String> {
     let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
@@ -283,12 +290,13 @@ pub async fn enqueue_candidates(
            AND (? = 1 OR p.file_type != 'video')
            AND NOT EXISTS (
                SELECT 1 FROM backup_items b
-               WHERE b.photo_id = p.id AND b.destination = 'telegram'
+               WHERE b.photo_id = p.id AND b.destination = ?
                  AND b.status IN ('pending', 'uploading', 'uploaded', 'verified')
            )
          ORDER BY p.id ASC
          LIMIT ?",
     )
+    .bind(destination)
     .bind(i64::from(config.include_videos))
     .bind(limit)
     .fetch_all(db)
@@ -304,7 +312,7 @@ pub async fn enqueue_candidates(
             filename,
             mime_type,
         };
-        match enqueue_one(db, config, &candidate).await {
+        match enqueue_one(db, config, destination, &candidate).await {
             Ok(queued) => summary.queued += queued,
             Err(error) => {
                 warn!(
@@ -321,6 +329,7 @@ pub async fn enqueue_candidates(
 async fn enqueue_one(
     db: &DbPool,
     config: &TelegramBackupConfig,
+    destination: &str,
     candidate: &Candidate,
 ) -> Result<usize, String> {
     let Some(path) = crate::routes::photos::resolve_photo_path(&candidate.path) else {
@@ -345,8 +354,9 @@ async fn enqueue_one(
             "INSERT OR IGNORE INTO backup_items
                 (destination, photo_id, content_sha256, file_name, mime_type,
                  file_size, part_index, part_total, status)
-             VALUES ('telegram', ?, ?, ?, ?, ?, ?, ?, 'pending')",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
         ))
+        .bind(destination)
         .bind(candidate.id)
         .bind(&sha256)
         .bind(&candidate.filename)
@@ -377,16 +387,17 @@ pub struct QueuedItem {
     pub content_sha256: String,
 }
 
-pub async fn next_pending(db: &DbPool) -> Option<QueuedItem> {
+pub async fn next_pending(db: &DbPool, destination: &str) -> Option<QueuedItem> {
     sqlx::query_as::<_, QueuedItem>(
         "SELECT b.id, p.path, b.file_name, b.mime_type, b.file_size,
                 b.part_index, b.part_total, b.content_sha256
          FROM backup_items b
          JOIN photos p ON p.id = b.photo_id
-         WHERE b.destination = 'telegram' AND b.status = 'pending'
+         WHERE b.destination = ? AND b.status = 'pending'
          ORDER BY b.id ASC
          LIMIT 1",
     )
+    .bind(destination)
     .fetch_optional(db)
     .await
     .ok()
@@ -395,15 +406,16 @@ pub async fn next_pending(db: &DbPool) -> Option<QueuedItem> {
 
 /// Rows whose source photo was purged can never upload; park them instead of
 /// failing forever.
-pub async fn skip_orphans(db: &DbPool) {
+pub async fn skip_orphans(db: &DbPool, destination: &str) {
     let _ = sqlx::query(
         "UPDATE backup_items
          SET status = 'skipped', last_error = 'source photo no longer exists'
-         WHERE destination = 'telegram' AND status = 'pending'
+         WHERE destination = ? AND status = 'pending'
            AND (photo_id IS NULL OR NOT EXISTS (
                SELECT 1 FROM photos WHERE photos.id = backup_items.photo_id
            ))",
     )
+    .bind(destination)
     .execute(db)
     .await;
 }
@@ -451,11 +463,12 @@ pub async fn mark_failed_permanently(db: &DbPool, id: i64, error: &str) {
     .await;
 }
 
-pub async fn retry_failed(db: &DbPool) -> u64 {
+pub async fn retry_failed(db: &DbPool, destination: &str) -> u64 {
     sqlx::query(
         "UPDATE backup_items SET status = 'pending', attempts = 0, last_error = NULL
-         WHERE destination = 'telegram' AND status = 'failed'",
+         WHERE destination = ? AND status = 'failed'",
     )
+    .bind(destination)
     .execute(db)
     .await
     .map(|result| result.rows_affected())
@@ -472,13 +485,14 @@ pub struct BackupStatus {
     pub last_error: Option<String>,
 }
 
-pub async fn backup_status(db: &DbPool) -> BackupStatus {
+pub async fn backup_status_for(db: &DbPool, destination: &str) -> BackupStatus {
     let mut status = BackupStatus::default();
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT status, COUNT(*), COALESCE(SUM(file_size), 0)
-         FROM backup_items WHERE destination = 'telegram'
+         FROM backup_items WHERE destination = ?
          GROUP BY status",
     )
+    .bind(destination)
     .fetch_all(db)
     .await
     .unwrap_or_default();
@@ -496,14 +510,19 @@ pub async fn backup_status(db: &DbPool) -> BackupStatus {
     }
     status.last_error = sqlx::query_scalar(
         "SELECT last_error FROM backup_items
-         WHERE destination = 'telegram' AND last_error IS NOT NULL
+         WHERE destination = ? AND last_error IS NOT NULL
          ORDER BY id DESC LIMIT 1",
     )
+    .bind(destination)
     .fetch_optional(db)
     .await
     .ok()
     .flatten();
     status
+}
+
+pub async fn backup_status(db: &DbPool) -> BackupStatus {
+    backup_status_for(db, TELEGRAM).await
 }
 
 #[cfg(test)]

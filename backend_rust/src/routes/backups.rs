@@ -120,7 +120,7 @@ pub async fn run_telegram_backup(
         ));
     }
 
-    let summary = backup::enqueue_candidates(&state.db, &config, 500)
+    let summary = backup::enqueue_candidates(&state.db, &config, backup::TELEGRAM, 500)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     runner::wake_backup_runner();
@@ -133,7 +133,7 @@ pub async fn run_telegram_backup(
 
 /// POST /api/v1/backups/telegram/retry
 pub async fn retry_telegram_backup(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let retried = backup::retry_failed(&state.db).await;
+    let retried = backup::retry_failed(&state.db, backup::TELEGRAM).await;
     runner::wake_backup_runner();
     Json(json!({ "retried": retried }))
 }

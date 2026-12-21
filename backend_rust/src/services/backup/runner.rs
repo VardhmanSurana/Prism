@@ -13,7 +13,7 @@ use tracing::{info, warn};
 use super::{
     enqueue_candidates, is_enabled, load_config, mark_failed, mark_failed_permanently,
     mark_uploaded, next_pending, part_span, read_part, skip_orphans, PartManifest,
-    TelegramBackupConfig, TelegramClient, TelegramError,
+    TelegramBackupConfig, TelegramClient, TelegramError, TELEGRAM,
 };
 use crate::db::DbPool;
 use crate::AppState;
@@ -60,7 +60,7 @@ async fn run_loop(state: Arc<AppState>) {
         }
 
         if scan_due {
-            match enqueue_candidates(&state.db, &config, 100).await {
+            match enqueue_candidates(&state.db, &config, TELEGRAM, 100).await {
                 Ok(summary) if summary.queued > 0 => info!(
                     "Telegram backup queued {} part(s) from {} item(s)",
                     summary.queued, summary.scanned
@@ -80,7 +80,7 @@ async fn run_loop(state: Arc<AppState>) {
 async fn process_pending(db: &DbPool, config: &TelegramBackupConfig) -> Result<(), String> {
     let token = config.bot_token.clone().unwrap_or_default();
     let client = TelegramClient::new(token);
-    skip_orphans(db).await;
+    skip_orphans(db, TELEGRAM).await;
 
     let mut consecutive_permanent = 0u32;
     loop {
@@ -88,7 +88,7 @@ async fn process_pending(db: &DbPool, config: &TelegramBackupConfig) -> Result<(
         if !is_enabled(db).await {
             break;
         }
-        let Some(item) = next_pending(db).await else {
+        let Some(item) = next_pending(db, TELEGRAM).await else {
             break;
         };
 
