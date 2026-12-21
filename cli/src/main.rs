@@ -80,6 +80,9 @@ enum Command {
         /// Optional album ID to export
         #[arg(long)]
         album_id: Option<i64>,
+        /// Optional comma-separated photo IDs to export
+        #[arg(long, value_delimiter = ',')]
+        photo_ids: Vec<i64>,
         /// Output directory path
         #[arg(short, long)]
         output_dir: String,
@@ -301,8 +304,11 @@ async fn main() -> Result<()> {
         }
         Command::Export {
             album_id,
+            photo_ids,
             output_dir,
-        } => cmd_export(&client, *album_id, output_dir, cli.json).await,
+        } => {
+            cmd_export(&client, *album_id, photo_ids, output_dir, cli.json).await
+        }
         Command::Config { key, value } => {
             cmd_config(&client, key.as_deref(), value.as_deref(), cli.json).await
         }
@@ -580,40 +586,107 @@ async fn cmd_import(c: &PrismClient, path: &str, recursive: bool, json: bool) ->
     Ok(())
 }
 
+/// Photo ids to export: the album's photos when `album_id` is given, else the
+/// explicit `photo_ids`.
+async fn resolve_export_ids(
+    c: &PrismClient,
+    album_id: Option<i64>,
+    photo_ids: &[i64],
+) -> Result<Vec<i64>> {
+    if let Some(album_id) = album_id {
+        let photos: Vec<serde_json::Value> = c
+            .get_json(&format!("/api/v1/albums/{album_id}/photos"))
+            .await?;
+        return Ok(photos
+            .iter()
+            .filter_map(|p| p.get("id").and_then(|id| id.as_i64()))
+            .collect());
+    }
+    Ok(photo_ids.to_vec())
+}
+
 /// cmd_export - Executes export command.
 async fn cmd_export(
     c: &PrismClient,
     album_id: Option<i64>,
+    photo_ids: &[i64],
     output_dir: &str,
     json: bool,
 ) -> Result<()> {
-    let payload = serde_json::json!({
-        "album_id": album_id,
-        "output_dir": output_dir,
-    });
-    let res: serde_json::Value = c.post_json("/api/v1/photos/export", &payload).await?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&res)?);
+    if album_id.is_none() && photo_ids.is_empty() {
+        anyhow::bail!("provide --album-id or --photo-ids (comma-separated) to export");
+    }
+
+    let ids = resolve_export_ids(c, album_id, photo_ids).await?;
+    if ids.is_empty() {
+        println!("Nothing to export: the selection contains no photos.");
         return Ok(());
     }
 
-    let status = res
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("success");
-    let count = res.get("photo_count").and_then(|v| v.as_i64()).unwrap_or(0);
+    // The server resolves ids to existing files and returns their paths.
+    let payload = serde_json::json!({ "photo_ids": ids });
+    let res: serde_json::Value = c.post_json("/api/v1/photos/export", &payload).await?;
+    let paths: Vec<String> = res
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Copy locally: the CLI has filesystem access, the server only lists paths.
+    let out_dir = std::path::Path::new(output_dir);
+    std::fs::create_dir_all(out_dir)?;
+    let mut copied = 0usize;
+    for path in &paths {
+        let src = std::path::Path::new(path);
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let mut dst = out_dir.join(name);
+        if dst.exists() {
+            let stem = src
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("photo");
+            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let suffix = if ext.is_empty() {
+                format!("_{copied}")
+            } else {
+                format!("_{copied}.{ext}")
+            };
+            dst = out_dir.join(format!("{stem}{suffix}"));
+        }
+        if std::fs::copy(src, &dst).is_ok() {
+            copied += 1;
+        }
+    }
+
+    if json {
+        let out = serde_json::json!({
+            "output_dir": output_dir,
+            "requested": ids.len(),
+            "available": paths.len(),
+            "copied": copied,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     let mut t = Table::new();
     t.set_header(vec!["Property".to_string(), "Value".to_string()]);
-    t.add_row(vec!["Status".to_string(), status.to_string()]);
     t.add_row(vec!["Output Directory".to_string(), output_dir.to_string()]);
     t.add_row(vec![
         "Album ID".to_string(),
         album_id
             .map(|id| id.to_string())
-            .unwrap_or_else(|| "All".to_string()),
+            .unwrap_or_else(|| "-".to_string()),
     ]);
-    t.add_row(vec!["Photos Exported".to_string(), count.to_string()]);
+    t.add_row(vec!["Requested".to_string(), ids.len().to_string()]);
+    t.add_row(vec!["Available".to_string(), paths.len().to_string()]);
+    t.add_row(vec!["Copied".to_string(), copied.to_string()]);
     println!("{t}");
     Ok(())
 }
