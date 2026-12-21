@@ -563,6 +563,46 @@ pub async fn sam_select(
     }
 }
 
+/// GET /api/v1/photos/:id/embedding
+///
+/// Returns the stored semantic embedding for one photo so a paired phone can
+/// reuse the server's vectors instead of re-embedding the same image locally.
+/// The vector is returned as a plain f32 array plus the model that produced
+/// it, so a client can tell whether its own model would even be comparable.
+/// A vaulted photo has no embedding (its fields never leave this device) and
+/// answers 404, same as a photo that was never embedded.
+pub async fn get_embedding(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id).await?;
+    if photo.is_locked {
+        return Err((StatusCode::NOT_FOUND, "No embedding for this photo".to_string()));
+    }
+    let blob: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT embedding_blob FROM photos WHERE id = ? AND embedding_blob IS NOT NULL",
+    )
+    .bind(photo.id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .flatten();
+    let Some(blob) = blob else {
+        return Err((StatusCode::NOT_FOUND, "No embedding for this photo".to_string()));
+    };
+    let vector: Vec<f32> = blob
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    Ok(Json(json!({
+        "photo_id": photo.id,
+        "uuid": photo.uuid,
+        "engine": crate::services::embeddings::active_engine().as_str(),
+        "dim": vector.len(),
+        "embedding": vector,
+    })))
+}
+
 pub async fn get_summary(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -773,6 +813,22 @@ pub async fn toggle_lock(
         .execute(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Locking a photo puts it out of sync's reach. Drop any versioned records
+    // it already had so a peer cannot pull a vaulted item's fields, and so a
+    // later unlock starts from a clean slate rather than replaying old edits.
+    if payload.lock {
+        let sync_id = crate::services::sync::entity_id_for(
+            photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+        );
+        let _ = crate::services::sync::purge_entity(
+            state.db.as_sqlite(),
+            crate::services::sync::ENTITY_PHOTO,
+            &sync_id,
+        )
+        .await;
+    }
+
     Ok(Json(
         json!({ "photo_id": photo.id, "is_locked": payload.lock }),
     ))

@@ -9,7 +9,7 @@ ort = { version = "2.0.0-rc.15", features = ["ndarray", "cuda"] }
 libc = "0.2"
 
 tokenizers = "0.20.0"
-axum = { version = "0.7", features = ["macros", "multipart"] }
+axum = { version = "0.7", features = ["macros", "multipart", "ws"] }
 tokio = { version = "1.38", features = ["full"] }
 tower-http = { version = "0.5", features = ["cors", "fs", "trace", "compression-full"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -50,6 +50,7 @@ subtle = "2.6"
 aes-gcm = "0.10"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 notify = "6"
+tokio-tungstenite = "0.30.0"
 
 [dev-dependencies]
 tempfile = "3"

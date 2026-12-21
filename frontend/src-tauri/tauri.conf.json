@@ -7,7 +7,7 @@
     "frontendDist": "../dist",
     "devUrl": "http://localhost:3005",
     "beforeDevCommand": "pnpm run dev",
-    "beforeBuildCommand": "[ -f ./build.sh ] && bash ./build.sh || bash ../build.sh"
+    "beforeBuildCommand": "node ../scripts/build-sidecar.mjs --if-missing && pnpm run build"
   },
   "app": {
     "windows": [
@@ -27,7 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "rpm", "appimage"],
+    "targets": "all",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

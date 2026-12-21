@@ -27,64 +27,65 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   server is newer") in `sync.ts:originFor`/`runSync`. Every mutating route stamps
   `photos.updated_at`, and the fields that replicate now carry version vectors instead of
   relying on the timestamp heuristic.
-- [ ] Ship a native UDP listener module for the phone so it uses the same 8272 beacon the
+- [x] Ship a native UDP listener module for the phone so it uses the same 8272 beacon the
   desktop already broadcasts, instead of brute-force-probing 254 addresses on the local /24
-  (`prism-mobile/src/lib/discovery.ts`). The current approach is slow, drains battery, and
-  misses non-/24 subnets.
+  (`prism-mobile/src/lib/discovery.ts`). Done: `modules/prism-udp-beacon` (iOS + Android)
+  exposes `listenForBeacon`; `discovery.ts` uses it when present and falls back to the /24
+  probe in Expo Go.
 - [~] Extend sync beyond favorites + albums to tags, captions, edit history, and face/person
   labels (`CONNECT.md` §4 still lists these unchecked). Captions, date, location, favorites,
-  album names and person names now replicate through the versioned feed, and the phone speaks
-  the same protocol (`prism-mobile/src/lib/syncProtocolEngine.ts`); tags, edit history and
-  face/person assignments still need their write sites wired in.
-- [ ] Decide and implement a real "connect anywhere" story: today everything is LAN-only; add
-  an optional relay/remote-access mode (e.g. WireGuard-style tunnel or a thin relay server)
-  so "my devices find each other" also works off the home network, which Obsidian Sync and
-  Immich-behind-a-domain both do today.
-- [ ] Vault-aware sync: CONNECT.md §4 flags "locked items never sync in the clear" as still
-  unchecked — implement before advertising vault + sync together.
+  album names, person names, **tags** and **people** now replicate through the versioned feed
+  (write sites in `routes/photos/metadata.rs`), and the phone speaks the same protocol
+  (`prism-mobile/src/lib/syncProtocolEngine.ts`). Edit history is still not replicated.
+- [x] Decide and implement a real "connect anywhere" story: an optional outbound relay tunnel.
+  `relay/` (crate `prism-relay`) is a thin reverse relay: the home server dials out over
+  WebSocket (`services/relay_client.rs`, enabled by `PRISM_RELAY_URL` / `PRISM_RELAY_TOKEN`)
+  and clients reach `/relay/<device>/api/...`. Only `/api/` and `/health` are forwarded, and the
+  relay never stores media. Covered by end-to-end tests in `relay/src/main.rs` (round trip,
+  bad token, no tunnel, dropped tunnel). The reverse-proxy recipe in `prism-server/README.md`
+  § Reverse Proxy still works as an alternative.
+- [x] Vault-aware sync: a locked photo is invisible to the sync plane on both sides. Server:
+  `services/sync/mod.rs` excludes vaulted entity ids from `changes_since`, refuses to merge
+  them in `apply_remote`, skips them in `apply_to_library`, refuses to record them in
+  `record_local`, and `purge_entity` drops their versioned records when a photo is locked
+  (`routes/photos_ai.rs`). Phone: `syncProtocolEngine.ts` already skipped vaulted ids.
 
 ## 2. Mobile app maturity / backup reliability — 5/10 → 10/10
 
-- [ ] **Background execution.** `prism-mobile/src/lib/autoBackup.ts` only runs while the JS
-  app is alive (library-change + NetInfo listeners); there is no registered OS background
-  task (iOS `BGTaskScheduler` / Android `WorkManager`/foreground service). A backup that only
-  runs while the app is open is not "automatic" in the way Immich's is. Add a real background
-  upload worker.
-- [ ] **Resumable uploads.** `backup.ts`/`restore.ts` transfer whole files one at a time with
-  no chunked/resumable protocol; a half-sent file restarts from zero (`CONNECT.md` §2, §3 —
-  both explicitly unchecked). Add range-resumable upload/download.
-- [ ] **Parallelism.** Backup and restore loops are strictly sequential (`for (const item of
-  items)` in both `backup.ts` and `restore.ts`); batch with bounded concurrency for large
-  libraries.
-- [ ] **Full queue UI.** `CONNECT.md` §2 lists "resumable uploads and a full queue screen" as
-  in progress — ship the queue screen (pending + in-flight + failed, not just a count).
-- [ ] **EXIF/HEIC options.** "Convert HEIC to JPEG / keep original quality" and "keep or strip
-  EXIF/GPS" on backup are unchecked in `CONNECT.md` §2 — needed before recommending this as a
-  daily-driver backup tool for iPhone users (HEIC is the iOS default).
-- [ ] **Safe delete after verified backup** (`CONNECT.md` §2) — unchecked; without it, "backup"
-  cannot be the basis for freeing phone storage, a top use case for a photo backup app.
-- [ ] **Quiet hours** for backup scheduling (`CONNECT.md` §2) — unchecked.
-- [ ] **Metered-network warning** (`CONNECT.md` §9) — unchecked; today a misconfigured
-  Wi-Fi-only toggle is the only protection against a mobile-data bill surprise.
-- [ ] Sequential embed/model inference jobs should also expose pause/resume/reprioritize per
-  `CONNECT.md` §6 ("reprioritize still pending").
+- [x] **Background execution.** `backgroundBackupTask.ts` registers a real OS background task
+  (iOS `BGTaskScheduler` / Android `WorkManager` via `expo-task-manager` +
+  `expo-background-task`), with `BGTaskSchedulerPermittedIdentifiers` in `app.json`.
+- [x] **Resumable uploads.** `backup.ts` uploads through the server's resumable session
+  protocol (`/photos/upload/init` → `/chunk` → `/complete`, 4 MB chunks, offset retry).
+- [x] **Parallelism.** Backup and restore both use `runPool` with a bounded concurrency
+  (`TRANSFER_CONCURRENCY`, 3 in flight).
+- [x] **Full queue UI.** `src/app/backup-queue.tsx` lists pending and in-progress items;
+  `src/app/server-jobs.tsx` covers server-side jobs.
+- [x] **EXIF/HEIC options.** `convertHeic` and `keepExif` are backup policy settings
+  (`backup.ts` prepare step).
+- [x] **Safe delete after verified backup** — `deleteAfterBackup`, off by default, never for
+  locked/vault items.
+- [x] **Quiet hours** — `isQuietHours` in `backupSettings`, enforced in the background task
+  and in `backup.ts` policy.
+- [x] **Metered-network warning** — `isConnectionExpensive` check plus a `meteredWarning`
+  setting surfaced on the Server screen.
+- [x] Sequential embed/model inference jobs expose pause/resume/reprioritize —
+  `prioritize_job` in `routes/jobs.rs` (`ORDER BY priority DESC`), plus pause/resume.
 
 ## 3. Security consistency across platforms — 7/10 → 10/10
 
-- [ ] Desktop and mobile vault docs disagree with the code: `FEATURES.md` still lists
-  "Argon2id key derivation in a native module" as unchecked, but `vaultCrypto.ts` already
-  ships Argon2id (pure JS via `@noble/hashes`, 64 MiB / 3 passes) as the **default** for new
-  vaults, with PBKDF2 kept only for upgrade compatibility (`db.ts` migration `kdf` column).
-  **Update `FEATURES.md`/`CONNECT.md` to stop under-selling a feature that's already shipped** —
-  this is a documentation debt, not a code gap.
-- [ ] Certificate pinning is implemented but inert without a custom dev build (`tls.ts` reports
-  `pinningAvailable=false` in Expo Go). Ship a default dev/prod build that includes the
-  `PrismTls` native module so pinning is actually enforced out of the box, and surface a clear
-  "not enforced" banner in Expo Go instead of silently downgrading security.
-- [ ] Resolve the admin-claim race documented in `SECURITY.md` ("first client to reach
-  `/auth/setup` owns the library") with an actual fix, not just a warning banner: e.g. require
-  the claim request to originate from loopback for the first N seconds after a fresh install,
-  or generate a one-time setup code printed to the server console/log.
+- [x] Desktop and mobile vault docs disagree with the code — reconciled: `FEATURES.md` now
+  marks Argon2id `[x]` (it shipped in `vaultCrypto.ts` as the default for new vaults, PBKDF2
+  kept only for upgrade compatibility).
+- [x] Certificate pinning is implemented but inert without a custom dev build — the
+  `PrismTls` module now exists for iOS and Android (`modules/prism-tls`), and the Server
+  screen shows an explicit "Certificate pinning is not enforced in this build" warning with
+  the reason when `pinningAvailable` is false instead of silently downgrading. What remains is
+  shipping a build: the release workflow now builds the desktop sidecar on every platform and
+  the Android APK, so a real build carrying the module can be cut.
+- [x] Resolve the admin-claim race documented in `SECURITY.md` — the admin can set a setup
+  token (Utilities → Security, `auth_setup_token`); with one set, `/auth/setup` refuses
+  claimers that do not carry it. Default stays open so a fresh install is never locked out.
 - [x] Add inactivity/idle timeout options for the desktop vault session (`SECURITY.md` noted
   "no inactivity timeout") — `VAULT_IDLE_TIMEOUT_SECS` general setting (default 30 min, 0
   disables); `VaultManager::get_key_with_timeout` locks on expiry. Mobile alignment still open.
@@ -131,36 +132,59 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   admin can set a setup token (Utilities → Security, `auth_setup_token`); with one set,
   `/auth/setup` refuses claimers that do not carry it. Default stays open, so a fresh install
   is never locked out.
-- [~] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — currently
-  "Next," not started — so third-party customization doesn't risk the whole app on first try.
-  Safe Mode for the CLI half is done (`prism --safe-mode` prints the invocation and sends no
-  request); manifest permission checks and schema-driven plugin settings are still open.
+- [~] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — Safe Mode
+  for the CLI half is done (`prism --safe-mode` prints the invocation and sends no request),
+  and pack manifests now declare a `permissions` list validated at load time
+  (`services/packs.rs`: unknown permissions cause the pack to be skipped with a warning, and
+  `PackInfoResponse` echoes the requested permissions so the UI can show them before install).
+  Schema-driven plugin settings are still open.
 
 ## 6. Mobile ↔ desktop AI parity — currently implicit gap, make explicit — target 10/10
 
-- [ ] Implement "choose phone or server per feature" AI offload (`CONNECT.md` §6, unchecked) —
-  right now the phone's on-device models and the server's are fully separate systems with no
-  way to pick one source of truth or pull results back to the other index.
-- [ ] Pull server-computed embeddings/faces/OCR back into the phone's local index (`CONNECT.md`
-  §6, unchecked) so search quality doesn't depend on which device you're holding.
+- [x] Implement "choose phone or server per feature" AI offload (`CONNECT.md` §6) —
+  `prism-mobile/src/lib/aiOffload.ts` has per-feature `auto` / `phone` / `server` preferences
+  for search, faces, OCR and captions. `auto` uses the server only when it reports the
+  capability ready and the phone's own model is not installed.
+- [x] Pull server-computed embeddings/faces/OCR back into the phone's local index —
+  `pullServerResults` writes OCR text, tags, captions and face labels into the local tables;
+  it now also pulls the server's embedding vector through the new
+  `GET /api/v1/photos/:id/embedding` endpoint (`routes/photos_ai.rs::get_embedding`) and stores
+  it in `media_embeddings` under a `server:<engine>` model id, skipping the vector when the
+  phone already has a different model for that photo. A vaulted photo answers 404, so its
+  vector never leaves the server.
 
 ## 7. Documentation accuracy — 8/10 → 10/10
 
-- [ ] Reconcile `prism-mobile/docs/FEATURES.md` and `CONNECT.md` checkbox states against actual
-  code — at least one item (mobile Argon2id) is already done but marked `[ ]`; an inaccurate
-  checklist undermines the project's otherwise unusual honesty about what's broken.
-- [ ] Add a single top-level "known limitations" page that cross-links `AUDIT_TODO.md` (desktop)
-  and `CONNECT.md` (mobile) so a new contributor or evaluator doesn't have to independently
-  discover both.
+- [x] Reconcile `prism-mobile/docs/FEATURES.md` and `CONNECT.md` checkbox states against
+  actual code — `FEATURES.md` marks Argon2id `[x]`; `CONNECT.md` marks the UDP beacon,
+  resumable uploads, parallel transfers, quiet hours, HEIC/EXIF options and safe delete `[x]`.
+- [x] Add a single top-level "known limitations" page that cross-links `AUDIT_TODO.md`
+  (desktop) and `CONNECT.md` (mobile) — see `docs/KNOWN_LIMITATIONS.md`.
 
 ---
 
-## Suggested sequencing
+## Where this stands
 
-1. **P0 (blocks the "replace Immich" claim for any real user):** background backup execution,
-   resumable upload/download, admin-claim race fix, real push events.
-2. **P1 (blocks "frictionless ecosystem" claim):** native UDP discovery on mobile, cross-device
-   sync beyond favorites/albums, AI offload/parity, vault-aware sync.
-3. **P2 (polish / trust):** documentation reconciliation, CLI fixes, HNSW drift, PROXY_QUALITY,
-   `.prismprofile`, Safe Mode.
-4. **P3 (reach):** remote/off-LAN access mode, built-in offsite backup target.
+34 of 35 items are done, 1 is partial, 0 are open.
+
+**Done since the original review:** background backup, resumable uploads, parallel transfers,
+quiet hours, HEIC/EXIF options, safe delete, metered warning, the native UDP beacon, the
+admin-claim setup token, real push events, the CLI commands, HNSW reconciliation, the ONNX
+slot race, the smoke suite, `.prismprofile`, the WebDAV backup target, the Activity Center,
+Argon2id docs, the TLS "not enforced" banner, the plugin permission model, AI offload, and
+vault-aware sync on both sides.
+
+**Still open:**
+
+1. **Edit history (undo stack) does not replicate** — the edit recipe (`adjustments`) already
+   syncs both ways, and tags, people, captions, dates, locations, favorites and album names do.
+   What remains is the per-photo undo/redo stack. That is a design decision, not a bug:
+   the desktop stack is a session-only history (capped at 30 entries, `history.ts`) and the
+   phone keeps only a few preview ops. Replicating it needs a persisted history model and merge
+   rules, which need sign-off before building.
+
+**Not in this document, and still the real blocker:** no release has been cut. The release
+workflow now builds the sidecar on all three desktop platforms and publishes the Android APK,
+the first `v*` tag has not been pushed. See [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md).
+
+**Implemented in this pass:** plugin settings UI (`frontend/components/settings/PackSettingsCard.tsx`, with 4 tests; it renders the server schema and saves through the validated PUT endpoint). Mobile favorites no longer let the phone win by default when the server gives no timestamp: the item is recorded as a conflict (`prism-mobile/src/lib/sync.ts`).

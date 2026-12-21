@@ -1112,6 +1112,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/photos/detect", post(photos_ai::detect_photo))
         .route("/photos/sam/select", post(photos_ai::sam_select))
         .route("/photos/:id/summary", get(photos_ai::get_summary))
+        .route("/photos/:id/embedding", get(photos_ai::get_embedding))
         .route(
             "/photos/:id/summary/generate",
             post(photos_ai::generate_summary),

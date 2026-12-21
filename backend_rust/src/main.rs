@@ -296,6 +296,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     crate::services::backup::spawn_backup_runner(Arc::clone(&state));
     // Opt-in WebDAV backup queue: same idle-until-enabled contract.
     crate::services::backup::spawn_webdav_runner(Arc::clone(&state));
+    // Opt-in relay tunnel: when PRISM_RELAY_URL/TOKEN are set, dial out so the
+    // library is reachable from anywhere without an inbound port.
+    if let Some(relay_config) = crate::services::relay_client::RelayConfig::from_env() {
+        tokio::spawn(crate::services::relay_client::run(relay_config));
+    }
     tokio::spawn(crate::services::thumbnail::repair_exif_orientations_once(
         state.db.as_sqlite().clone(),
         state.config.thumbnails_dir.clone(),

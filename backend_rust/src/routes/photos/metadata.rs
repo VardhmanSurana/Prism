@@ -149,6 +149,21 @@ pub async fn update_photo_adjustments(
         let _ = crate::services::xmp::write_xmp_sidecar(photo_path, &payload.adjustments);
     }
 
+    // Versioned record so an edit recipe reaches peers (multi-master sync).
+    let sync_id = crate::services::sync::entity_id_for(
+        photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+    );
+    let _ = crate::services::sync::record_local(
+        state.db.as_sqlite(),
+        state.sync_device.id(),
+        crate::services::sync::ENTITY_PHOTO,
+        &sync_id,
+        "adjustments",
+        &adj_str,
+        false,
+    )
+    .await;
+
     Ok(Json(json!({ "status": "success", "photo_id": photo.id })))
 }
 
@@ -177,11 +192,12 @@ pub async fn bulk_update_adjustments(
                 .is_ok()
             {
                 updated_count += 1;
-                if let Ok(Some(path_str)) =
-                    sqlx::query_scalar::<_, String>("SELECT path FROM photos WHERE id = ?")
-                        .bind(n)
-                        .fetch_optional(&state.db)
-                        .await
+                if let Ok(Some((path_str, uuid))) = sqlx::query_as::<_, (String, Option<String>)>(
+                    "SELECT path, uuid FROM photos WHERE id = ?",
+                )
+                .bind(n)
+                .fetch_optional(&state.db)
+                .await
                 {
                     let photo_path = std::path::Path::new(&path_str);
                     if photo_path.exists() {
@@ -190,6 +206,20 @@ pub async fn bulk_update_adjustments(
                             &payload.adjustments,
                         );
                     }
+                    // Versioned record so the bulk edit reaches peers too.
+                    let sync_id = crate::services::sync::entity_id_for(
+                        uuid.as_deref().unwrap_or(&n.to_string()),
+                    );
+                    let _ = crate::services::sync::record_local(
+                        state.db.as_sqlite(),
+                        state.sync_device.id(),
+                        crate::services::sync::ENTITY_PHOTO,
+                        &sync_id,
+                        "adjustments",
+                        &adj_str,
+                        false,
+                    )
+                    .await;
                 }
             }
         }
@@ -300,6 +330,20 @@ pub async fn update_photo_tags(
         .execute(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // Versioned record so the tags reach peers (multi-master sync).
+    let sync_id = crate::services::sync::entity_id_for(
+        photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+    );
+    let _ = crate::services::sync::record_local(
+        state.db.as_sqlite(),
+        state.sync_device.id(),
+        crate::services::sync::ENTITY_PHOTO,
+        &sync_id,
+        "tags",
+        &json!(payload.tags).to_string(),
+        false,
+    )
+    .await;
 
     Ok(Json(json!({
         "photo_id": photo.id,
@@ -426,6 +470,22 @@ pub async fn update_photo_people(
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
+    // Versioned record of the label set (by name, what a peer can apply) so
+    // people changes reach other devices too (multi-master sync).
+    let sync_id = crate::services::sync::entity_id_for(
+        photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+    );
+    let names: Vec<String> = labels.iter().map(|(_, name)| name.clone()).collect();
+    let _ = crate::services::sync::record_local(
+        state.db.as_sqlite(),
+        state.sync_device.id(),
+        crate::services::sync::ENTITY_PHOTO,
+        &sync_id,
+        "people",
+        &json!(names).to_string(),
+        false,
+    )
+    .await;
 
     Ok(Json(json!({
         "photo_id": photo.id,

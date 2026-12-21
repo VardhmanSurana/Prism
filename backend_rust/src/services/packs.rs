@@ -120,7 +120,80 @@ pub struct PackManifest {
     pub author: Option<String>,
     #[serde(default = "default_license")]
     pub license: String,
+    /// What this pack is allowed to touch. A pack that asks for nothing gets
+    /// the baseline (its own model files only) and is refused if it asks for a
+    /// permission outside the known set, so a manifest cannot quietly widen
+    /// its own reach.
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// Settings this pack exposes to the user, rendered from the schema so a
+    /// pack can be configured without a bespoke UI. Values live in the
+    /// `settings` table under `pack.<pack id>.<setting key>`.
+    #[serde(default)]
+    pub settings: Vec<PackSettingDef>,
     pub models: Vec<PackModelDef>,
+}
+
+/// One setting a pack exposes. `kind` decides the control the UI renders and
+/// how the value is validated: `bool`, `number`, `string`, `select`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PackSettingDef {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default = "default_setting_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
+    /// Allowed values for `select`.
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+}
+
+fn default_setting_kind() -> String {
+    "string".to_string()
+}
+
+/// True when a setting's kind is one this build knows how to render.
+pub fn setting_kind_is_known(kind: &str) -> bool {
+    matches!(kind, "bool" | "number" | "string" | "select")
+}
+
+/// True when a value is acceptable for the setting's declared kind.
+pub fn setting_value_is_valid(def: &PackSettingDef, value: &serde_json::Value) -> bool {
+    match def.kind.as_str() {
+        "bool" => value.is_boolean(),
+        "number" => value.as_f64().is_some_and(|n| {
+            def.min.is_none_or(|m| n >= m) && def.max.is_none_or(|m| n <= m)
+        }),
+        "string" => value.is_string(),
+        "select" => value
+            .as_str()
+            .is_some_and(|s| def.options.iter().any(|o| o == s)),
+        _ => false,
+    }
+}
+
+/// The permissions a pack manifest may request. Anything else is rejected at
+/// load time with a warning and the pack is skipped.
+pub const KNOWN_PACK_PERMISSIONS: &[&str] = &[
+    "models.read",      // read its own model files
+    "models.download",  // fetch model weights from the declared URL
+    "storage.write",    // write pack-owned files under the packs dir
+    "library.read",     // read photo metadata (never image bytes)
+    "network.fetch",    // make outbound requests beyond model downloads
+];
+
+/// True when every requested permission is one this build understands.
+pub fn permissions_are_known(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .all(|p| KNOWN_PACK_PERMISSIONS.contains(&p.as_str()))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -149,6 +222,11 @@ pub struct PackInfoResponse {
     pub capability: String,
     pub description: Option<String>,
     pub license: String,
+    /// What the manifest asked for, echoed so the UI can show it before a
+    /// person installs anything.
+    pub permissions: Vec<String>,
+    /// The settings schema, so a UI can render controls for this pack.
+    pub settings: Vec<PackSettingDef>,
     pub models: Vec<PackModelStatus>,
 }
 
@@ -256,6 +334,11 @@ impl PackManager {
             description: Some("High-precision AI background removal, subject extraction, and alpha matting capability pack.".to_string()),
             author: Some("Prism AI Team".to_string()),
             license: "mixed-per-model".to_string(),
+            permissions: vec![
+                "models.read".to_string(),
+                "models.download".to_string(),
+            ],
+            settings: vec![],
             models: vec![
                 PackModelDef {
                     id: "isnet-general-use".to_string(),
@@ -360,6 +443,31 @@ impl PackManager {
                         match std::fs::read_to_string(&manifest_path) {
                             Ok(content) => match serde_json::from_str::<PackManifest>(&content) {
                                 Ok(manifest) => {
+                                    // A manifest that asks for a permission this
+                                    // build does not know is refused rather than
+                                    // silently granted: the pack is skipped and
+                                    // the reason is logged.
+                                    if !permissions_are_known(&manifest.permissions) {
+                                        warn!(
+                                            "[PackManager] Pack '{}' requests unknown permissions {:?}; skipping",
+                                            manifest.id, manifest.permissions
+                                        );
+                                        continue;
+                                    }
+                                    // A setting with an unknown kind cannot be
+                                    // rendered, so the pack is skipped rather
+                                    // than exposing a control that does nothing.
+                                    if let Some(bad) = manifest
+                                        .settings
+                                        .iter()
+                                        .find(|s| !setting_kind_is_known(&s.kind))
+                                    {
+                                        warn!(
+                                            "[PackManager] Pack '{}' setting '{}' has unknown kind '{}'; skipping",
+                                            manifest.id, bad.key, bad.kind
+                                        );
+                                        continue;
+                                    }
                                     info!(
                                         "[PackManager] Loaded pack '{}' v{}",
                                         manifest.id, manifest.version
@@ -451,6 +559,8 @@ impl PackManager {
                 capability: pack.capability.clone(),
                 description: pack.description.clone(),
                 license: pack.license.clone(),
+                permissions: pack.permissions.clone(),
+                settings: pack.settings.clone(),
                 models: model_statuses,
             });
         }
@@ -525,6 +635,21 @@ impl PackManager {
             .write()
             .unwrap()
             .insert(model_id.to_string());
+    }
+
+    /// The settings schema for one pack, or None when the pack is unknown.
+    pub fn get_pack_settings(&self, pack_id: &str) -> Option<Vec<PackSettingDef>> {
+        let packs = self.packs.read().unwrap();
+        packs
+            .iter()
+            .find(|p| p.id == pack_id)
+            .map(|p| p.settings.clone())
+    }
+
+    /// Every pack id, so a caller can tell an unknown pack from one with no
+    /// settings.
+    pub fn has_pack(&self, pack_id: &str) -> bool {
+        self.packs.read().unwrap().iter().any(|p| p.id == pack_id)
     }
 
     pub async fn verify_model_file(&self, model_id: &str) -> Result<(bool, String), String> {

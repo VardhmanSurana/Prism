@@ -124,6 +124,11 @@ pub async fn record_local(
     value: &str,
     deleted: bool,
 ) -> Result<FieldRecord, sqlx::Error> {
+    // A vaulted photo stays local: its fields are never versioned, so they can
+    // never appear in the change feed a peer pulls.
+    if is_vaulted_entity(db, entity_kind, entity_id).await? {
+        return Err(sqlx::Error::RowNotFound);
+    }
     let existing = read_field(db, entity_kind, entity_id, field).await?;
     let mut clock = existing.map(|r| r.clock).unwrap_or_default();
     clock.bump(device_id);
@@ -176,6 +181,10 @@ pub async fn apply_remote(
     db: &SqlitePool,
     incoming: &FieldRecord,
 ) -> Result<ApplyOutcome, sqlx::Error> {
+    // A vaulted photo is invisible to sync: no merge, no conflict, no write.
+    if is_vaulted_entity(db, &incoming.entity_kind, &incoming.entity_id).await? {
+        return Ok(ApplyOutcome::Ignored);
+    }
     let existing = read_field(
         db,
         &incoming.entity_kind,
@@ -262,7 +271,233 @@ pub async fn apply_remote(
     Ok(outcome)
 }
 
+/// Hashed entity id -> local row id, for the rows on this device. Built once
+/// per batch: the feed carries hashed ids, and reversing the hash means
+/// checking every row.
+#[derive(Default)]
+pub struct EntityMap {
+    photos: std::collections::HashMap<String, i64>,
+    albums: std::collections::HashMap<String, i64>,
+}
+
+impl EntityMap {
+    pub fn photo(&self, entity_id: &str) -> Option<i64> {
+        self.photos.get(entity_id).copied()
+    }
+
+    pub fn album(&self, entity_id: &str) -> Option<i64> {
+        self.albums.get(entity_id).copied()
+    }
+}
+
+/// Index the library's photos and albums by their sync entity id.
+pub async fn entity_map(db: &SqlitePool) -> Result<EntityMap, sqlx::Error> {
+    let mut map = EntityMap::default();
+    let photos: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT id, uuid FROM photos")
+        .fetch_all(db)
+        .await?;
+    for (id, uuid) in photos {
+        map.photos.insert(
+            entity_id_for(uuid.as_deref().unwrap_or(&id.to_string())),
+            id,
+        );
+    }
+    let albums: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT id, uuid FROM albums")
+        .fetch_all(db)
+        .await?;
+    for (id, uuid) in albums {
+        map.albums.insert(
+            entity_id_for(uuid.as_deref().unwrap_or(&id.to_string())),
+            id,
+        );
+    }
+    Ok(map)
+}
+
+/// Write a merged field into the library column it mirrors, so a value another
+/// device won actually shows up here. Only replicated fields with a column are
+/// handled; anything else is a no-op.
+///
+/// Runs after a merge decided which value survives (push or conflict
+/// resolution): the versioned record is the source of truth and the column
+/// follows it, never the other way around.
+pub async fn apply_to_library(
+    db: &SqlitePool,
+    map: &EntityMap,
+    record: &FieldRecord,
+) -> Result<(), sqlx::Error> {
+    if record.deleted {
+        return Ok(());
+    }
+    if record.entity_kind == ENTITY_PHOTO {
+        let Some(photo_id) = map.photo(&record.entity_id) else {
+            return Ok(());
+        };
+        // A vaulted photo never takes a peer's value.
+        if is_vaulted_entity(db, &record.entity_kind, &record.entity_id).await? {
+            return Ok(());
+        }
+        match record.field.as_str() {
+            "is_favorite" => {
+                let favorite = matches!(record.value.as_str(), "1" | "true" | "\"true\"");
+                sqlx::query("UPDATE photos SET is_favorite = ? WHERE id = ?")
+                    .bind(favorite)
+                    .bind(photo_id)
+                    .execute(db)
+                    .await?;
+            }
+            "caption" => {
+                let text: Option<String> = serde_json::from_str(&record.value).ok().flatten();
+                sqlx::query("UPDATE photos SET caption = ? WHERE id = ?")
+                    .bind(text)
+                    .bind(photo_id)
+                    .execute(db)
+                    .await?;
+            }
+            // The edit recipe (adjustments_json) is a JSON object; a merged
+            // value from a peer replaces the local one so the same crop, tone
+            // and mask stack shows up on every device.
+            "adjustments" => {
+                sqlx::query("UPDATE photos SET adjustments_json = ? WHERE id = ?")
+                    .bind(&record.value)
+                    .bind(photo_id)
+                    .execute(db)
+                    .await?;
+            }
+            // Tags share the vision analyzer's column; the value is the JSON
+            // array string the tags endpoint stores.
+            "tags" => {
+                let tags: Vec<String> = serde_json::from_str(&record.value).unwrap_or_default();
+                sqlx::query("UPDATE photos SET auto_tags = ? WHERE id = ?")
+                    .bind(serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string()))
+                    .bind(photo_id)
+                    .execute(db)
+                    .await?;
+            }
+            // People are links, not a column: replace the photo's rows with
+            // the listed names, keeping an existing face box per person.
+            "people" => {
+                let names: Vec<String> = serde_json::from_str(&record.value).unwrap_or_default();
+                let mut tx = crate::db::begin_write(db).await?;
+                let mut person_ids = Vec::new();
+                for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                    let existing: Option<i64> =
+                        sqlx::query_scalar("SELECT id FROM people WHERE name = ?")
+                            .bind(name)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                    let pid = match existing {
+                        Some(pid) => pid,
+                        None => {
+                            let uuid = uuid::Uuid::new_v4().to_string();
+                            let res = sqlx::query("INSERT INTO people (uuid, name) VALUES (?, ?)")
+                                .bind(uuid)
+                                .bind(name)
+                                .execute(&mut *tx)
+                                .await?;
+                            crate::db::last_insert_id(&res)
+                        }
+                    };
+                    person_ids.push(pid);
+                }
+                if person_ids.is_empty() {
+                    sqlx::query("DELETE FROM photo_people WHERE photo_id = ?")
+                        .bind(photo_id)
+                        .execute(&mut *tx)
+                        .await?;
+                } else {
+                    let placeholders = std::iter::repeat_n("?", person_ids.len())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let sql = format!(
+                        "DELETE FROM photo_people WHERE photo_id = ? AND person_id NOT IN ({placeholders})"
+                    );
+                    let mut q = sqlx::query(&sql).bind(photo_id);
+                    for pid in &person_ids {
+                        q = q.bind(pid);
+                    }
+                    q.execute(&mut *tx).await?;
+                    for pid in &person_ids {
+                        sqlx::query(&crate::db::insert_ignore(
+                            "INSERT OR IGNORE INTO photo_people (photo_id, person_id, confidence) VALUES (?, ?, 1.0)",
+                        ))
+                        .bind(photo_id)
+                        .bind(pid)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
+                tx.commit().await?;
+            }
+            _ => {}
+        }
+    } else if record.entity_kind == ENTITY_ALBUM && record.field == "name" {
+        if let Some(album_id) = map.album(&record.entity_id) {
+            let name: Option<String> = serde_json::from_str(&record.value).ok().flatten();
+            if let Some(name) = name {
+                sqlx::query("UPDATE albums SET name = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(album_id)
+                    .execute(db)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Drop every versioned record and conflict for one entity. Used when a photo
+/// enters the vault: a locked item is invisible to sync, so its fields must
+/// not remain in the change feed a peer pulls.
+pub async fn purge_entity(
+    db: &SqlitePool,
+    entity_kind: &str,
+    entity_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM field_versions WHERE entity_kind = ? AND entity_id = ?")
+        .bind(entity_kind)
+        .bind(entity_id)
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM sync_conflicts WHERE entity_kind = ? AND entity_id = ?")
+        .bind(entity_kind)
+        .bind(entity_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Entity ids of photos that live in the vault (locked). Their fields never
+/// leave this device and never accept a peer's value: a locked item is
+/// invisible to sync on both sides, exactly as the phone treats it.
+pub async fn vaulted_entity_ids(
+    db: &SqlitePool,
+) -> Result<std::collections::HashSet<String>, sqlx::Error> {
+    let locked: Vec<(i64, Option<String>)> =
+        sqlx::query_as("SELECT id, uuid FROM photos WHERE is_locked = 1")
+            .fetch_all(db)
+            .await?;
+    Ok(locked
+        .into_iter()
+        .map(|(id, uuid)| entity_id_for(uuid.as_deref().unwrap_or(&id.to_string())))
+        .collect())
+}
+
+/// True when this entity is a vaulted photo, so a caller can skip it.
+pub async fn is_vaulted_entity(
+    db: &SqlitePool,
+    entity_kind: &str,
+    entity_id: &str,
+) -> Result<bool, sqlx::Error> {
+    if entity_kind != ENTITY_PHOTO {
+        return Ok(false);
+    }
+    Ok(vaulted_entity_ids(db).await?.contains(entity_id))
+}
+
 /// Records changed after `cursor`, oldest first, for the change feed.
+///
+/// Vaulted photos are excluded: their fields never leave this device.
 pub async fn changes_since(
     db: &SqlitePool,
     cursor: i64,
@@ -270,14 +505,24 @@ pub async fn changes_since(
 ) -> Result<Vec<FieldRecord>, sqlx::Error> {
     // (entity_kind, entity_id, field, value, clock, deleted, origin, seq)
     type Row = (String, String, String, String, String, i64, String, i64);
-    let rows: Vec<Row> = sqlx::query_as(
+    let vaulted = vaulted_entity_ids(db).await?;
+    // The exclusion is in SQL so LIMIT and the cursor stay exact: filtering
+    // after the fetch would silently shorten a page at a vaulted boundary.
+    let mut sql = String::from(
         "SELECT entity_kind, entity_id, field, value, clock, deleted, origin, seq \
-             FROM field_versions WHERE seq > ? ORDER BY seq ASC LIMIT ?",
-    )
-    .bind(cursor)
-    .bind(limit)
-    .fetch_all(db)
-    .await?;
+         FROM field_versions WHERE seq > ?",
+    );
+    if !vaulted.is_empty() {
+        sql.push_str(" AND entity_id NOT IN (");
+        sql.push_str(&vec!["?"; vaulted.len()].join(", "));
+        sql.push(')');
+    }
+    sql.push_str(" ORDER BY seq ASC LIMIT ?");
+    let mut query = sqlx::query_as::<_, Row>(&sql).bind(cursor);
+    for id in &vaulted {
+        query = query.bind(id);
+    }
+    let rows = query.bind(limit).fetch_all(db).await?;
     Ok(rows
         .into_iter()
         .map(

@@ -39,6 +39,7 @@ pub mod worker;
 
 pub mod lan_beacon;
 pub mod packs;
+pub mod relay_client;
 pub mod scheduler;
 pub mod xmp;
 

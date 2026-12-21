@@ -1,0 +1,21 @@
+[package]
+name = "prism-relay"
+version = "0.1.0"
+edition = "2021"
+description = "Thin reverse tunnel so a Prism server on a home network is reachable from anywhere"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1.38", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+base64 = "0.22"
+uuid = { version = "1.10", features = ["v4"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false }

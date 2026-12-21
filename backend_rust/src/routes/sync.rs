@@ -121,6 +121,9 @@ pub async fn push_changes(
     let mut applied = 0u32;
     let mut ignored = 0u32;
     let mut conflicts = 0u32;
+    let map = sync::entity_map(db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     for wire in payload.records {
         let record: sync::FieldRecord = wire.into();
         if record.entity_kind.is_empty() || record.entity_id.is_empty() || record.field.is_empty() {
@@ -130,9 +133,20 @@ pub async fn push_changes(
             ));
         }
         match sync::apply_remote(db, &record).await {
-            Ok(sync::ApplyOutcome::Applied) => applied += 1,
-            Ok(sync::ApplyOutcome::Ignored) => ignored += 1,
-            Ok(sync::ApplyOutcome::Conflict) => conflicts += 1,
+            Ok(outcome) => {
+                match outcome {
+                    sync::ApplyOutcome::Applied => applied += 1,
+                    sync::ApplyOutcome::Ignored => ignored += 1,
+                    sync::ApplyOutcome::Conflict => conflicts += 1,
+                }
+                // The merged value is the source of truth: mirror it into the
+                // column the rest of the app reads.
+                if outcome != sync::ApplyOutcome::Ignored {
+                    if let Err(e) = sync::apply_to_library(db, &map, &record).await {
+                        return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+                    }
+                }
+            }
             Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
         }
     }
@@ -217,6 +231,18 @@ pub async fn resolve_conflict(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if !resolved {
         return Err((StatusCode::NOT_FOUND, "No such conflict".to_string()));
+    }
+    // A resolution can change the surviving value: write it back to the
+    // library column too, so the choice shows up without waiting for a pull.
+    let db = state.db.as_sqlite();
+    if let Ok(Some(record)) =
+        sync::read_field(db, &payload.entity_kind, &payload.entity_id, &payload.field).await
+    {
+        if let Ok(map) = sync::entity_map(db).await {
+            sync::apply_to_library(db, &map, &record)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
     }
     Ok(Json(json!({ "resolved": true })))
 }

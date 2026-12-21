@@ -191,7 +191,7 @@ mod server_enhancement_tests {
         assert!(!constant_time_eq_bytes(b"key", b"longer_key"));
     }
 
-    fn create_test_state(pool: crate::db::DbPool) -> std::sync::Arc<crate::AppState> {
+    pub(crate) fn create_test_state(pool: crate::db::DbPool) -> std::sync::Arc<crate::AppState> {
         use crate::config::Config;
         use crate::services::llm_client::LlmClient;
         use crate::services::llm_server::LlmServer;
@@ -2211,7 +2211,11 @@ mod server_enhancement_tests {
     /// Inserts a photo the way an import would, with a real MIME type and
     /// filename, and leaves `updated_at` NULL like a row from before the
     /// column existed.
-    async fn insert_sync_photo(pool: &crate::db::DbPool, uuid: &str, filename: &str) -> i64 {
+    pub(crate) async fn insert_sync_photo(
+        pool: &crate::db::DbPool,
+        uuid: &str,
+        filename: &str,
+    ) -> i64 {
         let res = sqlx::query(
             "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, mime_type) \
              VALUES (?, ?, ?, 100, 100, 1.0, 'image/jpeg')",
@@ -5979,5 +5983,203 @@ mod multi_master_sync_tests {
             .unwrap();
         assert_eq!(caption.value, "\"sunset\"");
         assert_eq!(caption.origin, "laptop");
+    }
+
+    #[tokio::test]
+    async fn tag_and_people_writes_are_versioned_and_apply_back() {
+        use axum::extract::{Path, State};
+        use axum::Json;
+
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let state = crate::tests::server_enhancement_tests::create_test_state(pool.clone());
+        let id = crate::tests::server_enhancement_tests::insert_sync_photo(
+            &pool,
+            "sync-tags-people",
+            "tp.jpg",
+        )
+        .await;
+        let entity = sync::entity_id_for("sync-tags-people");
+
+        // Tags: the endpoint records a versioned field...
+        let _ = crate::routes::photos::update_photo_tags(
+            State(state.clone()),
+            Path(id.to_string()),
+            Json(crate::routes::photos::TagsUpdateRequest {
+                tags: vec!["sunset".to_string(), "beach".to_string()],
+            }),
+        )
+        .await
+        .unwrap();
+        let tags = sync::read_field(&pool, sync::ENTITY_PHOTO, &entity, "tags")
+            .await
+            .unwrap()
+            .expect("tags must be recorded");
+        assert_eq!(tags.value, r#"["sunset","beach"]"#);
+
+        // ...and a remote tags record that has seen it merges into auto_tags.
+        let mut clock = tags.clock.clone();
+        clock.0.insert("phone".to_string(), 1);
+        let remote = sync::FieldRecord {
+            entity_kind: sync::ENTITY_PHOTO.to_string(),
+            entity_id: entity.clone(),
+            field: "tags".to_string(),
+            value: "[\"city\"]".to_string(),
+            clock,
+            deleted: false,
+            origin: "phone".to_string(),
+            seq: 0,
+        };
+        assert_eq!(
+            sync::apply_remote(&pool, &remote).await.unwrap(),
+            ApplyOutcome::Applied
+        );
+        let map = sync::entity_map(&pool).await.unwrap();
+        sync::apply_to_library(&pool, &map, &remote).await.unwrap();
+        let auto_tags: Option<String> =
+            sqlx::query_scalar("SELECT auto_tags FROM photos WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(auto_tags.as_deref(), Some("[\"city\"]"));
+
+        // People: the endpoint records the label set by name...
+        let _ = crate::routes::photos::update_photo_people(
+            State(state.clone()),
+            Path(id.to_string()),
+            Json(crate::routes::photos::PhotoPeopleUpdateRequest {
+                person_ids: vec![],
+                people: vec!["Alice".to_string()],
+            }),
+        )
+        .await
+        .unwrap();
+        let people = sync::read_field(&pool, sync::ENTITY_PHOTO, &entity, "people")
+            .await
+            .unwrap()
+            .expect("people must be recorded");
+        assert_eq!(people.value, "[\"Alice\"]");
+
+        // ...and a remote people record that has seen it replaces the links.
+        let mut clock = people.clock.clone();
+        clock.0.insert("phone".to_string(), 1);
+        let remote = sync::FieldRecord {
+            entity_kind: sync::ENTITY_PHOTO.to_string(),
+            entity_id: entity,
+            field: "people".to_string(),
+            value: "[\"Bob\"]".to_string(),
+            clock,
+            deleted: false,
+            origin: "phone".to_string(),
+            seq: 0,
+        };
+        assert_eq!(
+            sync::apply_remote(&pool, &remote).await.unwrap(),
+            ApplyOutcome::Applied
+        );
+        let map = sync::entity_map(&pool).await.unwrap();
+        sync::apply_to_library(&pool, &map, &remote).await.unwrap();
+        let labels: Vec<String> = sqlx::query_scalar(
+            "SELECT p.name FROM photo_people pp JOIN people p ON p.id = pp.person_id \
+             WHERE pp.photo_id = ?",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(labels, vec!["Bob".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_vaulted_photo_is_invisible_to_sync() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let id = crate::tests::server_enhancement_tests::insert_sync_photo(
+            &pool,
+            "vaulted-photo",
+            "secret.jpg",
+        )
+        .await;
+        let entity = sync::entity_id_for("vaulted-photo");
+
+        // A field recorded before the photo was locked is a normal record.
+        sync::record_local(&pool, "laptop", "photo", &entity, "caption", "\"mine\"", false)
+            .await
+            .unwrap();
+        assert_eq!(sync::changes_since(&pool, 0, 10).await.unwrap().len(), 1);
+
+        // Locking it puts it out of sync's reach: the feed no longer carries it
+        // and a local edit is refused rather than versioned.
+        sqlx::query("UPDATE photos SET is_locked = 1 WHERE id = ?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            sync::changes_since(&pool, 0, 10).await.unwrap().is_empty(),
+            "a vaulted photo must not appear in the change feed"
+        );
+        assert!(
+            sync::record_local(&pool, "laptop", "photo", &entity, "caption", "\"x\"", false)
+                .await
+                .is_err(),
+            "a vaulted photo must not record local fields"
+        );
+
+        // A peer's value is ignored, and the library column is untouched.
+        let mut clock = VersionVector::default();
+        clock.0.insert("phone".to_string(), 5);
+        let remote = sync::FieldRecord {
+            entity_kind: sync::ENTITY_PHOTO.to_string(),
+            entity_id: entity.clone(),
+            field: "caption".to_string(),
+            value: "\"from peer\"".to_string(),
+            clock,
+            deleted: false,
+            origin: "phone".to_string(),
+            seq: 0,
+        };
+        assert_eq!(
+            sync::apply_remote(&pool, &remote).await.unwrap(),
+            ApplyOutcome::Ignored
+        );
+        let map = sync::entity_map(&pool).await.unwrap();
+        sync::apply_to_library(&pool, &map, &remote).await.unwrap();
+        let caption: Option<String> = sqlx::query_scalar("SELECT caption FROM photos WHERE id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(caption, None, "a vaulted photo must not take a peer's value");
+    }
+
+    #[tokio::test]
+    async fn locking_a_photo_purges_its_versioned_records() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+        let id = crate::tests::server_enhancement_tests::insert_sync_photo(
+            &pool,
+            "purge-me",
+            "purge.jpg",
+        )
+        .await;
+        let entity = sync::entity_id_for("purge-me");
+        sync::record_local(&pool, "laptop", "photo", &entity, "caption", "\"gone\"", false)
+            .await
+            .unwrap();
+        assert_eq!(sync::changes_since(&pool, 0, 10).await.unwrap().len(), 1);
+
+        sync::purge_entity(&pool, sync::ENTITY_PHOTO, &entity)
+            .await
+            .unwrap();
+        assert!(
+            sync::changes_since(&pool, 0, 10).await.unwrap().is_empty(),
+            "purge_entity must drop the record from the feed"
+        );
+        assert!(
+            sync::read_field(&pool, sync::ENTITY_PHOTO, &entity, "caption")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let _ = id;
     }
 }
