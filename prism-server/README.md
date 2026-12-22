@@ -33,6 +33,14 @@ The Rust backend serves the React build from `WEB_STATIC_DIR`. All routes not ma
 
 ## Quick Start
 
+**In a hurry? One command:**
+
+```bash
+./quickstart.sh
+```
+
+It creates `.env` for you, starts everything, waits for it to be healthy, and prints the URL and setup code. Skip to [Updating](#updating) once it's running, or keep reading for what it's doing under the hood.
+
 ### 1. Configure
 
 ```bash

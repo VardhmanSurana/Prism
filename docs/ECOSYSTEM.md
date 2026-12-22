@@ -207,6 +207,7 @@ Prism/
 | If you need information about... | Consult this document |
 |---|---|
 | **The complete high-level ecosystem overview, supported topologies, and all ten pillars** | **[ECOSYSTEM.md](ECOSYSTEM.md)** *(You are here)* |
+| **"Which install do I want?" with no jargon, for a non-technical reader** | **[GET_STARTED.md](GET_STARTED.md)** |
 | **Product coherence, friction reduction & roadmap** | **[PRODUCT_COHERENCE_ROADMAP.md](PRODUCT_COHERENCE_ROADMAP.md)** |
 | **An honest, single-page "is this ready for you" status** | **[READINESS.md](READINESS.md)** |
 | **The exhaustive, 100% verified technical specification** | **[PRISM_MASTER_SPECIFICATION.md](PRISM_MASTER_SPECIFICATION.md)** |
