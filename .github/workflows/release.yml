@@ -39,6 +39,15 @@ jobs:
       - name: Match the Linux linker/OpenSSL paths backend_rust/.cargo/config.toml expects
         run: bash scripts/ci-match-linux-toolchain.sh
 
+      - name: Cache test-dependency models (SigLIP2, SCRFD/ArcFace, isnet)
+        uses: actions/cache@v4
+        with:
+          path: backend_rust/models
+          key: test-models-v1
+
+      - name: Fetch models the test suite needs
+        run: bash scripts/ci-fetch-test-models.sh
+
       - name: Check documentation drift
         run: node scripts/check-docs.mjs
 
