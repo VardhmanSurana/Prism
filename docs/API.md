@@ -1262,7 +1262,7 @@ non-secret settings: storage directories, `gpu_mode`, updater options, thumbnail
 runtime knobs `relay_url`, `relay_device`, `worker_concurrency` (1–64), `allowed_origins`,
 `whisper_model`, `embedding_model` (`embeddinggemma2` | `siglip2`), `semantic_max_distance`
 (0–2), and `packs_dir`. `secrets` contains only masks and flags: `api_key_masked`,
-`relay_token_masked`, `relay_token_set`.
+`relay_token_masked`, `relay_token_set`, `relay_secret_masked`, `relay_secret_set`.
 
 ### Save Advanced Settings
 ```http
@@ -1270,7 +1270,7 @@ POST /api/v1/settings/advanced
 Content-Type: application/json
 ```
 
-Body: `{ "config": { ... }, "api_key"?: "…", "relay_token"?: "…" }`. Empty secret strings
+Body: `{ "config": { ... }, "api_key"?: "…", "relay_token"?: "…", "relay_secret"?: "…" }`. Empty secret strings
 clear the stored secret; omitted secrets are kept. Secrets are encrypted at rest
 (AES-256-GCM). Invalid values return `400` with a message: `worker_concurrency` outside 1–64,
 `semantic_max_distance` outside 0–2, `relay_url` without an `http(s)://` or `ws(s)://` scheme,
@@ -1282,9 +1282,10 @@ network and compute changes apply after restart.
 POST /api/v1/settings/relay/test
 ```
 
-Probes the saved `relay_url` (5 s timeout) and returns
-`{ ok, reachable, token_set, message }` (or `{ status, device }` on success). `400` when no
-relay URL is configured.
+Probes `{relay_url}/health` (5 s timeout) and returns
+`{ ok, reachable, token_set, secret_set, message }` (plus `status` and `device` on success).
+`400` when no relay URL is configured. The tunnel starts only when both `relay_token` and
+`relay_secret` are set.
 
 ### Trigger Face Sync
 ```http

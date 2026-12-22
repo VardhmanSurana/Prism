@@ -258,15 +258,21 @@ export ALLOWED_ORIGINS=https://photos.example.com  # comma-separated CORS origin
 export WHISPER_MODEL=models/ggml-small.en.bin      # subtitle model path
 export PRISM_EMBEDDING_MODEL=siglip2       # embeddinggemma2 or siglip2
 export PRISM_SEMANTIC_MAX_DISTANCE=0.92   # cosine-distance ceiling (0–2)
-export PRISM_RELAY_URL=wss://relay.example.com    # relay tunnel (Settings → Advanced)
-export PRISM_RELAY_TOKEN=…
+export PRISM_RELAY_URL=wss://relay.example.com    # relay tunnel (Settings → Advanced, off by default)
+export PRISM_RELAY_TOKEN=…                       # shared with the relay
+export PRISM_RELAY_SECRET=…                      # E2E secret shared with your remote clients, never with the relay
 export PRISM_RELAY_DEVICE=prism
 ```
+
+The relay tunnel only starts when **all three** of `PRISM_RELAY_URL`, `PRISM_RELAY_TOKEN`
+and `PRISM_RELAY_SECRET` are present. `PRISM_RELAY_SECRET` must be a strong random
+string (e.g. `openssl rand -hex 32`); it is never sent to the relay. See
+[ECOSYSTEM.md](ECOSYSTEM.md) Pillar 10 for the encrypted framing protocol.
 
 | Where to change it | Variables |
 |---|---|
 | Environment only (bootstrap) | `HOST`, `PORT`, `DATABASE_URL`, `WEB_STATIC_DIR`, `HOME`, `LD_LIBRARY_PATH`, `RUST_LOG` |
-| Settings → Advanced (DB, falls back to env) | `UPLOAD_DIR`, `THUMBNAILS_DIR`, `MODELS_DIR`, `MAP_CACHE_DIR`, `PACKS_DIR`, `GPU_MODE`, `WORKER_CONCURRENCY`, `ALLOWED_ORIGINS`, `WHISPER_MODEL`, `PRISM_EMBEDDING_MODEL`, `PRISM_SEMANTIC_MAX_DISTANCE`, `PRISM_RELAY_URL`, `PRISM_RELAY_TOKEN`, `PRISM_RELAY_DEVICE` |
+| Settings → Advanced (DB, falls back to env) | `UPLOAD_DIR`, `THUMBNAILS_DIR`, `MODELS_DIR`, `MAP_CACHE_DIR`, `PACKS_DIR`, `GPU_MODE`, `WORKER_CONCURRENCY`, `ALLOWED_ORIGINS`, `WHISPER_MODEL`, `PRISM_EMBEDDING_MODEL`, `PRISM_SEMANTIC_MAX_DISTANCE`, `PRISM_RELAY_URL`, `PRISM_RELAY_TOKEN`, `PRISM_RELAY_SECRET`, `PRISM_RELAY_DEVICE` |
 | Settings → Security | `API_KEY` |
 | Environment or first-run claim | `PRISM_SETUP_TOKEN`, `PRISM_ADMIN_USERNAME`, `PRISM_ADMIN_PASSWORD`, `PRISM_RESET_ADMIN_PASSWORD` |
 

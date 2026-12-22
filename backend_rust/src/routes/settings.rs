@@ -29,6 +29,7 @@ pub async fn get_advanced_settings(
 
     let api_key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key").await;
     let relay_token = crate::services::secrets::get_secret(&state.db, &master_key, "relay_token").await;
+    let relay_secret = crate::services::secrets::get_secret(&state.db, &master_key, "relay_secret").await;
 
     Ok(Json(json!({
         "config": config,
@@ -36,6 +37,8 @@ pub async fn get_advanced_settings(
             "api_key_masked": api_key.as_deref().map(crate::services::secrets::mask).unwrap_or_default(),
             "relay_token_masked": relay_token.as_deref().map(crate::services::secrets::mask).unwrap_or_default(),
             "relay_token_set": relay_token.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false),
+            "relay_secret_masked": relay_secret.as_deref().map(crate::services::secrets::mask).unwrap_or_default(),
+            "relay_secret_set": relay_secret.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
         },
         "vault_initialized": true,
         "restart_required": false,
@@ -51,6 +54,8 @@ pub struct SaveAdvancedSettingsRequest {
     pub api_key: Option<String>,
     /// Relay tunnel token, stored encrypted like the API key.
     pub relay_token: Option<String>,
+    /// End-to-end secret shared with remote clients, never sent to the relay.
+    pub relay_secret: Option<String>,
 }
 
 /// save_advanced_settings - Persists advanced config; secrets are encrypted at rest (AES-256-GCM).
@@ -77,6 +82,7 @@ pub async fn save_advanced_settings(
     for (key, value) in [
         ("api_key", payload.api_key.clone()),
         ("relay_token", payload.relay_token.clone()),
+        ("relay_secret", payload.relay_secret.clone()),
     ] {
         if let Some(value) = value {
             if value.is_empty() {
@@ -117,6 +123,11 @@ pub async fn test_relay_connection(
             .await
             .map(|t| !t.trim().is_empty())
             .unwrap_or(false);
+    let secret_set =
+        crate::services::secrets::get_secret(&state.db, &master_key, "relay_secret")
+            .await
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
     let probe = if let Some(rest) = url.strip_prefix("wss://") {
         format!("https://{rest}")
     } else if let Some(rest) = url.strip_prefix("ws://") {
@@ -124,6 +135,7 @@ pub async fn test_relay_connection(
     } else {
         url.to_string()
     };
+    let probe = format!("{}/health", probe.trim_end_matches('/'));
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -134,17 +146,23 @@ pub async fn test_relay_connection(
             "reachable": true,
             "status": resp.status().as_u16(),
             "token_set": token_set,
+            "secret_set": secret_set,
             "device": cfg.relay_device.clone().unwrap_or_else(|| "prism".to_string()),
             "message": format!(
                 "Relay endpoint reachable (HTTP {}){}",
                 resp.status().as_u16(),
-                if token_set { "" } else { "; relay token is not set" }
+                if token_set && secret_set {
+                    ""
+                } else {
+                    "; both relay token and relay secret are required before the tunnel starts"
+                }
             ),
         }))),
         Err(e) => Ok(Json(json!({
             "ok": false,
             "reachable": false,
             "token_set": token_set,
+            "secret_set": secret_set,
             "message": format!("Could not reach relay: {e}"),
         }))),
     }

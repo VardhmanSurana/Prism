@@ -50,6 +50,8 @@ interface AdvancedSettingsResponse {
     agent_api_key_masked?: string;
     relay_token_masked?: string;
     relay_token_set?: boolean;
+    relay_secret_masked?: string;
+    relay_secret_set?: boolean;
   };
   vault_initialized: boolean;
   backend: string;
@@ -73,6 +75,7 @@ export const AdvancedSettings: React.FC = () => {
   const [masked, setMasked] = useState<AdvancedSettingsResponse['secrets'] | null>(null);
   const [agentKeyInput, setAgentKeyInput] = useState('');
   const [relayTokenInput, setRelayTokenInput] = useState('');
+  const [relaySecretInput, setRelaySecretInput] = useState('');
   const [testingRelay, setTestingRelay] = useState(false);
   const [relayTestResult, setRelayTestResult] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -135,11 +138,13 @@ export const AdvancedSettings: React.FC = () => {
           config,
           agent_api_key: agentKeyInput ? agentKeyInput : undefined,
           relay_token: relayTokenInput ? relayTokenInput : undefined,
+          relay_secret: relaySecretInput ? relaySecretInput : undefined,
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setAgentKeyInput('');
       setRelayTokenInput('');
+      setRelaySecretInput('');
       setStatus({ type: 'ok', message: 'Settings saved. Changes to storage, network and compute settings apply after restart.' });
       await fetchSettings();
     } catch (e) {
@@ -740,6 +745,34 @@ export const AdvancedSettings: React.FC = () => {
             onChange={(e) => setRelayTokenInput(e.target.value)}
             className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
           />
+        </label>
+
+        <label className="block space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Relay E2E secret (never sent to the relay)
+            </span>
+            {masked?.relay_secret_set && (
+              <span className="font-mono text-[10px] text-[#78716c]">
+                Current: {masked.relay_secret_masked}
+              </span>
+            )}
+          </div>
+          <input
+            type="password"
+            autoComplete="off"
+            placeholder={
+              masked?.relay_secret_set
+                ? 'Leave empty to keep the current secret'
+                : 'Strong random secret shared with your remote clients'
+            }
+            value={relaySecretInput}
+            onChange={(e) => setRelaySecretInput(e.target.value)}
+            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+          />
+          <p className="text-[11px] text-[#78716c]">
+            The tunnel only connects when a relay URL, token and E2E secret are all set.
+          </p>
         </label>
 
         {relayTestResult && (

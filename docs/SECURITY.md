@@ -317,6 +317,15 @@ We will:
 - Release a fix within 30 days (for critical issues)
 - Credit researchers (with permission)
 
+## WAN Relay Security
+
+The relay (`relay/`) is **off by default** and requires two independent secrets:
+
+- `PRISM_RELAY_TOKEN` is shared with the relay and gates tunnel registration and client HTTP access.
+- `PRISM_RELAY_SECRET` is shared only between your home server and your remote clients; it is never sent to the relay. The relay sees only `hex(SHA256("prism-relay-auth-v1:" || secret))` and uses it to reject clients that are not paired with the device. All frames are AES-256-GCM encrypted with `SHA256("prism-relay-e2e-v1:" || secret)`, with the device id, request id and frame sequence bound as AAD, and responses are streamed in chunks rather than buffered in memory.
+
+Relayed requests arrive on `127.0.0.1` but **never inherit loopback machine-owner trust**: `relay_client` injects `x-prism-relay-bridge: 1` after decryption, and the auth gate refuses loopback principal rights on those requests, so a valid session or API key is still required. Use `wss://` in production so the relay sees only ciphertext and opaque routing metadata. A compromised relay can still replay captured requests or deny service; it cannot forge a new request or read a response.
+
 ## Security Checklist
 
 - [x] Local-first architecture
@@ -324,6 +333,7 @@ We will:
 - [x] Encrypted Locked Folder
 - [x] API key authentication
 - [x] Sign-in required for every non-loopback client
+- [x] End-to-end encrypted, client-authenticated WAN relay with no loopback-trust bypass
 - [x] Revocable server-side sessions (30 d sliding, 90 d cap)
 - [x] Rate limiting
 - [x] Strict CSP

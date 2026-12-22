@@ -17,7 +17,7 @@ serde_json = "1.0"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "uuid"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.10", features = ["v4", "serde"] }
-reqwest = { version = "0.12", features = ["json", "multipart"] }
+reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
 image = "0.25"
 webp = "0.3"
 tokio-stream = { version = "0.1", features = ["sync", "time"] }
@@ -34,6 +34,8 @@ http-body-util = "0.1"
 bytes = "1"
 sysinfo = "0.33"
 sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
 hmac = "0.12"
 async-trait = "0.1"
 face_id = "0.6"

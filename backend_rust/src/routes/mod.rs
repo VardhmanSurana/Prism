@@ -849,7 +849,13 @@ async fn resolve_credential(
 
     let mut rejection: Option<&'static str> = None;
 
-    if peer.is_loopback() && loopback_trust_enabled(state).await {
+    // A relayed request arrives from 127.0.0.1, but it did not originate on
+    // this machine. `relay_client` injects this header *after* decrypting the
+    // frame, so a remote client cannot strip it to inherit loopback's
+    // machine-owner rights. It must authenticate with a real session or key.
+    let relayed = headers.get("x-prism-relay-bridge").is_some();
+
+    if peer.is_loopback() && !relayed && loopback_trust_enabled(state).await {
         return Credential::Principal(RequestPrincipal {
             kind: PrincipalKind::Loopback,
             user_id: None,

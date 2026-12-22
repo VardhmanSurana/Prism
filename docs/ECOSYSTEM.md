@@ -138,8 +138,13 @@ Each topology is backed by a real, separate pillar below (desktop shell, mobile 
 ### Pillar 10: The WAN Relay — Connect From Anywhere
 - **Directory**: `relay/` (separate Rust/Axum crate, `relay/src/main.rs`)
 - **Role**: A thin reverse tunnel so a home server behind NAT is reachable from the internet with **no inbound port opened** on the home network — the piece that turns "LAN mesh" into "connect everything, anywhere," not just on one subnet.
-- **Protocol**: The home server dials out and holds a WebSocket open to the relay; a remote client (phone off-Wi-Fi, a browser anywhere) reaches the server through `/relay/<device>/<path>`, and the relay turns that into a JSON request/response frame relayed verbatim to the home server and back.
-- **Trust boundary**: The relay authenticates the home server with a shared `PRISM_RELAY_TOKEN`; it forwards opaque, already-encrypted-in-transit frames and never stores media or sees a decrypted vault item — it is a tunnel, not a copy of your library.
+- **Protocol**: The home server dials out and holds a WebSocket open to the relay; a remote client (phone off-Wi-Fi, a browser anywhere) posts an encrypted request to `POST /relay/<device>` and receives a length-prefixed stream of encrypted response frames. The relay routes opaque frames by device id and request id; it never parses the HTTP method, path, headers or body.
+- **Trust boundary (two secrets)**:
+  - `PRISM_RELAY_TOKEN` is known to the relay and gates both the home server's tunnel registration and the remote client's HTTP request (`x-prism-relay-token`).
+  - `PRISM_RELAY_SECRET` is shared **only** between the home server and its remote clients, never sent to the relay. The home server sends `client_auth = hex(SHA256("prism-relay-auth-v1:" || secret))` when connecting; clients send the same digest in `x-prism-relay-auth`, and the relay compares them in constant time. Every frame is AES-256-GCM encrypted with `SHA256("prism-relay-e2e-v1:" || secret)` and bound to the device id, request id and frame sequence as AAD.
+  - The relay therefore cannot read session tokens, paths, media or vault items, and a client that does not know the E2E secret cannot send requests to a tunnel. Because the relay still sees the `client_auth` digest, a compromised relay can replay a captured request but cannot forge or decrypt one; use TLS (`wss://`) to protect metadata and keep the relay operator trusted for availability.
+  - Replayed requests lose loopback machine-owner trust: `relay_client` injects `x-prism-relay-bridge: 1` after decryption, and the auth gate refuses loopback principal rights on those requests, so a real session or API key is still required.
+- **Status**: The relay is off by default and has no public relay host. A remote client implementation for the phone/browser is not shipped yet; the encrypted framing protocol is documented in `relay/src/main.rs` and `backend_rust/src/services/relay_client.rs`.
 
 ---
 
