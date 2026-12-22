@@ -56,7 +56,7 @@ impl<S: Send + Sync> FromRequestParts<S> for OptConnect {
     }
 }
 
-pub struct OptPrincipal(Option<RequestPrincipal>);
+pub struct OptPrincipal(pub Option<RequestPrincipal>);
 
 #[async_trait::async_trait]
 impl<S: Send + Sync> FromRequestParts<S> for OptPrincipal {

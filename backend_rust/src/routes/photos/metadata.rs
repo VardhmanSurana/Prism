@@ -126,7 +126,6 @@ pub async fn update_photo_location(
 pub struct AdjustmentsUpdateRequest {
     pub adjustments: Value,
 }
-
 /// update_photo_adjustments - Updates update photo adjustments.
 pub async fn update_photo_adjustments(
     State(state): State<Arc<AppState>>,
@@ -679,6 +678,112 @@ pub async fn rename_photo(
         "path": new_path,
         "file_renamed": !moved.is_empty(),
         "photo": updated,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Edit history (undo/redo timeline)
+// ---------------------------------------------------------------------------
+
+/// Upper bound on stored entries. The editor keeps 30; a future client may
+/// send more, but a runaway payload should never fill the row.
+const MAX_EDIT_HISTORY_ENTRIES: usize = 60;
+
+#[derive(Deserialize)]
+pub struct EditHistoryUpdateRequest {
+    /// JSON array of history entries with `imageSrc` already stripped.
+    pub history: Value,
+    #[serde(default)]
+    pub current_index: i64,
+}
+
+/// get_photo_edit_history - Returns a photo's stored undo/redo timeline.
+pub async fn get_photo_edit_history(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+    let stored = crate::services::edit_history::load(&state.db, photo.id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let Some(stored) = stored else {
+        return Ok(Json(json!({
+            "history": [],
+            "current_index": 0,
+            "stored": false,
+        })));
+    };
+    let entries: Value = serde_json::from_str(&stored.history_json).unwrap_or_else(|_| json!([]));
+    Ok(Json(json!({
+        "history": entries,
+        "current_index": stored.current_index,
+        "stored": true,
+    })))
+}
+
+/// update_photo_edit_history - Replaces a photo's stored timeline.
+///
+/// The whole bounded stack is one sync field (`edit_history`), so a peer that
+/// wins the version-vector comparison replaces the timeline wholesale instead
+/// of interleaving two divergent undo stacks.
+pub async fn update_photo_edit_history(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<EditHistoryUpdateRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let photo = find_photo_by_id_or_uuid(&state.db, &id).await?;
+
+    let Some(entries) = payload.history.as_array() else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "history must be a JSON array".to_string(),
+        ));
+    };
+    if entries.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "history must not be empty".to_string(),
+        ));
+    }
+    if entries.len() > MAX_EDIT_HISTORY_ENTRIES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("history holds at most {MAX_EDIT_HISTORY_ENTRIES} entries"),
+        ));
+    }
+    let current_index = payload.current_index.clamp(0, entries.len() as i64 - 1);
+    let history_json = payload.history.to_string();
+
+    crate::services::edit_history::upsert(&state.db, photo.id, &history_json, current_index)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Versioned record so the timeline reaches peers (multi-master sync).
+    let sync_value = json!({
+        "history": payload.history,
+        "current_index": current_index,
+    })
+    .to_string();
+    let sync_id = crate::services::sync::entity_id_for(
+        photo.uuid.as_deref().unwrap_or(&photo.id.to_string()),
+    );
+    let _ = crate::services::sync::record_local(
+        state.db.as_sqlite(),
+        state.sync_device.id(),
+        crate::services::sync::ENTITY_PHOTO,
+        &sync_id,
+        "edit_history",
+        &sync_value,
+        false,
+    )
+    .await;
+
+    Ok(Json(json!({
+        "status": "success",
+        "photo_id": photo.id,
+        "entries": entries.len(),
+        "current_index": current_index,
     })))
 }
 

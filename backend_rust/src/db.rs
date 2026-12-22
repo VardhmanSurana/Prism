@@ -55,7 +55,7 @@ pub async fn begin_write(pool: &DbPool) -> Result<sqlx::Transaction<'static, Sql
 
 /// Highest schema version this build understands. Bump it only by appending
 /// an entry to `MIGRATIONS`.
-const CURRENT_SCHEMA_VERSION: i32 = 6;
+const CURRENT_SCHEMA_VERSION: i32 = 8;
 
 /// Version that `create_tables` produces from scratch. Everything up to and
 /// including this number is the historical baseline; every later change must
@@ -73,6 +73,13 @@ enum MigrationStep {
     DropColumn {
         table: &'static str,
         column: &'static str,
+    },
+    /// `ALTER TABLE ... ADD COLUMN`, skipped when the column already exists
+    /// (same replay guarantee as `DropColumn`).
+    AddColumn {
+        table: &'static str,
+        column: &'static str,
+        definition: &'static str,
     },
     /// Copies the legacy JSON `embedding` TEXT payload into the packed f32
     /// `embedding_blob` column for rows that only have the JSON form.
@@ -116,6 +123,19 @@ const SYNC_CONFLICTS_SQL: &str = "CREATE TABLE IF NOT EXISTS sync_conflicts (\
     winning_origin TEXT NOT NULL DEFAULT '', \
     detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \
     UNIQUE(entity_kind, entity_id, field)\
+)";
+
+/// Bounded undo/redo stack for one photo (schema v7).
+///
+/// The editor keeps at most 30 entries in memory; this table persists the same
+/// list so reopening a photo restores the timeline and the current position.
+/// `history` is a JSON array with every entry's `imageSrc` stripped: blob URLs
+/// die with the session, so the client re-attaches the live source on load.
+const PHOTO_EDIT_HISTORY_SQL: &str = "CREATE TABLE IF NOT EXISTS photo_edit_history (\
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE, \
+    history TEXT NOT NULL, \
+    current_index INTEGER NOT NULL DEFAULT 0, \
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\
 )";
 
 /// Append-only list of schema changes. Never edit, reorder or reuse an entry
@@ -184,6 +204,31 @@ const MIGRATIONS: &[Migration] = &[
             MigrationStep::Sql(SYNC_CONFLICTS_SQL),
             MigrationStep::Sql(
                 "CREATE INDEX IF NOT EXISTS idx_field_versions_seq ON field_versions(seq)",
+            ),
+        ],
+    },
+    Migration {
+        version: 7,
+        name: "photo_edit_history",
+        // Persisted undo/redo timeline so a reopened photo keeps its history
+        // instead of collapsing back to the original image.
+        steps: &[MigrationStep::Sql(PHOTO_EDIT_HISTORY_SQL)],
+    },
+    Migration {
+        version: 8,
+        name: "per_user_libraries",
+        // Ownership for the opt-in per-user library mode. NULL means a shared
+        // photo (visible to everyone); a user id means that account's photo.
+        // The mode itself lives in `settings.library_mode` and defaults to
+        // "shared", so existing libraries keep today's behaviour.
+        steps: &[
+            MigrationStep::AddColumn {
+                table: "photos",
+                column: "owner_id",
+                definition: "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            },
+            MigrationStep::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_photos_owner ON photos(owner_id, is_trash, date_taken)",
             ),
         ],
     },
@@ -272,6 +317,19 @@ async fn apply_migration(pool: &DbPool, migration: &Migration) -> Result<(), Err
                     sqlx::query(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
                         .execute(&mut *tx)
                         .await?;
+                }
+            }
+            MigrationStep::AddColumn {
+                table,
+                column,
+                definition,
+            } => {
+                if !column_exists(&mut tx, table, column).await? {
+                    sqlx::query(&format!(
+                        "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                    ))
+                    .execute(&mut *tx)
+                    .await?;
                 }
             }
             MigrationStep::BackfillEmbeddingBlob => {
@@ -649,6 +707,14 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
             winning_origin TEXT NOT NULL DEFAULT '',
             detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(entity_kind, entity_id, field)
+        );
+
+        -- Persisted undo/redo timeline (same shape as migration v7).
+        CREATE TABLE IF NOT EXISTS photo_edit_history (
+            photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+            history TEXT NOT NULL,
+            current_index INTEGER NOT NULL DEFAULT 0,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
         CREATE TABLE IF NOT EXISTS shares (

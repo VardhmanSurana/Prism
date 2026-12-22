@@ -7,7 +7,9 @@ use axum::{extract::State, http::StatusCode, Json};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::services::backup::{self, runner, TelegramBackupPatch, TelegramClient, WebdavClient};
+use crate::services::backup::{
+    self, runner, S3BackupPatch, TelegramBackupPatch, TelegramClient, WebdavClient,
+};
 use crate::AppState;
 
 async fn settings_json(state: &AppState) -> Value {
@@ -267,5 +269,120 @@ pub async fn run_webdav_backup(
 pub async fn retry_webdav_backup(State(state): State<Arc<AppState>>) -> Json<Value> {
     let retried = backup::retry_failed(&state.db, backup::WEBDAV).await;
     backup::wake_webdav_runner();
+    Json(json!({ "retried": retried }))
+}
+
+// ---------------------------------------------------------------------------
+// S3 / S3-compatible destination
+// ---------------------------------------------------------------------------
+
+async fn s3_settings_json(state: &AppState) -> Value {
+    let master_key = *state.vault_key.read();
+    let config = backup::load_s3_config(&state.db, &master_key).await;
+    let status = backup::backup_status_for(&state.db, backup::S3).await;
+    json!({
+        "enabled": config.enabled,
+        "endpoint": config.endpoint,
+        "region": config.region,
+        "bucket": config.bucket,
+        "access_key_id": config.access_key_id,
+        "has_secret": config.secret_access_key.is_some(),
+        "prefix": config.prefix,
+        "path_style": config.path_style,
+        "max_upload_mb": config.max_upload_mb,
+        "part_size_bytes": config.part_size_bytes(),
+        "include_videos": config.include_videos,
+        "status": status,
+    })
+}
+
+/// GET /api/v1/backups/s3
+pub async fn get_s3_backup(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(s3_settings_json(&state).await)
+}
+
+/// PUT /api/v1/backups/s3
+pub async fn save_s3_backup(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<S3BackupPatch>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let master_key = *state.vault_key.read();
+    backup::save_s3_config(&state.db, &master_key, &patch)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    backup::wake_s3_runner();
+    Ok(Json(s3_settings_json(&state).await))
+}
+
+/// POST /api/v1/backups/s3/test
+///
+/// Uploads a tiny marker object, reads it back and deletes it. Proves the
+/// endpoint, credentials, bucket and write permission without touching any
+/// library data.
+pub async fn test_s3_backup(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let master_key = *state.vault_key.read();
+    let config = backup::load_s3_config(&state.db, &master_key).await;
+    let client = config.client().ok_or((
+        StatusCode::BAD_REQUEST,
+        "Save the endpoint, bucket, access key and secret first.".to_string(),
+    ))?;
+
+    let marker = format!("{}/.prism-write-test-{}", config.prefix, std::process::id());
+    client
+        .put(&marker, b"prism".to_vec())
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let round_trip = client
+        .get(&marker)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let _ = client.delete(&marker).await;
+
+    Ok(Json(json!({
+        "ok": round_trip == b"prism",
+        "bytes": round_trip.len(),
+    })))
+}
+
+/// POST /api/v1/backups/s3/run
+pub async fn run_s3_backup(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let master_key = *state.vault_key.read();
+    let config = backup::load_s3_config(&state.db, &master_key).await;
+    if !config.enabled {
+        return Err((StatusCode::CONFLICT, "Enable S3 backup first.".to_string()));
+    }
+    if !config.is_ready() {
+        return Err((
+            StatusCode::CONFLICT,
+            "Add the endpoint, bucket and credentials first.".to_string(),
+        ));
+    }
+
+    let telegram_shaped = backup::TelegramBackupConfig {
+        enabled: config.enabled,
+        chat_id: String::new(),
+        bot_token: None,
+        max_upload_mb: config.max_upload_mb,
+        include_videos: config.include_videos,
+    };
+    let summary = backup::enqueue_candidates(&state.db, &telegram_shaped, backup::S3, 500)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    backup::wake_s3_runner();
+    Ok(Json(json!({
+        "queued": summary.queued,
+        "scanned": summary.scanned,
+        "skipped": summary.skipped,
+    })))
+}
+
+/// POST /api/v1/backups/s3/retry
+pub async fn retry_s3_backup(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let retried = backup::retry_failed(&state.db, backup::S3).await;
+    backup::wake_s3_runner();
     Json(json!({ "retried": retried }))
 }

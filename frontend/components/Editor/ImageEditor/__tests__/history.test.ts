@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { appendBoundedHistory, createHistoryEntry, type HistoryEntry } from '../history';
+import {
+  appendBoundedHistory,
+  createHistoryEntry,
+  deserializeHistory,
+  serializeHistory,
+  type HistoryEntry,
+} from '../history';
 import { recomputeActiveEditorState } from '../historyUtils';
 import { DEFAULT_ADJUSTMENTS } from '../filterEngine';
 
@@ -173,3 +179,56 @@ describe('inferToolId', () => {
   });
 });
 
+
+describe('serializeHistory / deserializeHistory', () => {
+  it('strips imageSrc so blob URLs never reach the server', () => {
+    const payload = serializeHistory([entry('original'), entry('one')], 1);
+
+    expect(payload.current_index).toBe(1);
+    expect(payload.history).toHaveLength(2);
+    for (const stored of payload.history) {
+      expect(stored).not.toHaveProperty('imageSrc');
+    }
+    expect(JSON.stringify(payload)).not.toContain('blob:');
+  });
+
+  it('round-trips a stack and re-attaches the live image source', () => {
+    const restored = deserializeHistory(
+      {
+        history: [
+          { id: 'a', type: 'initial', description: 'Original image', adjustments: { exposure: 0 } },
+          { id: 'b', type: 'exposure', description: 'Exposure +1', adjustments: { exposure: 1 } },
+        ],
+        current_index: 1,
+      },
+      'http://127.0.0.1:8269/api/v1/photos/7/file'
+    );
+
+    expect(restored).not.toBeNull();
+    expect(restored!.history.map(({ id }) => id)).toEqual(['a', 'b']);
+    expect(restored!.currentIndex).toBe(1);
+    expect(restored!.history[0].imageSrc).toBe('http://127.0.0.1:8269/api/v1/photos/7/file');
+    expect(restored!.history[1].adjustments).toEqual({ exposure: 1 });
+  });
+
+  it('clamps an out-of-range index and fills missing fields', () => {
+    const restored = deserializeHistory(
+      { history: [{ type: 'initial' }], current_index: 99 },
+      'photo.jpg'
+    );
+
+    expect(restored!.currentIndex).toBe(0);
+    const only = restored!.history[0];
+    expect(only.rotation).toBe(0);
+    expect(only.flipH).toBe(false);
+    expect(only.annotations).toEqual([]);
+    expect(only.adjustments).toEqual({});
+  });
+
+  it('rejects payloads with no usable entries', () => {
+    expect(deserializeHistory(null, 'photo.jpg')).toBeNull();
+    expect(deserializeHistory({ history: [] }, 'photo.jpg')).toBeNull();
+    expect(deserializeHistory({ history: 'nope' }, 'photo.jpg')).toBeNull();
+    expect(deserializeHistory({ history: [null, 3] }, 'photo.jpg')).toBeNull();
+  });
+});

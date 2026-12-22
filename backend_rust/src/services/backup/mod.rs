@@ -6,6 +6,8 @@
 //! parts that share a sha256 and are reassembled in order.
 
 pub mod runner;
+pub mod s3;
+pub mod s3_runner;
 pub mod telegram;
 pub mod webdav;
 pub mod webdav_runner;
@@ -22,6 +24,8 @@ use crate::services::secrets;
 use telegram::MAX_UPLOAD_MB;
 
 pub use runner::spawn_backup_runner;
+pub use s3::{S3Client, S3Error};
+pub use s3_runner::{spawn_s3_runner, wake_s3_runner};
 pub use telegram::{TelegramClient, TelegramError};
 pub use webdav::{WebdavClient, WebdavError};
 pub use webdav_runner::{spawn_webdav_runner, wake_webdav_runner};
@@ -29,6 +33,7 @@ pub use webdav_runner::{spawn_webdav_runner, wake_webdav_runner};
 /// Queue rows are keyed by destination; Telegram is the default one.
 pub const TELEGRAM: &str = "telegram";
 pub const WEBDAV: &str = "webdav";
+pub const S3: &str = "s3";
 
 /// Vault key for the bot token; the token is never stored in plain settings.
 pub const TOKEN_SECRET: &str = "telegram_bot_token";
@@ -735,5 +740,240 @@ pub fn webdav_part_path(item: &QueuedItem) -> String {
     format!(
         "prism-parts/{}/{}_p{}",
         prefix, item.content_sha256, item.part_index
+    )
+}
+
+// ---------------------------------------------------------------------------
+// S3 / S3-compatible destination
+// ---------------------------------------------------------------------------
+
+/// Vault key for the S3 secret access key; the access key id is not a secret
+/// and stays in plain settings so the UI can show which key is configured.
+pub const S3_SECRET_SECRET: &str = "s3_backup_secret_key";
+const S3_SETTING_ENABLED: &str = "s3_backup_enabled";
+const S3_SETTING_ENDPOINT: &str = "s3_backup_endpoint";
+const S3_SETTING_REGION: &str = "s3_backup_region";
+const S3_SETTING_BUCKET: &str = "s3_backup_bucket";
+const S3_SETTING_ACCESS_KEY_ID: &str = "s3_backup_access_key_id";
+const S3_SETTING_PREFIX: &str = "s3_backup_prefix";
+const S3_SETTING_PATH_STYLE: &str = "s3_backup_path_style";
+const S3_SETTING_MAX_MB: &str = "s3_backup_max_upload_mb";
+const S3_SETTING_INCLUDE_VIDEOS: &str = "s3_backup_include_videos";
+
+#[derive(Debug, Clone)]
+pub struct S3BackupConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub access_key_id: String,
+    pub secret_access_key: Option<String>,
+    pub prefix: String,
+    pub path_style: bool,
+    pub max_upload_mb: u32,
+    pub include_videos: bool,
+}
+
+impl S3BackupConfig {
+    /// Enabled *and* configured: the only state in which uploads may run.
+    pub fn is_ready(&self) -> bool {
+        self.enabled
+            && !self.endpoint.trim().is_empty()
+            && !self.bucket.trim().is_empty()
+            && !self.access_key_id.trim().is_empty()
+            && self
+                .secret_access_key
+                .as_deref()
+                .is_some_and(|secret| !secret.trim().is_empty())
+    }
+
+    pub fn part_size_bytes(&self) -> u64 {
+        u64::from(self.max_upload_mb.clamp(1, 1024)) * 1024 * 1024
+    }
+
+    pub fn client(&self) -> Option<S3Client> {
+        Some(S3Client::new(
+            &self.endpoint,
+            &self.region,
+            &self.bucket,
+            &self.access_key_id,
+            self.secret_access_key.as_deref()?,
+            self.path_style,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct S3BackupPatch {
+    pub enabled: bool,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub access_key_id: String,
+    /// Only written when supplied; the stored secret is kept otherwise.
+    #[serde(default)]
+    pub secret_access_key: Option<String>,
+    #[serde(default = "default_s3_prefix")]
+    pub prefix: String,
+    #[serde(default = "default_s3_path_style")]
+    pub path_style: bool,
+    #[serde(default = "default_s3_max_mb")]
+    pub max_upload_mb: u32,
+    #[serde(default = "default_include_videos")]
+    pub include_videos: bool,
+}
+
+fn default_s3_region() -> String {
+    "us-east-1".to_string()
+}
+
+fn default_s3_prefix() -> String {
+    "prism-parts".to_string()
+}
+
+fn default_s3_path_style() -> bool {
+    true
+}
+
+fn default_s3_max_mb() -> u32 {
+    100
+}
+
+/// Loads the S3 destination settings; the secret comes from the vault.
+pub async fn load_s3_config(db: &DbPool, master_key: &[u8; 32]) -> S3BackupConfig {
+    S3BackupConfig {
+        enabled: get_setting(db, S3_SETTING_ENABLED).await.as_deref() == Some("true"),
+        endpoint: get_setting(db, S3_SETTING_ENDPOINT)
+            .await
+            .unwrap_or_default(),
+        region: get_setting(db, S3_SETTING_REGION)
+            .await
+            .filter(|region| !region.trim().is_empty())
+            .unwrap_or_else(default_s3_region),
+        bucket: get_setting(db, S3_SETTING_BUCKET).await.unwrap_or_default(),
+        access_key_id: get_setting(db, S3_SETTING_ACCESS_KEY_ID)
+            .await
+            .unwrap_or_default(),
+        secret_access_key: secrets::get_secret(db, master_key, S3_SECRET_SECRET)
+            .await
+            .filter(|secret| !secret.trim().is_empty()),
+        prefix: normalize_s3_prefix(
+            &get_setting(db, S3_SETTING_PREFIX)
+                .await
+                .unwrap_or_else(default_s3_prefix),
+        ),
+        path_style: get_setting(db, S3_SETTING_PATH_STYLE).await.as_deref() != Some("false"),
+        max_upload_mb: get_setting(db, S3_SETTING_MAX_MB)
+            .await
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(100)
+            .clamp(1, 1024),
+        include_videos: get_setting(db, S3_SETTING_INCLUDE_VIDEOS).await.as_deref()
+            != Some("false"),
+    }
+}
+
+pub async fn save_s3_config(
+    db: &DbPool,
+    master_key: &[u8; 32],
+    patch: &S3BackupPatch,
+) -> Result<(), String> {
+    if patch.enabled {
+        if patch.endpoint.trim().is_empty() {
+            return Err("An endpoint URL is required to enable S3 backup.".to_string());
+        }
+        if patch.bucket.trim().is_empty() {
+            return Err("A bucket is required to enable S3 backup.".to_string());
+        }
+        if patch.access_key_id.trim().is_empty() {
+            return Err("An access key ID is required to enable S3 backup.".to_string());
+        }
+        let supplied = patch
+            .secret_access_key
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        if supplied.is_empty()
+            && secrets::get_secret(db, master_key, S3_SECRET_SECRET)
+                .await
+                .is_none()
+        {
+            return Err("A secret access key is required to enable S3 backup.".to_string());
+        }
+    }
+
+    put_setting(
+        db,
+        S3_SETTING_ENABLED,
+        if patch.enabled { "true" } else { "false" },
+    )
+    .await?;
+    put_setting(db, S3_SETTING_ENDPOINT, patch.endpoint.trim()).await?;
+    let region = if patch.region.trim().is_empty() {
+        default_s3_region()
+    } else {
+        patch.region.trim().to_string()
+    };
+    put_setting(db, S3_SETTING_REGION, &region).await?;
+    put_setting(db, S3_SETTING_BUCKET, patch.bucket.trim()).await?;
+    put_setting(db, S3_SETTING_ACCESS_KEY_ID, patch.access_key_id.trim()).await?;
+    let prefix = normalize_s3_prefix(&patch.prefix);
+    put_setting(db, S3_SETTING_PREFIX, &prefix).await?;
+    put_setting(
+        db,
+        S3_SETTING_PATH_STYLE,
+        if patch.path_style { "true" } else { "false" },
+    )
+    .await?;
+    put_setting(
+        db,
+        S3_SETTING_MAX_MB,
+        &patch.max_upload_mb.clamp(1, 1024).to_string(),
+    )
+    .await?;
+    put_setting(
+        db,
+        S3_SETTING_INCLUDE_VIDEOS,
+        if patch.include_videos {
+            "true"
+        } else {
+            "false"
+        },
+    )
+    .await?;
+
+    if let Some(secret) = patch.secret_access_key.as_deref() {
+        if !secret.trim().is_empty() {
+            secrets::set_secret(db, master_key, S3_SECRET_SECRET, secret.trim()).await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn is_s3_enabled(db: &DbPool) -> bool {
+    get_setting(db, S3_SETTING_ENABLED).await.as_deref() == Some("true")
+}
+
+/// Trims surrounding slashes so keys never start with `//`.
+fn normalize_s3_prefix(prefix: &str) -> String {
+    let trimmed = prefix.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        default_s3_prefix()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Object key for one part, e.g. `prism-parts/ab/abcdef0123456789_p0`.
+pub fn s3_part_path(item: &QueuedItem, prefix: &str) -> String {
+    let prefix = normalize_s3_prefix(prefix);
+    let shard: String = item.content_sha256.chars().take(2).collect();
+    format!(
+        "{}/{}/{}_p{}",
+        prefix, shard, item.content_sha256, item.part_index
     )
 }

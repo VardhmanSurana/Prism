@@ -85,3 +85,6 @@ backend_rust/test_artifacts/*
 frontend/public/sample_images/ai_multimodal_sample.jpg
 frontend/public/sample_images/ai_benchmark_sample_edited_1788455443.jpg
 .commandcode/
+
+# Local agent tooling state (Perch), never project source
+.perch/

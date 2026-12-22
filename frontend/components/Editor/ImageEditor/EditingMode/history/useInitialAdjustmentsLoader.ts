@@ -6,7 +6,7 @@
 import { useEffect, useRef } from 'react';
 import { API_BASE } from '@/constants';
 import { Adjustments, DEFAULT_ADJUSTMENTS } from '../../filterEngine';
-import { HistoryEntry, createHistoryEntry } from '../../history';
+import { HistoryEntry, createHistoryEntry, deserializeHistory } from '../../history';
 import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
 
 interface UseInitialAdjustmentsLoaderProps {
@@ -22,10 +22,16 @@ interface UseInitialAdjustmentsLoaderProps {
   setCurrentImageSrc: React.Dispatch<React.SetStateAction<string>>;
   setAdjustments: React.Dispatch<React.SetStateAction<Adjustments>>;
   setCustomVariables: React.Dispatch<React.SetStateAction<Record<string, any>>>;
+  setTotalRotation: React.Dispatch<React.SetStateAction<number>>;
+  setStraightenAngle: React.Dispatch<React.SetStateAction<number>>;
+  setFlipH: React.Dispatch<React.SetStateAction<boolean>>;
+  setFlipV: React.Dispatch<React.SetStateAction<boolean>>;
   setAnnotations: (annotations: Annotation[]) => void;
   setAnnotationsHistoryPast: React.Dispatch<React.SetStateAction<Annotation[][]>>;
   setAnnotationsHistoryFuture: React.Dispatch<React.SetStateAction<Annotation[][]>>;
   isRestoringHistory: React.MutableRefObject<boolean>;
+  /** Set when a stored timeline was restored, so the save effect skips it. */
+  skipNextHistorySave: React.MutableRefObject<boolean>;
   previousAdjustmentsRef: React.MutableRefObject<Adjustments>;
   previousRotationRef: React.MutableRefObject<number>;
   previousStraightenRef: React.MutableRefObject<number>;
@@ -42,10 +48,15 @@ export function useInitialAdjustmentsLoader({
   setCurrentImageSrc,
   setAdjustments,
   setCustomVariables,
+  setTotalRotation,
+  setStraightenAngle,
+  setFlipH,
+  setFlipV,
   setAnnotations,
   setAnnotationsHistoryPast,
   setAnnotationsHistoryFuture,
   isRestoringHistory,
+  skipNextHistorySave,
   previousAdjustmentsRef,
   previousRotationRef,
   previousStraightenRef,
@@ -74,6 +85,7 @@ export function useInitialAdjustmentsLoader({
 
       const fetchInitialAdjustments = async () => {
         let initialAdjustments = DEFAULT_ADJUSTMENTS;
+        let restoredHistory: { history: HistoryEntry[]; currentIndex: number } | null = null;
         const activePhotoId = photoId || canonicalPhotoId;
         if (activePhotoId && !isNaN(Number(activePhotoId))) {
           try {
@@ -87,6 +99,20 @@ export function useInitialAdjustmentsLoader({
           } catch (e) {
             console.error('[useEditingHistory] Failed to fetch initial photo adjustments:', e);
           }
+
+          // A stored undo/redo stack wins over the single "original" entry: it
+          // already ends with the adjustments that produced the current image.
+          try {
+            const res = await fetch(`${API_BASE}/api/v1/photos/${activePhotoId}/history`);
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.stored) {
+                restoredHistory = deserializeHistory(data, latestSrcRef.current);
+              }
+            }
+          } catch (e) {
+            console.error('[useEditingHistory] Failed to fetch photo edit history:', e);
+          }
         }
 
         if (runId !== initRunIdRef.current) return;
@@ -97,6 +123,38 @@ export function useInitialAdjustmentsLoader({
 
         if (hasUserEdits) {
           console.warn('[useEditingHistory] Skipping initial-adjustments fetch — user edits already exist in progress.');
+          return;
+        }
+
+        if (restoredHistory) {
+          const { history: restored, currentIndex } = restoredHistory;
+          const active = restored[currentIndex] ?? restored[restored.length - 1];
+          initialAdjustmentsRef.current = active.adjustments;
+
+          isRestoringHistory.current = true;
+          setHistory(restored);
+          setCurrentHistoryIndex(currentIndex);
+          setCurrentImageSrc(prev => prev.startsWith('blob:') ? prev : active.imageSrc);
+          setAdjustments({ ...active.adjustments });
+          setCustomVariables(active.customVariables ? { ...active.customVariables } : {});
+          setTotalRotation(active.rotation);
+          setStraightenAngle(active.straightenAngle);
+          setFlipH(active.flipH);
+          setFlipV(active.flipV);
+          setAnnotations(active.annotations ? [...active.annotations] : []);
+
+          previousAdjustmentsRef.current = { ...active.adjustments };
+          previousRotationRef.current = active.rotation;
+          previousStraightenRef.current = active.straightenAngle;
+          previousFlipHRef.current = active.flipH;
+          previousFlipVRef.current = active.flipV;
+          setAnnotationsHistoryPast([]);
+          setAnnotationsHistoryFuture([]);
+          isRestoringHistory.current = false;
+
+          // The stack came from the server; writing it straight back would
+          // bump the sync clock on every open.
+          skipNextHistorySave.current = true;
           return;
         }
 
@@ -149,7 +207,7 @@ export function useInitialAdjustmentsLoader({
 
       setCurrentImageSrc(prev => prev.startsWith('blob:') ? prev : src);
     }
-  }, [src, photoId, setAnnotations, setAnnotationsHistoryPast, setAnnotationsHistoryFuture, setAdjustments, setCurrentHistoryIndex, setCurrentImageSrc, setCustomVariables, setHistory, stateRef, isRestoringHistory, previousAdjustmentsRef, previousRotationRef, previousStraightenRef, previousFlipHRef, previousFlipVRef]);
+  }, [src, photoId, setAnnotations, setAnnotationsHistoryPast, setAnnotationsHistoryFuture, setAdjustments, setCurrentHistoryIndex, setCurrentImageSrc, setCustomVariables, setHistory, setTotalRotation, setStraightenAngle, setFlipH, setFlipV, skipNextHistorySave, stateRef, isRestoringHistory, previousAdjustmentsRef, previousRotationRef, previousStraightenRef, previousFlipHRef, previousFlipVRef]);
 
   return { initialAdjustmentsRef };
 }

@@ -36,6 +36,7 @@ pub struct PhotoQuery {
 /// list_photos - Retrieves list photos.
 pub async fn list_photos(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     Query(query): Query<PhotoQuery>,
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
@@ -72,6 +73,15 @@ pub async fn list_photos(
     qb.push_bind(is_trash);
     qb.push(" AND COALESCE(is_live_video, 0) = 0");
     qb.push(" AND is_locked = ").push_bind(is_locked);
+
+    // Per-user libraries: a signed-in account sees shared photos plus its own.
+    // Shared mode (the default) adds nothing.
+    let scope =
+        crate::services::library_scope::PhotoScope::for_principal(&state.db, principal.as_ref())
+            .await;
+    if let (Some(user_id), Some(predicate)) = (scope.owner_filter, scope.sql_filter()) {
+        qb.push(predicate).push_bind(user_id);
+    }
 
     // `is_favorite=false` must exclude favorites too; previously it was ignored.
     if let Some(fav) = query.is_favorite {

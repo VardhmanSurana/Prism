@@ -1580,3 +1580,49 @@ pub async fn reembed_library(
         "queued": queued.rows_affected(),
     })))
 }
+
+// ---------------------------------------------------------------------------
+// Per-user libraries
+// ---------------------------------------------------------------------------
+
+/// GET /api/v1/library/mode
+///
+/// `shared` (default) is one library for every account; `per_user` scopes
+/// listing, search and single-photo access to the importer, with shared
+/// (owner-less) photos visible to everyone.
+pub async fn get_library_mode(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let mode = crate::services::library_scope::mode(&state.db).await;
+    let owned_photos: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE owner_id IS NOT NULL")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
+    Json(json!({
+        "mode": mode,
+        "per_user": mode == crate::services::library_scope::MODE_PER_USER,
+        "owned_photos": owned_photos,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct LibraryModeRequest {
+    pub mode: String,
+}
+
+/// PUT /api/v1/library/mode — admin only: changing it changes who sees what.
+pub async fn set_library_mode(
+    State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
+    Json(payload): Json<LibraryModeRequest>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    if !principal.as_ref().is_some_and(|p| p.is_admin()) {
+        return Err((StatusCode::FORBIDDEN, "admin_required".to_string()));
+    }
+    let mode = crate::services::library_scope::set_mode(&state.db, &payload.mode)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({
+        "mode": mode,
+        "per_user": mode == crate::services::library_scope::MODE_PER_USER,
+    })))
+}

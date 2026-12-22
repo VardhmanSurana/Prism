@@ -2597,6 +2597,7 @@ mod server_enhancement_tests {
         ) -> serde_json::Value {
             crate::routes::utilities::fused_search(
                 State(state),
+                crate::routes::auth::OptPrincipal(None),
                 Query(crate::routes::utilities::FusedSearchQuery {
                     q: q.map(str::to_string),
                     limit: Some(limit),
@@ -6102,9 +6103,11 @@ mod multi_master_sync_tests {
         let entity = sync::entity_id_for("vaulted-photo");
 
         // A field recorded before the photo was locked is a normal record.
-        sync::record_local(&pool, "laptop", "photo", &entity, "caption", "\"mine\"", false)
-            .await
-            .unwrap();
+        sync::record_local(
+            &pool, "laptop", "photo", &entity, "caption", "\"mine\"", false,
+        )
+        .await
+        .unwrap();
         assert_eq!(sync::changes_since(&pool, 0, 10).await.unwrap().len(), 1);
 
         // Locking it puts it out of sync's reach: the feed no longer carries it
@@ -6149,7 +6152,10 @@ mod multi_master_sync_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(caption, None, "a vaulted photo must not take a peer's value");
+        assert_eq!(
+            caption, None,
+            "a vaulted photo must not take a peer's value"
+        );
     }
 
     #[tokio::test]
@@ -6162,9 +6168,11 @@ mod multi_master_sync_tests {
         )
         .await;
         let entity = sync::entity_id_for("purge-me");
-        sync::record_local(&pool, "laptop", "photo", &entity, "caption", "\"gone\"", false)
-            .await
-            .unwrap();
+        sync::record_local(
+            &pool, "laptop", "photo", &entity, "caption", "\"gone\"", false,
+        )
+        .await
+        .unwrap();
         assert_eq!(sync::changes_since(&pool, 0, 10).await.unwrap().len(), 1);
 
         sync::purge_entity(&pool, sync::ENTITY_PHOTO, &entity)

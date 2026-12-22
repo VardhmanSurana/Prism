@@ -418,6 +418,7 @@ pub async fn upload_photo(
 /// upload_blob - Performs upload blob.
 pub async fn upload_blob(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     mut multipart: axum::extract::Multipart,
 ) -> Result<Json<Photo>, (StatusCode, String)> {
     let mut file_bytes: Option<Bytes> = None;
@@ -538,6 +539,8 @@ pub async fn upload_blob(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let id = crate::db::last_insert_id(&id_result);
+    // Per-user libraries: the importer owns the photo. Shared mode is a no-op.
+    let _ = crate::services::library_scope::assign_owner(&state.db, id, principal.as_ref()).await;
 
     crate::services::motion_photo::process_motion_and_live_photo(
         &state.db,
@@ -719,6 +722,7 @@ pub struct ImportUrlPayload {
 /// import_from_url - Downloads media from a web URL and ingests it into the library.
 pub async fn import_from_url(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     Json(payload): Json<ImportUrlPayload>,
 ) -> Result<Json<Photo>, (StatusCode, String)> {
     let raw_url = payload.url.trim();
@@ -872,6 +876,8 @@ pub async fn import_from_url(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let id = crate::db::last_insert_id(&id_result);
+    // Per-user libraries: the importer owns the photo. Shared mode is a no-op.
+    let _ = crate::services::library_scope::assign_owner(&state.db, id, principal.as_ref()).await;
 
     crate::services::motion_photo::process_motion_and_live_photo(
         &state.db,

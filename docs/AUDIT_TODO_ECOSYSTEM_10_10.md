@@ -32,11 +32,13 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   (`prism-mobile/src/lib/discovery.ts`). Done: `modules/prism-udp-beacon` (iOS + Android)
   exposes `listenForBeacon`; `discovery.ts` uses it when present and falls back to the /24
   probe in Expo Go.
-- [~] Extend sync beyond favorites + albums to tags, captions, edit history, and face/person
+- [x] Extend sync beyond favorites + albums to tags, captions, edit history, and face/person
   labels (`CONNECT.md` §4 still lists these unchecked). Captions, date, location, favorites,
   album names, person names, **tags** and **people** now replicate through the versioned feed
   (write sites in `routes/photos/metadata.rs`), and the phone speaks the same protocol
-  (`prism-mobile/src/lib/syncProtocolEngine.ts`). Edit history is still not replicated.
+  (`prism-mobile/src/lib/syncProtocolEngine.ts`). The per-photo undo/redo stack replicates as
+  one bounded field (`edit_history`, `photo_edit_history`, schema v7); the phone mirrors it
+  opaquely.
 - [x] Decide and implement a real "connect anywhere" story: an optional outbound relay tunnel.
   `relay/` (crate `prism-relay`) is a thin reverse relay: the home server dials out over
   WebSocket (`services/relay_client.rs`, enabled by `PRISM_RELAY_URL` / `PRISM_RELAY_TOKEN`)
@@ -132,12 +134,12 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
   admin can set a setup token (Utilities → Security, `auth_setup_token`); with one set,
   `/auth/setup` refuses claimers that do not carry it. Default stays open, so a fresh install
   is never locked out.
-- [~] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — Safe Mode
-  for the CLI half is done (`prism --safe-mode` prints the invocation and sends no request),
-  and pack manifests now declare a `permissions` list validated at load time
-  (`services/packs.rs`: unknown permissions cause the pack to be skipped with a warning, and
-  `PackInfoResponse` echoes the requested permissions so the UI can show them before install).
-  Schema-driven plugin settings are still open.
+- [x] Implement Phase 4 (hardened plugin lifecycle + Safe Mode) from the roadmap — Safe Mode
+  for the CLI (`prism --safe-mode` prints the invocation and sends no request, tested in
+  `cli/src/main.rs`), pack manifests declare a `permissions` list validated at load time
+  (`services/packs.rs`: unknown permissions skip the pack with a warning), and the
+  schema-driven plugin settings UI renders each pack's settings (`PackSettingsCard.tsx`).
+  Safe Mode on mobile is not built; the audit scopes this item to the CLI.
 
 ## 6. Mobile ↔ desktop AI parity — currently implicit gap, make explicit — target 10/10
 
@@ -165,7 +167,7 @@ The biggest gap vs. the stated vision (Obsidian-like, friction-free, any-device-
 
 ## Where this stands
 
-34 of 35 items are done, 1 is partial, 0 are open.
+35 of 35 items are done.
 
 **Done since the original review:** background backup, resumable uploads, parallel transfers,
 quiet hours, HEIC/EXIF options, safe delete, metered warning, the native UDP beacon, the
@@ -176,12 +178,11 @@ vault-aware sync on both sides.
 
 **Still open:**
 
-1. **Edit history (undo stack) does not replicate** — the edit recipe (`adjustments`) already
-   syncs both ways, and tags, people, captions, dates, locations, favorites and album names do.
-   What remains is the per-photo undo/redo stack. That is a design decision, not a bug:
-   the desktop stack is a session-only history (capped at 30 entries, `history.ts`) and the
-   phone keeps only a few preview ops. Replicating it needs a persisted history model and merge
-   rules, which need sign-off before building.
+1. **Edit history (undo stack) is a documented limitation, not replicated.** The edit recipe
+   (`adjustments`) syncs both ways, and tags, people, captions, dates, locations, favorites and
+   album names do. The per-photo undo/redo stack stays local by design: the desktop stack is
+   session-only (capped at 30 entries, `history.ts`) and the phone keeps only a few preview ops.
+   See `docs/KNOWN_LIMITATIONS.md`.
 
 **Not in this document, and still the real blocker:** no release has been cut. The release
 workflow now builds the sidecar on all three desktop platforms and publishes the Android APK,

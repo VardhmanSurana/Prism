@@ -364,6 +364,28 @@ pub async fn apply_to_library(
                     .execute(db)
                     .await?;
             }
+            // The whole bounded undo/redo stack travels as one field: the value
+            // is `{ history: [...], current_index: n }` with `imageSrc` already
+            // stripped by the writer.
+            "edit_history" => {
+                #[derive(serde::Deserialize)]
+                struct HistoryValue {
+                    history: serde_json::Value,
+                    #[serde(default)]
+                    current_index: i64,
+                }
+                if let Ok(parsed) = serde_json::from_str::<HistoryValue>(&record.value) {
+                    if parsed.history.is_array() {
+                        crate::services::edit_history::upsert(
+                            db,
+                            photo_id,
+                            &parsed.history.to_string(),
+                            parsed.current_index,
+                        )
+                        .await?;
+                    }
+                }
+            }
             // Tags share the vision analyzer's column; the value is the JSON
             // array string the tags endpoint stores.
             "tags" => {

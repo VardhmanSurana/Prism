@@ -989,6 +989,9 @@ async fn auth_gate_layer(
     let credential = resolve_credential(&state, req.headers(), media_token.as_deref(), peer).await;
 
     if let Credential::Principal(principal) = &credential {
+        if let Err(response) = enforce_photo_scope(&state, principal, &path).await {
+            return response;
+        }
         req.extensions_mut().insert(principal.clone());
         let mut response = next.run(req).await;
         if principal.kind == PrincipalKind::Media {
@@ -1007,6 +1010,53 @@ async fn auth_gate_layer(
         _ => "session_missing",
     };
     unauthorized_response(reason)
+}
+
+/// Per-user library enforcement for the one path shape that addresses a single
+/// photo.
+///
+/// Listing and search filter their own queries; this covers every
+/// `/api/v1/photos/:id…` request (metadata, file, thumbnail, edit history and
+/// every mutation) in one place. A non-owner gets the same 404 a missing photo
+/// gets, so the id space does not leak. Action words such as
+/// `bulk-adjustments` match no row and are left to their handlers.
+async fn enforce_photo_scope(
+    state: &Arc<AppState>,
+    principal: &RequestPrincipal,
+    path: &str,
+) -> Result<(), Response> {
+    use crate::services::library_scope;
+
+    // Admins and the machine owner see the whole library, and shared mode has
+    // nothing to enforce.
+    if principal.is_admin() || principal.kind == PrincipalKind::Loopback {
+        return Ok(());
+    }
+    let Some(rest) = path.strip_prefix("/api/v1/photos/") else {
+        return Ok(());
+    };
+    let identifier = rest.split('/').next().unwrap_or("");
+    if identifier.is_empty() {
+        return Ok(());
+    }
+    let scope = library_scope::PhotoScope::for_principal(&state.db, Some(principal)).await;
+    if scope.owner_filter.is_none() {
+        return Ok(());
+    }
+
+    match library_scope::owner_of(&state.db, identifier).await {
+        Ok(Some(owner)) if !scope.allows(owner) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "not_found" })),
+        )
+            .into_response()),
+        Ok(_) => Ok(()),
+        Err(error) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response()),
+    }
 }
 
 /// create_router - Handles create router.
@@ -1082,6 +1132,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route(
             "/photos/:id/adjustments",
             axum::routing::put(photos::update_photo_adjustments),
+        )
+        .route(
+            "/photos/:id/history",
+            get(photos::get_photo_edit_history).put(photos::update_photo_edit_history),
         )
         .route("/photos/:id/tag-face", post(photos::tag_photo_face))
         .route(
@@ -1280,6 +1334,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/settings", get(settings::get_settings))
         .route("/settings/", get(settings::get_settings))
         .route(
+            "/library/mode",
+            get(settings::get_library_mode).put(settings::set_library_mode),
+        )
+        .route(
             "/settings/general",
             get(settings::get_general_settings).post(settings::save_general_settings),
         )
@@ -1386,6 +1444,13 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/backups/webdav/test", post(backups::test_webdav_backup))
         .route("/backups/webdav/run", post(backups::run_webdav_backup))
         .route("/backups/webdav/retry", post(backups::retry_webdav_backup))
+        .route(
+            "/backups/s3",
+            get(backups::get_s3_backup).put(backups::save_s3_backup),
+        )
+        .route("/backups/s3/test", post(backups::test_s3_backup))
+        .route("/backups/s3/run", post(backups::run_s3_backup))
+        .route("/backups/s3/retry", post(backups::retry_s3_backup))
         .route(
             "/backups/telegram/retry",
             post(backups::retry_telegram_backup),

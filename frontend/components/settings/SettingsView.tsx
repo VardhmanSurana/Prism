@@ -32,6 +32,7 @@ import { MemorySettings } from './MemorySettings';
 import { BackupSettings } from './BackupSettings';
 import { SyncConflictsCard } from './SyncConflictsCard';
 import { WebdavBackupSettings } from './WebdavBackupSettings';
+import { S3BackupSettings } from './S3BackupSettings';
 import { PackSettingsCard } from './PackSettingsCard';
 import { EmbeddingEngineCard } from './EmbeddingEngineCard';
 import { Dropdown } from '../ui/Dropdown';
@@ -385,6 +386,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <BackupSettings />
                   <WebdavBackupSettings />
+                  <S3BackupSettings />
                   <SyncConflictsCard />
                   <PackSettingsCard packId="background-removal" />
                 </div>

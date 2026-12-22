@@ -5,7 +5,8 @@
  */
 
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { HistoryEntry, HistoryActionType, appendBoundedHistory, createHistoryEntry } from '../history';
+import { API_BASE } from '@/constants';
+import { HistoryEntry, HistoryActionType, appendBoundedHistory, createHistoryEntry, serializeHistory } from '../history';
 import { recomputeActiveEditorState } from '../historyUtils';
 import { Adjustments, DEFAULT_ADJUSTMENTS } from '../filterEngine';
 import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/types';
@@ -63,6 +64,12 @@ export const useEditingHistory = ({
 
   const isRestoringHistory = useRef(false);
   const createdUrlRef = useRef<string | null>(null);
+  /** Set by the loader when it restored a stored stack; skips one save. */
+  const skipNextHistorySave = useRef(false);
+  /** Serialized payload of the last successful save, to avoid write loops. */
+  const lastSavedHistoryRef = useRef<string>('');
+  /** Photo the last save belonged to, so switching photos always saves. */
+  const savedPhotoIdRef = useRef<number | null>(null);
 
   const stateRef = useRef({
     currentImageSrc,
@@ -192,16 +199,58 @@ export const useEditingHistory = ({
     setCurrentImageSrc,
     setAdjustments,
     setCustomVariables,
+    setTotalRotation,
+    setStraightenAngle,
+    setFlipH,
+    setFlipV,
     setAnnotations,
     setAnnotationsHistoryPast,
     setAnnotationsHistoryFuture,
     isRestoringHistory,
+    skipNextHistorySave,
     previousAdjustmentsRef,
     previousRotationRef,
     previousStraightenRef,
     previousFlipHRef,
     previousFlipVRef,
   });
+
+  // Persist the bounded undo/redo stack so reopening a photo keeps its
+  // timeline. Debounced: a slider drag produces many entries, and only the
+  // settled stack is worth a request. `imageSrc` never reaches the server.
+  useEffect(() => {
+    const numericPhotoId = photoId !== undefined && photoId !== null && String(photoId) !== ''
+      ? Number(photoId)
+      : NaN;
+    if (!Number.isFinite(numericPhotoId) || history.length === 0) return;
+
+    if (savedPhotoIdRef.current !== numericPhotoId) {
+      savedPhotoIdRef.current = numericPhotoId;
+      lastSavedHistoryRef.current = '';
+    }
+
+    const payload = serializeHistory(history, currentHistoryIndex);
+    const fingerprint = JSON.stringify(payload);
+    if (fingerprint === lastSavedHistoryRef.current) return;
+    if (skipNextHistorySave.current) {
+      skipNextHistorySave.current = false;
+      lastSavedHistoryRef.current = fingerprint;
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      lastSavedHistoryRef.current = fingerprint;
+      void fetch(`${API_BASE}/api/v1/photos/${numericPhotoId}/history`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: fingerprint,
+      }).catch(error => {
+        console.error('[useEditingHistory] Failed to save edit history:', error);
+      });
+    }, 1200);
+
+    return () => clearTimeout(timer);
+  }, [history, currentHistoryIndex, photoId]);
 
   // Track adjustments and changes
   useEffect(() => {

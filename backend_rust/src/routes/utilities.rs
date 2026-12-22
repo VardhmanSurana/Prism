@@ -400,6 +400,7 @@ fn semantic_max_distance() -> f32 {
 /// (`prism search` with no argument). Vaulted and trashed photos are excluded.
 pub async fn fused_search(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     Query(mut params): Query<FusedSearchQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let limit = params.limit.unwrap_or(50).clamp(1, 200);
@@ -411,16 +412,30 @@ pub async fn fused_search(
         .map(|q| q.trim().to_string())
         .filter(|t| !t.is_empty())
     else {
-        let photos = sqlx::query_as::<_, Photo>(&format!(
-            "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0 \
-             ORDER BY date_taken DESC, id DESC LIMIT ? OFFSET ?",
+        // Per-user libraries: shared photos plus the caller's own.
+        let scope = crate::services::library_scope::PhotoScope::for_principal(
+            &state.db,
+            principal.as_ref(),
+        )
+        .await;
+        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+            "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0",
             crate::models::PHOTO_LIST_COLUMNS
-        ))
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        ));
+        if let Some(user_id) = scope.owner_filter {
+            qb.push(" AND (owner_id IS NULL OR owner_id = ")
+                .push_bind(user_id)
+                .push(")");
+        }
+        qb.push(" ORDER BY date_taken DESC, id DESC LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
+        let photos = qb
+            .build_query_as::<Photo>()
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         return Ok(Json(json!({ "results": photos, "total": photos.len() })));
     };
 
@@ -553,6 +568,15 @@ pub async fn fused_search(
         sep = ",";
     }
     qb.push(")");
+    // Both legs are ranked first; this drops ids the caller may not see.
+    let scope =
+        crate::services::library_scope::PhotoScope::for_principal(&state.db, principal.as_ref())
+            .await;
+    if let Some(user_id) = scope.owner_filter {
+        qb.push(" AND (owner_id IS NULL OR owner_id = ")
+            .push_bind(user_id)
+            .push(")");
+    }
     let mut photos = qb
         .build_query_as::<Photo>()
         .fetch_all(&state.db)
