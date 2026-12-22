@@ -39,7 +39,9 @@ manual setup, and a few features that exist in the API but not yet in a UI.
 | Mobile offline album download | **Works** | Resumable Range downloads with storage check and cancellation; large albums still need real-device QA. |
 | Mobile server trash | **Works** | List, restore, confirm-purge; 30-day auto-purge follows server policy. |
 | Mobile video trim / re-encode | **Partial** | Native AVFoundation / Media3 modules implemented (`prism-video-trim`); Expo Go falls back to poster-frame save. Media3 1.4.1 approximates speed by shortening the kept range rather than a true speed effect. Needs on-device verification. |
-| Mobile release path | **Not ready** | No git remote, no EAS build workflow, no published APK. |
+| Two-way desktop-to-desktop media sync | **Works (API)** | `POST /api/v1/lan/peers/:peer_id/sync` pulls and pushes media with SHA-256 dedupe over `/api/v1/lan/*`; requires a shared `lan_sync_pin` and private/loopback peer IP. No dedicated UI button yet (EasyShare push is in ShareModal). |
+| WAN relay tunnel | **Off by default** | Two-secret design: relay token + E2E secret never sent to the relay; AES-256-GCM frames, streamed responses, no loopback-trust bypass. No public relay host or remote client UI yet. |
+| Mobile release path | **Prepared, not published** | `prism-mobile` has a git remote, CI and an EAS `release.yml`; requires `EXPO_TOKEN` and a real-device pass before attaching a signed APK to a tag. |
 
 ## Known limitations & sharp edges
 
@@ -50,12 +52,32 @@ manual setup, and a few features that exist in the API but not yet in a UI.
    GPU acceleration depends on the host and is not guaranteed.
 3. **Security perimeter.** Loopback trust is a convenience for the desktop
    owner; disable it before exposing the server beyond your own machine. Use
-   TLS/relay or a trusted VPN over untrusted networks.
+   TLS/relay or a trusted VPN over untrusted networks. Relayed requests are
+   explicitly denied loopback rights, but a compromised relay can still replay
+   captured frames or deny service.
 4. **Mobile native modules are source-complete, device-unverified.** The Swift
-   and Kotlin code for TLS pinning, UDP beacon, mDNS and video trim has not
-   been compiled or exercised on physical devices in this environment.
+   and Kotlin code for TLS pinning, UDP beacon, mDNS, video trim and Android
+   Argon2id has not been compiled or exercised on physical devices in this
+   environment. On iOS the vault KDF falls back to pure-JS Argon2id.
 5. **Release signing.** Android/iOS signing credentials and EAS accounts are
    maintainer-managed; CI will not produce signed mobile builds until configured.
+
+## 0.1.0 feature freeze & acceptance gates
+
+Do not add new pillars until each of the four supported ways of using Prism
+works end to end for a non-technical user:
+
+1. **Desktop only** — install, first-boot setup code, import, edit, vault, auto-update.
+2. **Browser only** — `prism-server` container from a published registry, sign-in, LAN QR.
+3. **Server + desktop + phone** — pair over LAN, two-way metadata sync, media backup, vault.
+4. **Fully connected** — two-way desktop-to-desktop media sync plus an optional
+   self-hosted encrypted relay for off-LAN access.
+
+Before tagging `v0.1.0`, run the device-verification pass on a real Android and
+a real iOS device: pairing/mDNS, TLS pinning, background backup, vault create
+and unlock (including the native Android Argon2id module), video trim, and
+offline album download. Note any failure in this table rather than shipping it
+as "Works".
 
 ## Where to go next
 
