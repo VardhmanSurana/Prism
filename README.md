@@ -132,7 +132,7 @@ Full non-linear multi-track video editing engine:
 
 | Document | Description |
 |----------|-------------|
-| [Ecosystem Guide](docs/ECOSYSTEM.md) | Overarching guide to the Prism platform topology, subsystems, and P2P mesh |
+| [Ecosystem Guide](docs/ECOSYSTEM.md) | Overarching guide to the Prism platform topology, all ten pillars (including the mobile companion app and the WAN relay), the four supported usage modes, and the P2P mesh |
 | [Product Coherence Roadmap](docs/PRODUCT_COHERENCE_ROADMAP.md) | Blueprint for turning the ecosystem into one unified, approachable product |
 | [Architecture](docs/ARCHITECTURE.md) | Technical architecture, component layout, and data flow |
 | [CLI Reference](docs/CLI.md) | Command-line interface and scripting |

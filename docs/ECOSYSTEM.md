@@ -1,8 +1,8 @@
 # Prism Ecosystem Guide
 
-The **Prism Ecosystem** is a privacy-first, local-only media management, creative editing, and intelligence platform. It seamlessly unifies desktop applications, local web surfaces, peer-to-peer local network sharing, headless automation, and in-process deep learning into a coherent, zero-cloud architecture.
+The **Prism Ecosystem** is a privacy-first, local-only media management, creative editing, and intelligence platform. It seamlessly unifies desktop applications, local web surfaces, a native mobile companion, peer-to-peer local network sharing, WAN-reachable remote access, headless automation, and in-process deep learning into a coherent, zero-cloud architecture.
 
-This document serves as the overarching guide to how the distinct components of the Prism ecosystem operate, communicate, and scale together.
+This document serves as the overarching guide to how the distinct components of the Prism ecosystem — spanning both the `prism-desktop-server` and `prism-mobile` repositories — operate, communicate, and scale together, and to the usage topologies that ecosystem is designed to support.
 
 ---
 
@@ -13,9 +13,10 @@ This document serves as the overarching guide to how the distinct components of 
 </p>
 
 1. **Local-First & Sovereign**: Core media processing, computer vision inference, and storage require zero cloud services and run completely offline. No external analytics or telemetry phoning home. Optional neural model downloads, software updates, and plugin installations contact external registries only upon explicit user request.
-2. **Poly-Surface Experience**: One unified Rust backend powers native desktop shells (Tauri v2), desktop and mobile browser clients (React 18 + Vite), headless command-line automation (Rust CLI), and standalone mobile-scannable web portals (`/share/:token`).
-3. **Decentralized LAN Collaboration**: Devices discover each other over local Wi-Fi/Ethernet using UDP beacons (port `8272`), enabling instant AirDrop-style media transfers (EasyShare) and PIN-authenticated differential library synchronization without internet access. Note: Discovery identifies potential peers on the subnet; direct pushes and pairing require user authorization.
-4. **In-Process Deep Learning**: Machine learning is treated as a first-class local capability. Neural networks (SigLIP2, ArcFace, SCRFD, LaMa, SegFormer, PP-OCRv4) execute directly in-process via ONNX Runtime without remote API latency or cost.
+2. **Poly-Surface Experience**: One unified Rust backend powers native desktop shells (Tauri v2), desktop and mobile browser clients (React 18 + Vite), a native mobile companion app (Expo/React Native, `prism-mobile`), headless command-line automation (Rust CLI), and standalone mobile-scannable web portals (`/share/:token`).
+3. **Decentralized LAN Collaboration**: Devices discover each other over local Wi-Fi/Ethernet using mDNS/Bonjour (`_prism._tcp`) and UDP beacons (port `8272`), enabling instant AirDrop-style media transfers (EasyShare) and PIN-authenticated differential library synchronization without internet access. Note: Discovery identifies potential peers on the subnet; direct pushes and pairing require user authorization.
+4. **Reachable Beyond the LAN, On Your Terms**: A home server is not confined to its subnet. The WAN relay (`relay/`) lets a server dial out to a tunnel endpoint so phones and browsers off-network can still reach it without an open inbound port — the relay forwards opaque, authenticated frames and never sees decrypted media or vault contents.
+5. **In-Process Deep Learning**: Machine learning is treated as a first-class local capability. Neural networks (SigLIP2, ArcFace, SCRFD, LaMa, SegFormer, PP-OCRv4) execute directly in-process via ONNX Runtime without remote API latency or cost.
 
 ---
 
@@ -29,7 +30,22 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
 
 ---
 
-## 3. The Eight Core Pillars of the Ecosystem
+## 3. Supported Usage Topologies
+
+Prism's ecosystem is designed so each of the following is a complete, self-sufficient way to use it — not a degraded fallback while waiting to "graduate" to the others. A user picks one, or combines all four, and nothing about the install changes underneath them:
+
+| Topology | What runs | What you get |
+|---|---|---|
+| **Desktop-only** | The Tauri shell + bundled Rust backend + SQLite, on one machine. No server, no phone. | The full gallery, editor, NLE, AI search/face/OCR, maps and memories — entirely offline, zero network dependency. |
+| **Mobile-only** | `prism-mobile` (Expo app) on a phone, with its own SQLite index, importer, editor, vault, and on-device AI. | A complete gallery without ever pairing to a server — "Local-first. Everything works offline; the server is an optional bridge, never a requirement" (`prism-mobile/README.md`). |
+| **Server-only (headless)** | `prism-server` (Docker) on a NAS/home server/VPS, reached from any browser — no app install on the client. | A self-hosted library any device on the network (or, via the relay, off it) can browse and upload to from a plain browser tab. |
+| **Fully connected** | Desktop (or server) as the hub; mobile and other browsers pair to it over LAN discovery, WAN relay, or a QR code. | Two-way sync of albums/favorites/tags with per-field conflict resolution, phone-to-server backup/restore, AI offload in either direction, and EasyShare transfers between any two LAN peers. |
+
+Each topology is backed by a real, separate pillar below (desktop shell, mobile app, headless server) rather than one app with optional modes bolted on — this is what lets someone start on just a phone or just a NAS and add the other surfaces later without migrating data or re-architecting anything.
+
+---
+
+## 4. The Ten Core Pillars of the Ecosystem
 
 ### Pillar 1: The Tauri v2 Desktop Shell
 - **Directory**: `frontend/src-tauri/`
@@ -74,9 +90,9 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
   - **Object Inpainting (`inpaint.rs`)**: LaMa neural diffusion model for non-destructive object erasure and defect correction.
 
 ### Pillar 5: Local Network & Peer-to-Peer Mesh (EasyShare & Remote Server Pairing)
-- **Directory**: `backend_rust/src/services/lan_beacon.rs`, `backend_rust/src/routes/lan_sync.rs`, `frontend/components/network/ServerConnectionModal.tsx`
+- **Directory**: `backend_rust/src/services/lan_beacon.rs`, `backend_rust/src/services/mdns.rs`, `backend_rust/src/routes/lan_sync.rs`, `frontend/components/network/ServerConnectionModal.tsx`
 - **Protocol Details**:
-  - **Discovery**: UDP broadcast on port `8272` emitting periodic heartbeats (`255.255.255.255:8272`). Discovery establishes subnet visibility, not automated trust.
+  - **Discovery**: mDNS/DNS-SD (`_prism._tcp.local.`) plus UDP broadcast on port `8272` emitting periodic heartbeats (`255.255.255.255:8272`), plus a `/24` probe fallback. Discovery establishes subnet visibility, not automated trust.
   - **Unified Desktop / Remote Identity**: Zero-config "Use this device" default, or "Connect to my Prism" discovering LAN servers and pairing without manual database or port entry.
   - **Liveness Cache**: Thread-safe peer cache pruning nodes absent for over 10 seconds.
   - **EasyShare Push**: One-click direct multipart HTTP transmission sending media binaries to `/api/v1/photos/upload` on target peers upon user initiation.
@@ -103,28 +119,46 @@ The diagram below illustrates how all entities within the Prism ecosystem interc
 ### Pillar 8: Automation CLI & Headless Deployment
 - **Directory**: `cli/`, `prism-server/docker-compose.yml`
 - **Native Rust CLI (`cli/src/main.rs`)**:
-  - Direct terminal client for querying libraries, checking server health, managing plugins, and running batch imports.
+  - Direct terminal client for querying libraries, checking server health, managing plugins, running batch imports, and checking for a newer release (`prism update`).
   - Formatted terminal table outputs and machine-readable `--json` flags for pipeline scripting.
 - **Dockerized Server (`prism-server`)**:
-  - Headless container image bundling the Rust backend and static frontend build for deployment on home servers, Unraid, and NAS hardware.
+  - Headless container image bundling the Rust backend and static frontend build for deployment on home servers, Unraid, and NAS hardware, published to `ghcr.io/vardhmansurana/prism-server` on every tagged release.
+
+### Pillar 9: The Mobile Companion App (`prism-mobile`)
+- **Directory**: `../prism-mobile/` (separate repository, cloned alongside `prism-desktop-server`)
+- **Tech Stack**: Expo (SDK 58), Expo Router, TypeScript, local SQLite (`prism.db`) as the on-device source of truth.
+- **Role**: A standalone gallery first, a server bridge second — "the server is an optional bridge, never a requirement." It is a full pillar of the ecosystem in its own right, not a thin remote control for the desktop app.
+- **Key Capabilities**:
+  - On-device import, albums, search (text, semantic embeddings, OCR, face clustering), and a built-in editor/collage toolkit — all functional with no server at all.
+  - An encrypted `PRISMVA2` vault (Argon2id-wrapped data key, XChaCha20-Poly1305 streaming encryption) independent of the desktop's vault.
+  - A multi-master sync protocol (`src/lib/syncProtocolEngine.ts`) using per-field version vectors, so the phone and the server can each make independent edits without one silently overwriting the other — a materially more robust design than simple last-writer-wins.
+  - Resumable, parallel, chunked backup/restore against the server's upload-session protocol, AI offload (choose phone or server per feature), and server trash/sharing management.
+- **Discovery & pairing**: shares the same mDNS/UDP-beacon/`/24`-probe discovery as Pillar 5, plus QR-code pairing (`prism://pair?url=…&token=…`) and TLS certificate pinning for HTTPS servers.
+
+### Pillar 10: The WAN Relay — Connect From Anywhere
+- **Directory**: `relay/` (separate Rust/Axum crate, `relay/src/main.rs`)
+- **Role**: A thin reverse tunnel so a home server behind NAT is reachable from the internet with **no inbound port opened** on the home network — the piece that turns "LAN mesh" into "connect everything, anywhere," not just on one subnet.
+- **Protocol**: The home server dials out and holds a WebSocket open to the relay; a remote client (phone off-Wi-Fi, a browser anywhere) reaches the server through `/relay/<device>/<path>`, and the relay turns that into a JSON request/response frame relayed verbatim to the home server and back.
+- **Trust boundary**: The relay authenticates the home server with a shared `PRISM_RELAY_TOKEN`; it forwards opaque, already-encrypted-in-transit frames and never stores media or sees a decrypted vault item — it is a tunnel, not a copy of your library.
 
 ---
 
-## 4. Ecosystem Communication Protocols
+## 5. Ecosystem Communication Protocols
 
-The Prism ecosystem relies on five explicit communication protocols:
+The Prism ecosystem relies on six explicit communication protocols:
 
 | Protocol | Transport | Endpoints / Ports | Purpose |
 |---|---|---|---|
 | **REST API** | HTTP/1.1 (JSON) | `127.0.0.1:8269/api/v1/*` | Photo CRUD, search, album grouping, share generation, settings |
 | **Server-Sent Events** | HTTP Streaming | `/api/v1/settings/events`, `/api/v1/telemetry/stream` | Real-time settings/background progress and telemetry event streaming |
-| **UDP LAN Beacon** | UDP Broadcast | Port `8272` (`255.255.255.255`) | Decentralized zero-config peer discovery and heartbeat presence |
+| **mDNS / UDP LAN Beacon** | mDNS (`_prism._tcp.local.`) + UDP Broadcast | Port `8272` (`255.255.255.255`) | Decentralized zero-config peer discovery and heartbeat presence |
 | **P2P Push Streaming** | HTTP/1.1 Multipart | `http://<peer_ip>:8269/api/v1/lan/push-to-peer` | High-speed direct media transfer between devices (EasyShare) |
+| **WAN Relay Tunnel** | WebSocket (JSON frames) | Relay-hosted, home server dials out | Reaches a home server from off the LAN without an inbound port (`relay/`) |
 | **Native Shell IPC** | Tauri IPC Bridge | `window.__TAURI__.invoke` | File system operations, native dialogs, window controls |
 
 ---
 
-## 5. End-to-End Data Lifecycle in the Ecosystem
+## 6. End-to-End Data Lifecycle in the Ecosystem
 
 ### A. Media Ingestion Flow
 
@@ -140,31 +174,41 @@ The Prism ecosystem relies on five explicit communication protocols:
 
 ---
 
-## 6. Repository & Workspace Map
+## 7. Repository & Workspace Map
+
+Prism is one folder, two Git repositories, cloned side by side (see the root [`README.md`](../README.md)):
 
 ```
 Prism/
-├── frontend/            React 18 + TS + Vite SPA (index.tsx, App.tsx at root; components/, services/, store/)
-│   └── src-tauri/       Tauri v2 desktop shell (own lockfile)
-├── backend_rust/        Axum + sqlx SQLite backend (prism-backend-rust, own Cargo workspace)
-├── cli/                 prism-cli terminal client (separate crate)
-├── prism-server/        Docker deployment (docker-compose.yml)
-├── docs/                Ecosystem, specification, architecture and feature docs
-├── map/                 ICM system map of Prism nouns/verbs and change impact
-├── scripts/             Build, release and maintenance scripts
-├── run-web.sh           Runs backend (:8269) + Vite (:3005)
-├── run-desktop.sh       Runs the Tauri desktop shell
-└── package.json         Root pnpm package (wrappers only)
+├── prism-desktop-server/      This repository
+│   ├── frontend/               React 18 + TS + Vite SPA (index.tsx, App.tsx at root; components/, services/, store/)
+│   │   └── src-tauri/          Tauri v2 desktop shell (own lockfile)
+│   ├── backend_rust/           Axum + sqlx SQLite backend (prism-backend-rust, own Cargo workspace)
+│   ├── cli/                    prism-cli terminal client (separate crate)
+│   ├── relay/                  WAN reverse-tunnel relay (separate crate, Pillar 10)
+│   ├── prism-server/           Docker deployment (docker-compose.yml, published to ghcr.io on tag)
+│   ├── docs/                   Ecosystem, specification, architecture and feature docs
+│   ├── map/                    ICM system map of Prism nouns/verbs and change impact
+│   ├── scripts/                Build, release and maintenance scripts
+│   ├── run-web.sh               Runs backend (:8269) + Vite (:3005)
+│   ├── run-desktop.sh           Runs the Tauri desktop shell
+│   └── package.json             Root pnpm package (wrappers only)
+└── prism-mobile/               Separate repository (Pillar 9): Expo/React Native companion app
+    ├── src/app/                 Routes (Expo Router): Gallery, Albums, Search, Server, viewer, editor, vault
+    ├── src/lib/                 db, importer, server client, sync protocol, crypto, discovery, backup/restore
+    ├── modules/                 Native modules: mDNS, UDP beacon, TLS pinning, video trim, Argon2
+    └── docs/                    ARCHITECTURE.md, FEATURES.md, CONNECT.md (server-bridge spec)
 ```
 
 ---
 
-## 7. Documentation Ecosystem Navigation Map
+## 8. Documentation Ecosystem Navigation Map
 
 | If you need information about... | Consult this document |
 |---|---|
-| **The complete high-level ecosystem overview** | **[ECOSYSTEM.md](ECOSYSTEM.md)** *(You are here)* |
+| **The complete high-level ecosystem overview, supported topologies, and all ten pillars** | **[ECOSYSTEM.md](ECOSYSTEM.md)** *(You are here)* |
 | **Product coherence, friction reduction & roadmap** | **[PRODUCT_COHERENCE_ROADMAP.md](PRODUCT_COHERENCE_ROADMAP.md)** |
+| **An honest, single-page "is this ready for you" status** | **[READINESS.md](READINESS.md)** |
 | **The exhaustive, 100% verified technical specification** | **[PRISM_MASTER_SPECIFICATION.md](PRISM_MASTER_SPECIFICATION.md)** |
 | **Backend services, middleware, and architectural design** | **[ARCHITECTURE.md](ARCHITECTURE.md)** |
 | **HTTP endpoints, request/response bodies, and status codes** | **[API.md](API.md)** |
@@ -175,3 +219,7 @@ Prism/
 | **Database schemas, SQLite WAL, FTS5, and migrations** | **[DATABASE.md](DATABASE.md)** |
 | **Argon2id locked vault, API auth, and privacy redaction** | **[SECURITY.md](SECURITY.md)** |
 | **Installing dependencies, building, and running tests** | **[SETUP.md](SETUP.md)** |
+| **Cutting a release, the update/upgrade pipeline, and rollback** | **[RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)** |
+| **The mobile app's own architecture (Pillar 9, in depth)** | **[../prism-mobile/docs/ARCHITECTURE.md](../../prism-mobile/docs/ARCHITECTURE.md)** |
+| **The phone ↔ server bridge: pairing, backup, sync, vault-over-the-wire** | **[../prism-mobile/docs/CONNECT.md](../../prism-mobile/docs/CONNECT.md)** |
+| **Mobile feature roadmap by area (gallery, albums, vault, search)** | **[../prism-mobile/docs/FEATURES.md](../../prism-mobile/docs/FEATURES.md)** |
