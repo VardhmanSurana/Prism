@@ -95,7 +95,8 @@ Each topology is backed by a real, separate pillar below (desktop shell, mobile 
   - **Discovery**: mDNS/DNS-SD (`_prism._tcp.local.`) plus UDP broadcast on port `8272` emitting periodic heartbeats (`255.255.255.255:8272`), plus a `/24` probe fallback. Discovery establishes subnet visibility, not automated trust.
   - **Unified Desktop / Remote Identity**: Zero-config "Use this device" default, or "Connect to my Prism" discovering LAN servers and pairing without manual database or port entry.
   - **Liveness Cache**: Thread-safe peer cache pruning nodes absent for over 10 seconds.
-  - **EasyShare Push**: One-click direct multipart HTTP transmission sending media binaries to `/api/v1/photos/upload` on target peers upon user initiation.
+  - **EasyShare Push**: One-click direct multipart HTTP transmission sending media binaries to `/api/v1/lan/receive` on target peers upon user initiation (content verified by SHA-256).
+  - **Two-way Desktop-to-Desktop Media Sync**: `POST /api/v1/lan/peers/:peer_id/sync` exchanges manifests (`GET /api/v1/lan/manifest`), pulls missing files from `/api/v1/lan/photos/:id/file` and pushes files the peer lacks to `/api/v1/lan/receive`. Deduplication uses `photos.content_sha256` so repeated syncs are idempotent. Peers authenticate with a shared `lan_sync_pin` in `x-prism-lan-pin` (scoped to `/api/v1/lan/*`), and target addresses are restricted to private/loopback IPs. Metadata (albums/favorites/tags) still syncs separately through the multi-master `/api/v1/sync/*` protocol.
   - **Ephemeral QR Links**: In-browser QR code generation pointing to the server's detected LAN IP address (`http://<LAN_IP>:8269/share/<token>`) for devices connected to the same Wi-Fi/Ethernet subnet, with automatic EXIF and GPS redaction.
 
 ### Pillar 6: Creative Suite & Non-Destructive Editing
@@ -157,7 +158,7 @@ The Prism ecosystem relies on six explicit communication protocols:
 | **REST API** | HTTP/1.1 (JSON) | `127.0.0.1:8269/api/v1/*` | Photo CRUD, search, album grouping, share generation, settings |
 | **Server-Sent Events** | HTTP Streaming | `/api/v1/settings/events`, `/api/v1/telemetry/stream` | Real-time settings/background progress and telemetry event streaming |
 | **mDNS / UDP LAN Beacon** | mDNS (`_prism._tcp.local.`) + UDP Broadcast | Port `8272` (`255.255.255.255`) | Decentralized zero-config peer discovery and heartbeat presence |
-| **P2P Push Streaming** | HTTP/1.1 Multipart | `http://<peer_ip>:8269/api/v1/lan/push-to-peer` | High-speed direct media transfer between devices (EasyShare) |
+| **P2P Media Sync** | HTTP/1.1 Multipart | `http://<peer_ip>:8269/api/v1/lan/{manifest,photos/:id/file,receive,sync}` | Two-way direct media transfer between desktop/server peers (EasyShare) |
 | **WAN Relay Tunnel** | WebSocket (JSON frames) | Relay-hosted, home server dials out | Reaches a home server from off the LAN without an inbound port (`relay/`) |
 | **Native Shell IPC** | Tauri IPC Bridge | `window.__TAURI__.invoke` | File system operations, native dialogs, window controls |
 

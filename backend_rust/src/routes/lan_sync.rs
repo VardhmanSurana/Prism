@@ -6,6 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -189,34 +190,84 @@ pub async fn handle_pair_request(
     })))
 }
 
-/// POST /api/v1/lan/peers/:peer_id/sync — Initiate a full metadata sync with a paired peer.
+/// Payload for bidirectional desktop-to-desktop media sync.
+#[derive(Deserialize, Default)]
+pub struct PeerSyncPayload {
+    pub peer_ip: Option<String>,
+    pub peer_port: Option<u16>,
+    pub photo_ids: Option<Vec<i64>>,
+}
+
+fn peer_base(payload: &PeerSyncPayload) -> Result<String, (StatusCode, String)> {
+    let ip: std::net::IpAddr = payload
+        .peer_ip
+        .as_deref()
+        .ok_or((StatusCode::BAD_REQUEST, "peer_ip is required".to_string()))?
+        .parse()
+        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid peer_ip".to_string()))?;
+    if !crate::services::lan_media_sync::is_lan_address(ip) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "peer_ip must be a private or loopback address".to_string(),
+        ));
+    }
+    let port = payload.peer_port.unwrap_or(8269);
+    Ok(format!("http://{ip}:{port}"))
+}
+
+async fn local_pin(state: &AppState) -> String {
+    // Only send a PIN header if this machine has one configured; never echo
+    // back an arbitrary PIN supplied by the caller.
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'lan_sync_pin'")
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// POST /api/v1/lan/peers/:peer_id/sync — Bidirectional media sync with a peer.
 pub async fn initiate_sync(
     State(state): State<Arc<AppState>>,
     Path(peer_id): Path<String>,
+    payload: Option<Json<PeerSyncPayload>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let peer_exists: Option<String> =
-        sqlx::query_scalar("SELECT status FROM sync_peers WHERE peer_id = ?")
-            .bind(&peer_id)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
-
-    let total_photos: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_locked = 0")
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
-
-    let sync_job_id = Uuid::new_v4().to_string();
-
+    let payload = payload.map(|p| p.0).unwrap_or_default();
+    let base = peer_base(&payload)?;
+    let pin = local_pin(&state).await;
+    let client = crate::services::lan_media_sync::http_client()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let manifest = crate::services::lan_media_sync::fetch_manifest(&client, &base, Some(&pin))
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let mut pull = crate::services::lan_media_sync::pull_from_peer(
+        &state,
+        &client,
+        &base,
+        Some(&pin),
+        payload.photo_ids.as_deref(),
+    )
+    .await;
+    let push = crate::services::lan_media_sync::push_missing_to_peer(
+        &state,
+        &client,
+        &base,
+        Some(&pin),
+        &manifest,
+    )
+    .await;
+    pull.imported += push.imported;
+    pull.pushed = push.pushed;
+    pull.skipped += push.skipped;
+    pull.errors.extend(push.errors);
     Ok(Json(json!({
-        "success": true,
+        "success": pull.errors.is_empty(),
         "peer_id": peer_id,
-        "peer_status": peer_exists.unwrap_or_else(|| "unpaired".to_string()),
-        "status": "initiated",
-        "sync_job_id": sync_job_id,
-        "total_photos_available": total_photos,
-        "message": "Delta sync calculation initialized"
+        "status": "completed",
+        "imported": pull.imported,
+        "pushed": pull.pushed,
+        "skipped": pull.skipped,
+        "errors": pull.errors
     })))
 }
 
@@ -238,36 +289,32 @@ pub async fn sync_status(
     })))
 }
 
-#[derive(Deserialize)]
-pub struct ImportRequest {
-    pub photo_ids: Option<Vec<i64>>,
-}
-
-/// POST /api/v1/lan/peers/:peer_id/import — Import photos from a paired peer.
+/// POST /api/v1/lan/peers/:peer_id/import — Pull missing media from a peer.
+/// When `photo_ids` is omitted, every photo the peer has that we lack is pulled.
 pub async fn import_from_peer(
     State(state): State<Arc<AppState>>,
     Path(peer_id): Path<String>,
-    Json(payload): Json<ImportRequest>,
+    Json(payload): Json<PeerSyncPayload>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let peer_status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM sync_peers WHERE peer_id = ?")
-            .bind(&peer_id)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
-
-    let photo_ids = payload.photo_ids.unwrap_or_default();
-    let count = photo_ids.len();
-
+    let base = peer_base(&payload)?;
+    let pin = local_pin(&state).await;
+    let client = crate::services::lan_media_sync::http_client()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let stats = crate::services::lan_media_sync::pull_from_peer(
+        &state,
+        &client,
+        &base,
+        Some(&pin),
+        payload.photo_ids.as_deref(),
+    )
+    .await;
     Ok(Json(json!({
-        "success": true,
+        "success": stats.errors.is_empty(),
         "peer_id": peer_id,
-        "peer_status": peer_status.unwrap_or_else(|| "unpaired".to_string()),
-        "status": "queued",
-        "requested_count": count,
-        "imported_count": count,
-        "queued_photos": photo_ids,
-        "message": format!("Queued {} photos for sync import", count)
+        "status": "completed",
+        "imported": stats.imported,
+        "skipped": stats.skipped,
+        "errors": stats.errors
     })))
 }
 
@@ -288,12 +335,13 @@ pub async fn get_manifest(
         updated_at: Option<chrono::DateTime<chrono::Utc>>,
         is_favorite: bool,
         file_size: Option<i64>,
+        content_sha256: Option<String>,
     }
 
     let items = sqlx::query_as::<_, ManifestItem>(
         r#"
         SELECT id, uuid, hash, filename, mime_type, date_taken, date, upload_date,
-               updated_at, is_favorite, file_size
+               updated_at, is_favorite, file_size, content_sha256
         FROM photos
         WHERE is_trash = 0 AND is_locked = 0
         ORDER BY id DESC
@@ -327,7 +375,8 @@ pub async fn get_manifest(
                 "date_taken": date_taken,
                 "updated_at": updated_at,
                 "is_favorite": item.is_favorite,
-                "file_size": item.file_size.unwrap_or(0)
+                "file_size": item.file_size.unwrap_or(0),
+                "content_sha256": item.content_sha256
             })
         })
         .collect();
@@ -418,8 +467,19 @@ pub async fn push_to_peer(
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    if let Ok(ip) = payload.peer_ip.parse::<std::net::IpAddr>() {
+        if !crate::services::lan_media_sync::is_lan_address(ip) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "peer_ip must be a private or loopback address".to_string(),
+            ));
+        }
+    } else {
+        return Err((StatusCode::BAD_REQUEST, "invalid peer_ip".to_string()));
+    }
+    let lan_pin = local_pin(&state).await;
     let target_url = format!(
-        "http://{}:{}/api/v1/photos/upload",
+        "http://{}:{}/api/v1/lan/receive",
         payload.peer_ip, payload.peer_port
     );
     let mut transferred = 0;
@@ -466,6 +526,7 @@ pub async fn push_to_peer(
             .first_or_octet_stream()
             .to_string();
 
+        let sha = hex::encode(Sha256::digest(&file_bytes));
         let part = match reqwest::multipart::Part::bytes(file_bytes)
             .file_name(filename)
             .mime_str(&mime)
@@ -477,9 +538,15 @@ pub async fn push_to_peer(
             }
         };
 
-        let form = reqwest::multipart::Form::new().part("file", part);
+        let form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("content_sha256", sha);
+        let mut request = client.post(&target_url).multipart(form);
+        if !lan_pin.is_empty() {
+            request = request.header("x-prism-lan-pin", &lan_pin);
+        }
 
-        match client.post(&target_url).multipart(form).send().await {
+        match request.send().await {
             Ok(resp) => {
                 if resp.status().is_success() {
                     transferred += 1;

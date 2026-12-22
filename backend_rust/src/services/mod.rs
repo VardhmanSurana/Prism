@@ -18,6 +18,7 @@ pub mod hardware;
 pub mod image_decode;
 pub mod inference_slot;
 pub mod inpaint;
+pub mod lan_media_sync;
 pub mod lan_beacon;
 pub mod mdns;
 pub mod library_scope;

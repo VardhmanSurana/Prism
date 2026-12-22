@@ -1834,10 +1834,20 @@ POST /api/v1/lan/peers/:peer_id/pair
 POST /api/v1/lan/pair/request
 ```
 
+Two desktop/server peers on the same LAN sync media bidirectionally. Set the
+same `lan_sync_pin` in `settings` on both machines and send it in
+`x-prism-lan-pin` on `/api/v1/lan/*` requests (the PIN grants access to LAN
+endpoints only). Target `peer_ip` values must be private or loopback addresses.
+Files are deduplicated by `content_sha256` and downloaded/uploads are verified.
+
 ### Initiate Sync
 ```http
 POST /api/v1/lan/peers/:peer_id/sync
+Content-Type: application/json
 ```
+Body: `{ "peer_ip": "192.168.1.42", "peer_port": 8269, "photo_ids"?: [1, 2] }`
+(`photo_ids` limits the pull; omitted means all missing photos). Returns
+`{ success, peer_id, status, imported, pushed, skipped, errors }`.
 
 ### Sync Status
 ```http
@@ -1847,12 +1857,17 @@ GET /api/v1/lan/sync/status
 ### Import From Peer
 ```http
 POST /api/v1/lan/peers/:peer_id/import
+Content-Type: application/json
 ```
+Body: `{ "peer_ip": "192.168.1.42", "peer_port": 8269, "photo_ids"?: [1, 2] }`.
+Returns `{ success, peer_id, status, imported, skipped, errors }`.
 
 ### Get Manifest
 ```http
 GET /api/v1/lan/manifest
 ```
+Returns `{ photos: [{ id, uuid, hash, content_sha256, filename, mime_type,
+date_taken, updated_at, is_favorite, file_size }], total_count }`.
 
 ### Get Photo Metadata From Peer
 ```http
@@ -1863,6 +1878,14 @@ GET /api/v1/lan/photos/:photo_id/metadata
 ```http
 GET /api/v1/lan/photos/:photo_id/file
 ```
+
+### Receive Photo From Peer
+```http
+POST /api/v1/lan/receive
+Content-Type: multipart/form-data
+```
+Multipart fields: `file` and optional `content_sha256` (verified against the
+received bytes). Duplicate content hashes are skipped.
 
 ## Stories Endpoints
 
@@ -2177,7 +2200,7 @@ GET /api/v1/lan/nearby
 ```
 
 ### Push Photos to Peer (EasyShare)
-Pushes media files directly from local storage to a discovered peer's upload endpoint over the local network.
+Pushes selected media files directly to a discovered peer's `/api/v1/lan/receive` endpoint over the local network, with SHA-256 verification and deduplication. Requires a LAN address and the shared `lan_sync_pin` if one is configured.
 
 ```http
 POST /api/v1/lan/push-to-peer
@@ -2198,9 +2221,8 @@ Content-Type: application/json
 {
   "success": true,
   "transferred_count": 3,
-  "total_requested": 3,
-  "failed_count": 0,
-  "failed_ids": []
+  "total": 3,
+  "errors": []
 }
 ```
 

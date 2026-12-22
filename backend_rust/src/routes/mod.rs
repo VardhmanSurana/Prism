@@ -844,6 +844,7 @@ async fn resolve_credential(
     headers: &header::HeaderMap,
     media_token: Option<&str>,
     peer: std::net::IpAddr,
+    path: &str,
 ) -> Credential {
     use crate::services::auth::{self, SessionStatus};
 
@@ -924,6 +925,38 @@ async fn resolve_credential(
         }
     }
 
+    // Two desktop peers on a LAN share a pairing PIN (the same secret
+    // `pair_with_peer` checks). It grants access to `/api/v1/lan/*` only, so
+    // media sync works between two machines without opening the whole API.
+    if path.starts_with("/api/v1/lan/") {
+        if let Some(pin) = headers
+            .get("x-prism-lan-pin")
+            .and_then(|v| v.to_str().ok())
+            .filter(|p| !p.is_empty())
+        {
+            let expected: Option<String> =
+                sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'lan_sync_pin'")
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty());
+            if let Some(expected) = expected {
+                if constant_time_eq_str(pin, &expected) {
+                    return Credential::Principal(RequestPrincipal {
+                        kind: PrincipalKind::ApiKey,
+                        user_id: None,
+                        username: String::new(),
+                        role: "admin".to_string(),
+                        session_id: None,
+                    });
+                }
+                rejection = Some("invalid_lan_pin");
+            }
+        }
+    }
+
     match rejection {
         Some(reason) => Credential::Rejected(reason),
         None => Credential::Anonymous,
@@ -995,7 +1028,8 @@ async fn auth_gate_layer(
         None
     };
 
-    let credential = resolve_credential(&state, req.headers(), media_token.as_deref(), peer).await;
+    let credential =
+        resolve_credential(&state, req.headers(), media_token.as_deref(), peer, &path).await;
 
     if let Credential::Principal(principal) = &credential {
         if let Err(response) = enforce_photo_scope(&state, principal, &path).await {
@@ -1674,6 +1708,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/lan/nearby", get(lan_sync::get_nearby_peers))
         .route("/lan/network-info", get(lan_sync::get_network_info))
         .route("/lan/push-to-peer", post(lan_sync::push_to_peer))
+        .route(
+            "/lan/receive",
+            post(crate::services::lan_media_sync::receive_from_peer),
+        )
         .route(
             "/sync/changes",
             get(sync::get_changes).post(sync::push_changes),
