@@ -29,7 +29,7 @@ fn session_cache() -> &'static Mutex<SessionCache> {
 
 fn load_session(paths: &[&str], tag: &str) -> Result<Arc<NamedSession>, String> {
     let cache = session_cache();
-    if let Some(cached) = cache.lock().unwrap().get(tag) {
+    if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(tag) {
         return cached
             .clone()
             .ok_or_else(|| format!("{} model failed to load previously; see earlier log", tag));
@@ -65,7 +65,7 @@ fn load_session(paths: &[&str], tag: &str) -> Result<Arc<NamedSession>, String> 
     };
     cache
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(tag.to_string(), loaded.clone());
     loaded.ok_or_else(|| {
         format!(
@@ -194,7 +194,7 @@ impl DenoiseEngine {
                 let tensor = ort::value::Value::from_array(arr).map_err(|e| e.to_string())?;
 
                 let (shape, data) = {
-                    let mut guard = sess.session.lock().unwrap();
+                    let mut guard = sess.session.lock().unwrap_or_else(|e| e.into_inner());
                     let outputs = guard
                         .run(ort::inputs![sess.input_name.as_str() => tensor])
                         .map_err(|e| format!("SCUNet inference failed: {}", e))?;

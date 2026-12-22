@@ -639,7 +639,7 @@ pub fn recognize_with_slot(photo_path: &str, slot_reserved: bool) -> Result<OcrR
     let det_tensor = ort::value::Value::from_array(det_input).map_err(|e| e.to_string())?;
 
     let det_heatmap = {
-        let mut guard = sessions.det.session.lock().unwrap();
+        let mut guard = sessions.det.session.lock().unwrap_or_else(|e| e.into_inner());
         let outputs = guard
             .run(ort::inputs![sessions.det.input_name.as_str() => det_tensor])
             .map_err(|e| format!("Detection inference failed: {}", e))?;
@@ -690,7 +690,7 @@ pub fn recognize_with_slot(photo_path: &str, slot_reserved: bool) -> Result<OcrR
         let rec_tensor = ort::value::Value::from_array(rec_input).map_err(|e| e.to_string())?;
 
         let rec_output = {
-            let mut guard = sessions.rec.session.lock().unwrap();
+            let mut guard = sessions.rec.session.lock().unwrap_or_else(|e| e.into_inner());
             let outputs = guard
                 .run(ort::inputs![sessions.rec.input_name.as_str() => rec_tensor])
                 .map_err(|e| format!("Recognition inference failed: {}", e))?;

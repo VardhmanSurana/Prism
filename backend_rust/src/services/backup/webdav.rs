@@ -114,7 +114,10 @@ impl WebdavClient {
         let url = self.url(relative);
         let response = self
             .http
-            .request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &url)
+            .request(
+                reqwest::Method::from_bytes(b"MKCOL").expect("\"MKCOL\" is a valid HTTP method token"),
+                &url,
+            )
             .header(reqwest::header::AUTHORIZATION, self.authorization())
             .send()
             .await

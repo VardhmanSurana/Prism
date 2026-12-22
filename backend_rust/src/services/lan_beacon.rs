@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tokio::time::{sleep, Duration};
@@ -107,7 +107,9 @@ impl LanBeaconService {
             warn!("Failed to enable broadcast on LAN beacon socket: {}", e);
         }
 
-        let target: SocketAddr = format!("255.255.255.255:{}", BEACON_PORT).parse().unwrap();
+        // A constant IP literal + a const port built via `SocketAddr::from`
+        // directly can never fail to parse, unlike going through a string.
+        let target: SocketAddr = SocketAddr::from((Ipv4Addr::BROADCAST, BEACON_PORT));
 
         loop {
             let packet = BeaconPacket {
@@ -128,7 +130,8 @@ impl LanBeaconService {
     }
 
     async fn run_receiver(&self) {
-        let bind_addr: SocketAddr = format!("0.0.0.0:{}", BEACON_PORT).parse().unwrap();
+        // Same as above: a direct SocketAddr construction can't fail to parse.
+        let bind_addr: SocketAddr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, BEACON_PORT));
         let socket = match tokio::net::UdpSocket::bind(bind_addr).await {
             Ok(s) => s,
             Err(e) => {

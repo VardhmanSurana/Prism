@@ -492,12 +492,12 @@ impl PackManager {
             loaded.push(Self::default_bg_removal_manifest());
         }
 
-        *self.packs.write().unwrap() = loaded;
+        *self.packs.write().unwrap_or_else(|e| e.into_inner()) = loaded;
     }
 
     pub async fn get_packs_info(&self) -> Vec<PackInfoResponse> {
-        let packs = self.packs.read().unwrap();
-        let acks = self.acknowledged_licenses.read().unwrap();
+        let packs = self.packs.read().unwrap_or_else(|e| e.into_inner());
+        let acks = self.acknowledged_licenses.read().unwrap_or_else(|e| e.into_inner());
         let mut responses = Vec::new();
 
         for pack in packs.iter() {
@@ -569,7 +569,7 @@ impl PackManager {
     }
 
     pub async fn to_model_definitions(&self) -> Vec<ModelDefinition> {
-        let packs = self.packs.read().unwrap();
+        let packs = self.packs.read().unwrap_or_else(|e| e.into_inner());
         let mut defs = Vec::new();
 
         for pack in packs.iter() {
@@ -604,7 +604,7 @@ impl PackManager {
     }
 
     pub fn get_model_def(&self, model_id: &str) -> Option<(PackManifest, PackModelDef, PathBuf)> {
-        let packs = self.packs.read().unwrap();
+        let packs = self.packs.read().unwrap_or_else(|e| e.into_inner());
         for pack in packs.iter() {
             for m in &pack.models {
                 if m.id == model_id {
@@ -633,13 +633,13 @@ impl PackManager {
     pub fn acknowledge_license(&self, model_id: &str) {
         self.acknowledged_licenses
             .write()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(model_id.to_string());
     }
 
     /// The settings schema for one pack, or None when the pack is unknown.
     pub fn get_pack_settings(&self, pack_id: &str) -> Option<Vec<PackSettingDef>> {
-        let packs = self.packs.read().unwrap();
+        let packs = self.packs.read().unwrap_or_else(|e| e.into_inner());
         packs
             .iter()
             .find(|p| p.id == pack_id)
@@ -649,7 +649,7 @@ impl PackManager {
     /// Every pack id, so a caller can tell an unknown pack from one with no
     /// settings.
     pub fn has_pack(&self, pack_id: &str) -> bool {
-        self.packs.read().unwrap().iter().any(|p| p.id == pack_id)
+        self.packs.read().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p.id == pack_id)
     }
 
     pub async fn verify_model_file(&self, model_id: &str) -> Result<(bool, String), String> {

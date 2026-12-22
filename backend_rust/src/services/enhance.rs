@@ -57,7 +57,7 @@ fn load_single_session(
     gpu_only: bool,
 ) -> Result<Arc<SingleSession>, String> {
     let cache = single_session_cache();
-    if let Some(cached) = cache.lock().unwrap().get(tag) {
+    if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(tag) {
         return cached
             .clone()
             .ok_or_else(|| format!("{} model failed to load previously; see earlier log", tag));
@@ -78,7 +78,7 @@ fn load_single_session(
     };
     cache
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(tag.to_string(), loaded.clone());
     loaded.ok_or_else(|| {
         format!(
@@ -243,7 +243,7 @@ impl UpscaleEngine {
         }
         let total_tiles = coords.len();
         let single_sess = load_single_session(ESRGAN_PATHS, "Real-ESRGAN", true)?;
-        let mut sess_guard = single_sess.session.lock().unwrap();
+        let mut sess_guard = single_sess.session.lock().unwrap_or_else(|e| e.into_inner());
 
         for (idx, &(tx, ty)) in coords.iter().enumerate() {
             let t0 = std::time::Instant::now();
@@ -367,7 +367,7 @@ impl FaceRestoreEngine {
             return Err("No faces detected in photo — nothing to restore".to_string());
         }
         let single_sess = load_single_session(GFPGAN_PATHS, "GFPGAN", false)?;
-        let mut sess_guard = single_sess.session.lock().unwrap();
+        let mut sess_guard = single_sess.session.lock().unwrap_or_else(|e| e.into_inner());
         const IN: usize = 512;
 
         let bytes = std::fs::read(photo_path)

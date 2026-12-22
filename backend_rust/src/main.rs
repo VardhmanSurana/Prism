@@ -1,3 +1,8 @@
+// Crate-wide: a panic from `.unwrap()`/`.expect()` on unexpected input (a
+// malformed file, a missing model, a network hiccup) should become a
+// handled error, not a crash. Test code is exempt via clippy.toml's
+// `allow-unwrap-in-tests`, so this only flags real production risk.
+#![warn(clippy::unwrap_used)]
 mod config;
 mod db;
 mod models;

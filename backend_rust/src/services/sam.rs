@@ -127,7 +127,7 @@ impl SamEngine {
         // ── Stage 1: embeddings (cached per photo revision) ──────────────
         let key = file_key(photo_path);
         let cached = {
-            let guard = self.cache.lock().unwrap();
+            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .as_ref()
                 .filter(|c| c.key == key)
@@ -141,7 +141,7 @@ impl SamEngine {
                 let img = image::load_from_memory(&bytes)
                     .map_err(|e| format!("Failed to decode photo {}: {}", photo_path, e))?;
                 let (emb_data, emb_shape) = self.encode(&img)?;
-                *self.cache.lock().unwrap() = Some(EmbeddingCache {
+                *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(EmbeddingCache {
                     key,
                     embeddings: emb_data.clone(),
                     shape: emb_shape.clone(),
@@ -207,7 +207,7 @@ impl SamEngine {
         // The standard SAM decoder export takes the three prompt inputs plus
         // mask refinement inputs (mask_input, has_mask_input, orig_im_size).
         let (_, _, low) = {
-            let mut guard = self.decoder.lock().unwrap();
+            let mut guard = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
             let outputs = if self.decoder_inputs.iter().any(|nm| nm == "orig_im_size") {
                 guard
                     .run(ort::inputs![
@@ -282,7 +282,7 @@ impl SamEngine {
         let tensor = Value::from_array(input_array).map_err(|e| e.to_string())?;
         let enc_name = self.encoder_input.clone();
         let out_name = self.encoder_output.clone();
-        let mut guard = self.encoder.lock().unwrap();
+        let mut guard = self.encoder.lock().unwrap_or_else(|e| e.into_inner());
         let outputs = guard
             .run(ort::inputs![enc_name.as_str() => tensor])
             .map_err(|e| format!("SAM encode failed: {}", e))?;

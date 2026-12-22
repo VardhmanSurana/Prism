@@ -59,7 +59,7 @@ fn load_cached_session(paths: &[&str], tag: &str) -> Result<Arc<CachedSession>, 
     static CACHE: OnceLock<Mutex<std::collections::HashMap<String, Option<Arc<CachedSession>>>>> =
         OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    if let Some(cached) = cache.lock().unwrap().get(tag) {
+    if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(tag) {
         return cached
             .clone()
             .ok_or_else(|| format!("{} model failed to load previously; see earlier log", tag));
@@ -103,7 +103,7 @@ fn load_cached_session(paths: &[&str], tag: &str) -> Result<Arc<CachedSession>, 
     };
     cache
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(tag.to_string(), loaded.clone());
     loaded.ok_or_else(|| {
         format!(
@@ -205,7 +205,7 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
     let enc_in = &sess_enc.input_names[0];
     let enc_out = &sess_enc.output_names[0];
     let image_features = {
-        let mut guard = sess_enc.session.lock().unwrap();
+        let mut guard = sess_enc.session.lock().unwrap_or_else(|e| e.into_inner());
         let outputs = guard
             .run(ort::inputs![enc_in.as_str() => pixel_tensor])
             .map_err(|e| format!("Vision encoder: {}", e))?;
@@ -240,7 +240,7 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
     let emb_in = &sess_embed.input_names[0];
     let emb_out = &sess_embed.output_names[0];
     let text_embeds = {
-        let mut guard = sess_embed.session.lock().unwrap();
+        let mut guard = sess_embed.session.lock().unwrap_or_else(|e| e.into_inner());
         let outputs = guard
             .run(ort::inputs![emb_in.as_str() => ids_tensor])
             .map_err(|e| format!("Embed tokens: {}", e))?;
@@ -271,7 +271,7 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
     let enc_mask_tensor =
         ort::value::Value::from_array(attention_mask.clone()).map_err(|e| e.to_string())?;
     let encoder_hidden_states = {
-        let mut guard = sess_encoder.session.lock().unwrap();
+        let mut guard = sess_encoder.session.lock().unwrap_or_else(|e| e.into_inner());
         let outputs = guard
             .run(ort::inputs![
                 "inputs_embeds" => enc_embed_tensor,
@@ -357,7 +357,7 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
 
         // Extract everything from outputs while guard is alive
         {
-            let mut guard = sess_decoder.session.lock().unwrap();
+            let mut guard = sess_decoder.session.lock().unwrap_or_else(|e| e.into_inner());
             let outputs = guard
                 .run(dec_inputs)
                 .map_err(|e| format!("Decoder prefill: {}", e))?;
@@ -412,7 +412,7 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
             ort::value::Value::from_array(arr).map_err(|e| e.to_string())?
         };
         let next_embed = {
-            let mut guard = sess_embed.session.lock().unwrap();
+            let mut guard = sess_embed.session.lock().unwrap_or_else(|e| e.into_inner());
             let outputs = guard
                 .run(ort::inputs![emb_in.as_str() => next_ids_tensor])
                 .map_err(|e| format!("Embed next token: {}", e))?;
@@ -478,7 +478,7 @@ fn caption_inner(photo_path: &str, task: &str) -> Result<String, String> {
         }
 
         let (new_logits, updates) = {
-            let mut guard = sess_decoder.session.lock().unwrap();
+            let mut guard = sess_decoder.session.lock().unwrap_or_else(|e| e.into_inner());
             let outputs = guard
                 .run(step_inputs)
                 .map_err(|e| format!("Decoder step: {}", e))?;
@@ -722,7 +722,8 @@ fn tokenize_raw(text: &str) -> Vec<Token> {
         .replace("<pad>", "")
         .replace("<ground>", "")
         .replace("<obj>", "");
-    let loc_re = regex::Regex::new(r"<loc_(\d+)>").unwrap();
+    let loc_re = regex::Regex::new(r"<loc_(\d+)>")
+        .expect("hardcoded regex literal is always valid");
     let mut tokens = Vec::new();
     let mut last_end = 0;
     for m in loc_re.find_iter(&text) {

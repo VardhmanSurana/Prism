@@ -56,7 +56,9 @@ impl Analyzer for SiglipAnalyzer {
 
         let result = tokio::task::spawn_blocking(move || {
             if is_video {
-                let (orig_path, _, _, duration) = meta.unwrap();
+                // is_video is only true when the `.map(...)` above ran on a
+                // `Some(meta)`, so meta is guaranteed Some here.
+                let (orig_path, _, _, duration) = meta.expect("is_video implies meta is Some");
                 embeddings::embed_video(&orig_path, &frame_path, duration)
             } else {
                 embeddings::embed_image(&frame_path)

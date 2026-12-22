@@ -85,7 +85,7 @@ impl WatcherStatus {
     fn note_scan_finish(&self, summary: ScanSummary) {
         self.total_imported
             .fetch_add(summary.imported, Ordering::Relaxed);
-        *self.last_summary.lock().unwrap() = Some(summary);
+        *self.last_summary.lock().unwrap_or_else(|e| e.into_inner()) = Some(summary);
         self.last_scan_finished_ms
             .store(now_ms(), Ordering::Relaxed);
         self.is_scanning.store(false, Ordering::Relaxed);
@@ -123,7 +123,7 @@ pub struct WatcherSnapshot {
 /// snapshot_status - Current watcher status for diagnostics/UI polling.
 pub fn snapshot_status() -> WatcherSnapshot {
     let h = handle();
-    let summary = h.last_summary.lock().unwrap().clone().unwrap_or_default();
+    let summary = h.last_summary.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     WatcherSnapshot {
         is_scanning: h.is_scanning.load(Ordering::Relaxed),
         auto_enabled: summary.auto_enabled,
@@ -164,7 +164,7 @@ pub async fn clear_watch_config(db: &crate::db::DbPool) -> Result<(), sqlx::Erro
     h.total_imported.store(0, Ordering::Relaxed);
     h.last_scan_started_ms.store(0, Ordering::Relaxed);
     h.last_scan_finished_ms.store(0, Ordering::Relaxed);
-    *h.last_summary.lock().unwrap() = None;
+    *h.last_summary.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(())
 }
 

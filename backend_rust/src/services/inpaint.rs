@@ -309,7 +309,7 @@ impl MagicEraserEngine {
         let img_tensor = ort::value::Value::from_array(img_arr).map_err(|e| e.to_string())?;
         let mask_tensor = ort::value::Value::from_array(mask_arr).map_err(|e| e.to_string())?;
 
-        let mut session_guard = lama.session.lock().unwrap();
+        let mut session_guard = lama.session.lock().unwrap_or_else(|e| e.into_inner());
         let outputs = session_guard
             .run(ort::inputs![
                 lama.input_img_name.as_str() => img_tensor,

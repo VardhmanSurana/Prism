@@ -59,8 +59,8 @@ pub async fn build_event_context(
     }
     dates.sort();
     if !dates.is_empty() {
-        let earliest = dates.first().unwrap();
-        let latest = dates.last().unwrap();
+        let earliest = dates.first().expect("checked !dates.is_empty() above");
+        let latest = dates.last().expect("checked !dates.is_empty() above");
         if earliest == latest {
             lines.push(format!("Date: {}", earliest));
         } else {
@@ -169,7 +169,7 @@ pub async fn build_event_context(
     // OCR
     let ocr_count = photos
         .iter()
-        .filter(|p| p.ocr_text.is_some() && !p.ocr_text.as_ref().unwrap().is_empty())
+        .filter(|p| p.ocr_text.as_ref().is_some_and(|t| !t.is_empty()))
         .count();
     if ocr_count > 0 {
         lines.push(format!("Photos with text: {}", ocr_count));

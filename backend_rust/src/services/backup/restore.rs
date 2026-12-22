@@ -221,7 +221,7 @@ async fn run_job(
             Ok(outcome) => {
                 if let Some(error) = outcome.error {
                     failed += 1;
-                    *last_error.lock().unwrap() = Some(error);
+                    *last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
                 } else if !outcome.skipped {
                     let _ = sqlx::query(&format!(
                         "UPDATE backup_restore_jobs \
@@ -245,7 +245,7 @@ async fn run_job(
             }
             Err(error) => {
                 failed += 1;
-                *last_error.lock().unwrap() = Some(error);
+                *last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
             }
         }
     }
@@ -260,7 +260,7 @@ async fn run_job(
     } else {
         "completed"
     };
-    let error = last_error.lock().unwrap().clone();
+    let error = last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let _ = sqlx::query(&format!(
         "UPDATE backup_restore_jobs SET status = ?, failed = ?, last_error = ?, updated_at = {} WHERE id = ?",
         crate::db::now()

@@ -95,7 +95,7 @@ fn run_session(
     img_arr: ndarray::Array4<f32>,
 ) -> Result<(Vec<i64>, Vec<f32>), String> {
     let tensor = ort::value::Value::from_array(img_arr).map_err(|e| e.to_string())?;
-    let mut guard = sess.session.lock().unwrap();
+    let mut guard = sess.session.lock().unwrap_or_else(|e| e.into_inner());
     let outputs = guard
         .run(ort::inputs![sess.input_name.as_str() => tensor])
         .map_err(|e| format!("Depth inference failed: {}", e))?;

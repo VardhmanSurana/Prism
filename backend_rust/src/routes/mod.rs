@@ -49,8 +49,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
+use tower_http::catch_panic::CatchPanicLayer;
+
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
@@ -1059,6 +1062,29 @@ async fn enforce_photo_scope(
     }
 }
 
+/// Converts a panic anywhere in a handler (including an `.unwrap()`/`.expect()`
+/// on unexpected input) into a normal JSON 500 response instead of dropping
+/// the connection with no response at all. This is a backstop, not a license
+/// to leave `.unwrap()` in request-handling code: it only contains the blast
+/// radius of a panic to the one request that triggered it, so the rest of
+/// the server (and any `std::sync::Mutex` such a handler is NOT currently
+/// holding when it panics) keeps working.
+fn handle_panic(err: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    let detail = if let Some(s) = err.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = err.downcast_ref::<&str>() {
+        s.to_string()
+    } else {
+        "unknown panic payload".to_string()
+    };
+    tracing::error!(panic.message = %detail, "request handler panicked");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        axum::Json(serde_json::json!({ "error": "internal_error", "detail": detail })),
+    )
+        .into_response()
+}
+
 /// create_router - Handles create router.
 pub fn create_router(state: Arc<AppState>) -> Router {
     // CORS: DB-backed allowed_origins (already merged with ALLOWED_ORIGINS by
@@ -1729,5 +1755,8 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             state.clone(),
             telemetry_tracking_layer,
         ))
+        // Outermost: wraps every layer and handler above, so a panic
+        // anywhere below becomes a 500 response instead of a dropped connection.
+        .layer(CatchPanicLayer::custom(handle_panic))
         .with_state(state)
 }

@@ -44,10 +44,14 @@ impl TelemetryService {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
             loop {
                 interval.tick().await;
-                let cutoff = Utc::now()
-                    .checked_sub_signed(chrono::Duration::days(7))
-                    .unwrap()
-                    .to_rfc3339();
+                // Only a date-range-limit edge case (not reachable in
+                // practice) returns None here; skip this cycle's cleanup
+                // rather than fall back to "now", which would delete every
+                // event instead of just the old ones.
+                let Some(cutoff) = Utc::now().checked_sub_signed(chrono::Duration::days(7)) else {
+                    continue;
+                };
+                let cutoff = cutoff.to_rfc3339();
                 let _ = sqlx::query("DELETE FROM telemetry_events WHERE created_at < ?")
                     .bind(&cutoff)
                     .execute(&db_clone)
@@ -226,7 +230,9 @@ impl TelemetryService {
         // Events in last minute
         let one_minute_ago = Utc::now()
             .checked_sub_signed(chrono::Duration::minutes(1))
-            .unwrap()
+            // Falls back to "now" on the same unreachable edge case as above;
+            // for this read-only count that just means an empty result, not harm.
+            .unwrap_or_else(Utc::now)
             .to_rfc3339();
         let recent_count: i64 = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM telemetry_events WHERE created_at >= ?",

@@ -292,7 +292,7 @@ impl SegmentationEngine {
 
             let tensor = Value::from_array(([1usize, 3, h, w], data)).map_err(|e| e.to_string())?;
             let inputs = ort::inputs!["input.1" => tensor];
-            let mut session_guard = self.u2netp.lock().unwrap();
+            let mut session_guard = self.u2netp.lock().unwrap_or_else(|e| e.into_inner());
             if session_guard.is_none() {
                 *session_guard = Some(
                     crate::services::onnx_helper::build_tier1_session_reserved(
@@ -346,7 +346,7 @@ impl SegmentationEngine {
         }
 
         // Ensure ONNX session is in LRU cache
-        let mut cache_guard = self.matte_sessions.lock().unwrap();
+        let mut cache_guard = self.matte_sessions.lock().unwrap_or_else(|e| e.into_inner());
         if !cache_guard.contains_key(req_model) {
             // Evict oldest if capacity >= 2
             if cache_guard.len() >= 2 {
@@ -374,7 +374,9 @@ impl SegmentationEngine {
             cache_guard.insert(req_model.to_string(), (session, std::time::Instant::now()));
         }
 
-        let (session, last_used) = cache_guard.get_mut(req_model).unwrap();
+        let (session, last_used) = cache_guard
+            .get_mut(req_model)
+            .expect("just inserted this key above if it was missing");
         *last_used = std::time::Instant::now();
 
         // 1. Preprocess according to pack model input definition
@@ -546,7 +548,7 @@ impl SegmentationEngine {
 
         let tensor = Value::from_array(([1usize, 3, h, w], data)).map_err(|e| e.to_string())?;
         let inputs = ort::inputs!["pixel_values" => tensor];
-        let mut session_guard = self.semantic.lock().unwrap();
+        let mut session_guard = self.semantic.lock().unwrap_or_else(|e| e.into_inner());
         if session_guard.is_none() {
             *session_guard = Some(
                 crate::services::onnx_helper::build_session(
@@ -635,7 +637,7 @@ impl SegmentationEngine {
         photo_id: i64,
         masks_dir: &std::path::Path,
     ) -> Result<PortraitMasksResponse, String> {
-        let mut fp_guard = self.face_parsing.lock().unwrap();
+        let mut fp_guard = self.face_parsing.lock().unwrap_or_else(|e| e.into_inner());
         if fp_guard.is_none() {
             *fp_guard = Some(
                 crate::services::onnx_helper::build_tier1_session_reserved(
@@ -768,7 +770,7 @@ mod tests {
         let engine = SegmentationEngine::get();
         let mask_res =
             engine.get_background_mask(photo_path.to_str().unwrap(), 1, &dir, None, None);
-        if engine.u2netp.lock().unwrap().is_some() {
+        if engine.u2netp.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             assert!(
                 mask_res.is_ok(),
                 "Segmentation background mask failed: {:?}",
