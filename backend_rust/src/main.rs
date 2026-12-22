@@ -338,6 +338,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.db.as_sqlite().clone(),
         Arc::clone(&state.worker),
     );
+    // Drop resident AI models after a quiet period so an idle server stays lean.
+    crate::services::model_idle::spawn_idle_sweeper();
 
     let app = routes::create_router(Arc::clone(&state));
 

@@ -45,6 +45,7 @@ pub fn unload() -> bool {
 
 /// get_engine - Retrieves engine.
 pub fn get_engine() -> Result<Arc<SiglipEngine>, String> {
+    crate::services::model_idle::touch();
     let mut guard = engine_cell()
         .lock()
         .map_err(|_| "Siglip engine mutex poisoned".to_string())?;

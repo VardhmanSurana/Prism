@@ -23,6 +23,7 @@ pub mod mdns;
 pub mod library_scope;
 pub mod llm_client;
 pub mod llm_server;
+pub mod model_idle;
 pub mod memories;
 pub mod ml_client;
 pub mod model_cache;

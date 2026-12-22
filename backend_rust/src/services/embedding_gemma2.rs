@@ -104,6 +104,7 @@ pub fn is_installed() -> bool {
 }
 
 pub fn get_engine() -> Result<Arc<EmbeddingGemma2Engine>, String> {
+    crate::services::model_idle::touch();
     let mut guard = engine_cell()
         .lock()
         .map_err(|_| "EmbeddingGemma2 engine mutex poisoned".to_string())?;

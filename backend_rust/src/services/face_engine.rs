@@ -322,6 +322,7 @@ async fn load_embedder(model_path: Option<&Path>) -> Result<ArcFaceEmbedder, Str
 
 /// get_engine - Retrieves engine or initializes it lazily.
 async fn get_engine() -> Result<Arc<FaceEngine>, String> {
+    crate::services::model_idle::touch();
     if let Some(engine) = engine_cache()
         .lock()
         .map_err(|_| "face model cache lock poisoned".to_string())?
