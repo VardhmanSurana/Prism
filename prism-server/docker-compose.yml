@@ -14,6 +14,7 @@ services:
       dockerfile: prism-server/Dockerfile
     image: prism-server:latest
     container_name: prism-server
+    init: true
     ports:
       - "${PRISM_PORT:-8269}:8269"
     environment:
@@ -32,6 +33,8 @@ services:
       PRISM_ADMIN_PASSWORD: "${PRISM_ADMIN_PASSWORD:-}"
       # Optional: forces the admin password and revokes its sessions on boot.
       PRISM_RESET_ADMIN_PASSWORD: "${PRISM_RESET_ADMIN_PASSWORD:-}"
+      # Optional: your own first-run setup code instead of the generated one.
+      PRISM_SETUP_TOKEN: "${PRISM_SETUP_TOKEN:-}"
       # Optional X-API-Key credential. Accepted alongside a session; the web UI
       # signs in with a username and password whether or not this is set.
       API_KEY: "${API_KEY:-}"

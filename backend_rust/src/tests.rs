@@ -250,6 +250,7 @@ mod server_enhancement_tests {
             model_manager,
             pack_manager,
             lan_beacon,
+            mdns: None,
             sync_device: crate::services::sync::SyncDevice(std::sync::Arc::from("test_peer")),
         })
     }
@@ -995,6 +996,7 @@ mod server_enhancement_tests {
             model_manager,
             pack_manager,
             lan_beacon,
+            mdns: None,
             sync_device: crate::services::sync::SyncDevice(std::sync::Arc::from("test_peer")),
         })
     }
@@ -3008,14 +3010,15 @@ mod server_enhancement_tests {
             }
 
             /// Claim the library through `/auth/setup`, returning the pair of
-            /// credentials the response hands out.
+            /// credentials the response hands out. Carries the generated
+            /// first-run code, which a remote claimer needs.
             async fn claim_admin(&self, username: &str, peer: IpAddr) -> (String, String) {
+                let mut payload = json!({ "username": username, "password": PASSWORD });
+                if let Some(code) = auth::setup_token(&self.state.db).await {
+                    payload["setup_token"] = json!(code);
+                }
                 let res = self
-                    .post_json(
-                        "/api/v1/auth/setup",
-                        peer,
-                        json!({ "username": username, "password": PASSWORD }),
-                    )
+                    .post_json("/api/v1/auth/setup", peer, payload)
                     .await;
                 assert_eq!(
                     res.status(),
@@ -3443,7 +3446,7 @@ mod server_enhancement_tests {
             // Values are passed in rather than read from the process environment
             // so a test can never leak credentials into another test's `init_db`.
             let unclaimed = init_db("sqlite::memory:").await.unwrap();
-            auth::bootstrap_admin(&unclaimed, None, None, None).await;
+            auth::bootstrap_admin(&unclaimed, None, None, None, None).await;
             assert!(!auth::has_users(&unclaimed).await, "no env, no account");
 
             let headless = init_db("sqlite::memory:").await.unwrap();
@@ -3452,6 +3455,7 @@ mod server_enhancement_tests {
                 None,
                 Some("headless-admin".to_string()),
                 Some(PASSWORD.to_string()),
+                None,
             )
             .await;
             let found = auth::find_user_by_username(&headless, "headless-admin")
@@ -3472,6 +3476,7 @@ mod server_enhancement_tests {
                 None,
                 Some("second-guest".to_string()),
                 Some(PASSWORD.to_string()),
+                None,
             )
             .await;
             assert!(
@@ -3487,6 +3492,7 @@ mod server_enhancement_tests {
             auth::bootstrap_admin(
                 &create_via_reset,
                 Some("first-password".to_string()),
+                None,
                 None,
                 None,
             )
@@ -3507,7 +3513,7 @@ mod server_enhancement_tests {
             let (token, _) = auth::create_session(&reset, user_id, None, None, None)
                 .await
                 .unwrap();
-            auth::bootstrap_admin(&reset, Some("brand-new-password".to_string()), None, None).await;
+            auth::bootstrap_admin(&reset, Some("brand-new-password".to_string()), None, None, None).await;
             assert!(matches!(
                 auth::verify_session(&reset, &token).await,
                 SessionStatus::Refused(Rejection::Revoked)
@@ -3746,6 +3752,159 @@ mod server_enhancement_tests {
         }
 
         #[tokio::test]
+        async fn test_generated_setup_code_gates_remote_claims_and_clears_on_claim() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+
+            let code = auth::setup_token(&pool)
+                .await
+                .expect("a fresh database generates a first-run code");
+            assert_eq!(code.len(), 9, "XXXX-XXXX format: {code}");
+            assert_eq!(code.as_bytes()[4], b'-');
+
+            // Remote callers need the code; loopback callers do not.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/status", REMOTE)
+                .await;
+            assert_eq!(body_json(res).await["setup_token_required"], json!(true));
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/status", LOOPBACK)
+                .await;
+            assert_eq!(body_json(res).await["setup_token_required"], json!(false));
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    REMOTE,
+                    json!({ "username": "intruder", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+            assert_eq!(
+                body_json(res).await["reason"],
+                json!("setup_token_required")
+            );
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    REMOTE,
+                    json!({
+                        "username": "intruder",
+                        "password": PASSWORD,
+                        "setup_token": "WRONG-CODE",
+                    }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+            // Case-insensitive and dash-insensitive: `abcd efgh` works too.
+            let typed = code.replace('-', " ").to_lowercase();
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    REMOTE,
+                    json!({
+                        "username": "warden",
+                        "password": PASSWORD,
+                        "setup_token": typed,
+                    }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::CREATED);
+            assert!(
+                auth::setup_token(&pool).await.is_none(),
+                "the code is cleared once the library is claimed"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_loopback_claims_without_the_code_unless_trust_is_off() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let code = auth::setup_token(&pool).await.unwrap();
+
+            // Loopback trust off: the local client needs the code too.
+            auth::set_bool_setting(&pool, "auth_trust_loopback", false)
+                .await
+                .unwrap();
+            let res = server
+                .anonymous(Method::GET, "/api/v1/auth/status", LOOPBACK)
+                .await;
+            assert_eq!(body_json(res).await["setup_token_required"], json!(true));
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    LOOPBACK,
+                    json!({ "username": "local", "password": PASSWORD }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+            let res = server
+                .post_json(
+                    "/api/v1/auth/setup",
+                    LOOPBACK,
+                    json!({
+                        "username": "local",
+                        "password": PASSWORD,
+                        "setup_token": code,
+                    }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::CREATED);
+        }
+
+        #[tokio::test]
+        async fn test_setup_code_file_is_owner_only_and_survives_restart() {
+            let dir = TempDir::new().unwrap();
+            let db_path = dir.path().join("prism.db");
+            let url = format!("sqlite://{}", db_path.to_string_lossy());
+
+            let pool = init_db(&url).await.unwrap();
+            let code = auth::setup_token(&pool).await.unwrap();
+            let code_path = dir.path().join("setup-code.txt");
+            assert_eq!(
+                std::fs::read_to_string(&code_path).unwrap().trim(),
+                code,
+                "the code is written next to the database"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&code_path)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600, "setup-code.txt must be owner-readable only");
+            }
+            drop(pool);
+
+            // A restart keeps the same code until someone claims the library.
+            let reopened = init_db(&url).await.unwrap();
+            assert_eq!(auth::setup_token(&reopened).await.unwrap(), code);
+        }
+
+        #[tokio::test]
+        async fn test_setup_token_override_respects_minimum_length() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            auth::apply_setup_token_override(&pool, Some("custom-code-42".to_string())).await;
+            assert_eq!(
+                auth::setup_token(&pool).await.unwrap(),
+                "custom-code-42"
+            );
+
+            auth::apply_setup_token_override(&pool, Some("short".to_string())).await;
+            assert_eq!(
+                auth::setup_token(&pool).await.unwrap(),
+                "custom-code-42",
+                "a too-short override is ignored"
+            );
+        }
+
+        #[tokio::test]
         async fn test_setup_claims_admin_once() {
             let pool = init_db("sqlite::memory:").await.unwrap();
             let server = Server::new(pool.clone()).await;
@@ -3794,15 +3953,16 @@ mod server_enhancement_tests {
             let pool = init_db("sqlite::memory:").await.unwrap();
             let server = Server::new(pool.clone()).await;
 
+            let token = auth::setup_token(&pool).await.expect("a first-run code is generated");
             let left = server.post_json(
                 "/api/v1/auth/setup",
                 REMOTE,
-                json!({ "username": "first", "password": PASSWORD }),
+                json!({ "username": "first", "password": PASSWORD, "setup_token": token }),
             );
             let right = server.post_json(
                 "/api/v1/auth/setup",
                 LOOPBACK,
-                json!({ "username": "second", "password": PASSWORD }),
+                json!({ "username": "second", "password": PASSWORD, "setup_token": token }),
             );
             let (left, right) = tokio::join!(left, right);
             let statuses = [left.status(), right.status()];
@@ -5106,6 +5266,958 @@ mod server_enhancement_tests {
                 .await;
             assert_eq!(res.status(), StatusCode::NOT_FOUND);
         }
+
+        #[tokio::test]
+        async fn test_legacy_video_export_stubs_are_gone() {
+            // Video rendering lives at /api/v1/nle/export. The old
+            // /api/v1/video/export stubs used to answer 200 with a fake job id
+            // and must not come back.
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let (token, _) = server.claim_admin("warden", LOOPBACK).await;
+
+            let res = server
+                .signed(Method::POST, "/api/v1/video/export", &token, LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/video/export/todo-stub",
+                    &token,
+                    LOOPBACK,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn test_advanced_settings_validation_and_relay_secret() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let (token, _) = server.claim_admin("warden", LOOPBACK).await;
+
+            // Out-of-range concurrency → 400.
+            let res = server
+                .signed_post_from(
+                    "/api/v1/settings/advanced",
+                    &token,
+                    LOOPBACK,
+                    json!({ "config": { "worker_concurrency": 99 } }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+            // Invalid relay URL → 400.
+            let res = server
+                .signed_post_from(
+                    "/api/v1/settings/advanced",
+                    &token,
+                    LOOPBACK,
+                    json!({ "config": { "relay_url": "ftp://relay.example.com" } }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+            // Relay test before any URL is configured → 400.
+            let res = server
+                .signed_post_from("/api/v1/settings/relay/test", &token, LOOPBACK, json!({}))
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+            // Valid config + relay token → 200; token is sealed and masked.
+            let res = server
+                .signed_post_from(
+                    "/api/v1/settings/advanced",
+                    &token,
+                    LOOPBACK,
+                    json!({
+                        "config": {
+                            "relay_url": "wss://relay.example.com",
+                            "relay_device": "studio",
+                            "worker_concurrency": 4,
+                            "allowed_origins": ["https://photos.example.com"],
+                            "whisper_model": "models/custom.bin",
+                            "embedding_model": "siglip2",
+                            "semantic_max_distance": 0.5,
+                            "packs_dir": "/tmp/packs"
+                        },
+                        "relay_token": "relay-secret-1234"
+                    }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+
+            let res = server
+                .signed(Method::GET, "/api/v1/settings/advanced", &token, LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = body_json(res).await;
+            assert_eq!(body["config"]["worker_concurrency"], 4);
+            assert_eq!(body["config"]["relay_url"], "wss://relay.example.com");
+            assert_eq!(body["config"]["relay_device"], "studio");
+            assert_eq!(body["config"]["embedding_model"], "siglip2");
+            assert_eq!(body["secrets"]["relay_token_set"], true);
+            assert!(body["secrets"]["relay_token_masked"]
+                .as_str()
+                .unwrap()
+                .ends_with("1234"));
+
+            let stored: String =
+                sqlx::query_scalar("SELECT value FROM settings WHERE key = 'secret_relay_token'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(stored.starts_with("sealed:"), "relay token must be encrypted at rest");
+        }
+
+        #[tokio::test]
+        async fn test_onboarding_status_round_trip() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let (token, _) = server.claim_admin("warden", LOOPBACK).await;
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/settings/onboarding",
+                    &token,
+                    LOOPBACK,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = body_json(res).await;
+            assert_eq!(body["completed"], false);
+
+            let res = server
+                .signed_post_from(
+                    "/api/v1/settings/onboarding",
+                    &token,
+                    LOOPBACK,
+                    json!({
+                        "storage_mode": "index_in_place",
+                        "ai_profile": "balanced",
+                        "preset": "balanced",
+                        "thumb_quality": "quality",
+                        "completed": true
+                    }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/settings/onboarding",
+                    &token,
+                    LOOPBACK,
+                )
+                .await;
+            let body = body_json(res).await;
+            assert_eq!(body["completed"], true);
+            assert_eq!(body["storage_mode"], "index_in_place");
+            assert_eq!(body["ai_profile"], "balanced");
+            assert_eq!(body["thumb_quality"], "quality");
+        }
+
+        #[tokio::test]
+        async fn test_stories_routes_validate_and_round_trip() {
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let (token, _) = server.claim_admin("warden", LOOPBACK).await;
+
+            // Neither event_id nor photo_ids → 400.
+            let res = server
+                .signed_post_from("/api/v1/stories/generate", &token, LOOPBACK, json!({}))
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+            // An event with no photos is a 400, not an LLM call.
+            let res = server
+                .signed_post_from(
+                    "/api/v1/stories/generate",
+                    &token,
+                    LOOPBACK,
+                    json!({ "event_id": 424242 }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+            // No stored summary → 404.
+            let res = server
+                .signed(Method::GET, "/api/v1/stories/event/424242", &token, LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+            // A stored summary is served back.
+            sqlx::query("INSERT INTO events (id, title, event_type, start_date, end_date, summary) VALUES (7, 'Lisbon', 'trip', '2026-05-01', '2026-05-04', 'Four days of trams and pastries.')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let res = server
+                .signed(Method::GET, "/api/v1/stories/event/7", &token, LOOPBACK)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = body_json(res).await;
+            assert_eq!(body["story"], "Four days of trams and pastries.");
+            assert_eq!(body["event_id"], 7);
+        }
+
+        // ── Per-user library scoping ──────────────────────────────────────
+
+        /// Every route that reads photos must apply the caller's scope: a
+        /// regular user sees shared photos plus their own, an admin and the
+        /// loopback machine see everything, and shared mode filters nothing.
+        #[tokio::test]
+        async fn test_per_user_library_scopes_every_route() {
+            use crate::services::library_scope::{self, PhotoScope, MODE_PER_USER, MODE_SHARED};
+
+            async fn seed_event(db: &DbPool, title: &str, start: &str) -> i64 {
+                let res = sqlx::query(
+                    "INSERT INTO events (title, event_type, start_date) VALUES (?, 'trip', ?)",
+                )
+                .bind(title)
+                .bind(start)
+                .execute(db)
+                .await
+                .unwrap();
+                crate::db::last_insert_id(&res)
+            }
+
+            async fn seed_photo(
+                db: &DbPool,
+                uuid: &str,
+                filename: &str,
+                owner: Option<i64>,
+                date_taken: &str,
+                hash: &str,
+                phash: Option<&str>,
+                lat: Option<f64>,
+                event_id: Option<i64>,
+            ) -> i64 {
+                let res = sqlx::query(
+                    "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, owner_id, \
+                     date_taken, upload_date, hash, phash, latitude, longitude, auto_tags, city, event_id) \
+                     VALUES (?, ?, ?, 4, 3, 1.333, ?, ?, ?, ?, ?, ?, ?, '[\"beach\"]', 'Lisbon', ?)",
+                )
+                .bind(uuid)
+                .bind(filename)
+                .bind(format!("/tmp/{uuid}.jpg"))
+                .bind(owner)
+                .bind(date_taken)
+                .bind(date_taken)
+                .bind(hash)
+                .bind(phash)
+                .bind(lat)
+                .bind(lat)
+                .bind(event_id)
+                .execute(db)
+                .await
+                .unwrap();
+                crate::db::last_insert_id(&res)
+            }
+
+            fn names(value: &Value) -> Vec<String> {
+                value
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|p| p["filename"].as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+
+            fn assert_only_owner(names: &[String], allowed_prefixes: &[&str], ctx: &str) {
+                assert!(!names.is_empty(), "{ctx}: expected photos, got none");
+                for name in names {
+                    assert!(
+                        allowed_prefixes.iter().any(|p| name.starts_with(p)),
+                        "{ctx}: unexpected photo {name} in {names:?}"
+                    );
+                }
+            }
+
+            let pool = init_db("sqlite::memory:").await.unwrap();
+            let server = Server::new(pool.clone()).await;
+            let db = &server.state.db;
+            make_admin(&server.state, "chief").await;
+            let alice_id = auth::create_user(db, "alice", "alice@prism.local", PASSWORD, "user")
+                .await
+                .unwrap();
+            let bob_id = auth::create_user(db, "bob", "bob@prism.local", PASSWORD, "user")
+                .await
+                .unwrap();
+            library_scope::set_mode(db, MODE_PER_USER).await.unwrap();
+
+            let trip = seed_event(db, "Winter trip", "2024-12-26 08:00:00").await;
+            let bob_only_event = seed_event(db, "Bob only", "2026-05-01 08:00:00").await;
+
+            let a1 = seed_photo(
+                db,
+                "a1",
+                "alice-1.jpg",
+                Some(alice_id),
+                "2025-06-01 10:00:00",
+                "alice-dup",
+                Some("00000000000000ff"),
+                Some(10.0),
+                Some(trip),
+            )
+            .await;
+            let _a2 = seed_photo(
+                db,
+                "a2",
+                "alice-2.jpg",
+                Some(alice_id),
+                "2025-06-01 11:00:00",
+                "alice-dup",
+                Some("00000000000000ff"),
+                None,
+                None,
+            )
+            .await;
+            let b1 = seed_photo(
+                db,
+                "b1",
+                "bob-1.jpg",
+                Some(bob_id),
+                "2025-06-01 12:00:00",
+                "alice-dup",
+                Some("00000000000000ff"),
+                Some(20.0),
+                Some(trip),
+            )
+            .await;
+            let b2 = seed_photo(
+                db,
+                "b2",
+                "bob-2.jpg",
+                Some(bob_id),
+                "2024-06-01 12:00:00",
+                "bob-unique",
+                None,
+                None,
+                Some(bob_only_event),
+            )
+            .await;
+            let s1 = seed_photo(
+                db,
+                "s1",
+                "shared-1.jpg",
+                None,
+                "2025-06-01 13:00:00",
+                "shared-unique",
+                None,
+                Some(30.0),
+                Some(trip),
+            )
+            .await;
+
+            // One photo per owner on "today's" month-day, in an earlier year.
+            let now = chrono::Utc::now();
+            let month_day = now.format("%m-%d").to_string();
+            let prev_year = now.format("%Y").to_string().parse::<i32>().unwrap() - 1;
+            let otd = format!("{prev_year}-{month_day} 10:00:00");
+            let a_otd = seed_photo(
+                db, "a-otd", "alice-otd.jpg", Some(alice_id), &otd, "otd-a", None, None, None,
+            )
+            .await;
+            let b_otd = seed_photo(
+                db, "b-otd", "bob-otd.jpg", Some(bob_id), &otd, "otd-b", None, None, None,
+            )
+            .await;
+            let s_otd = seed_photo(
+                db, "s-otd", "shared-otd.jpg", None, &otd, "otd-s", None, None, None,
+            )
+            .await;
+            let _ = (a_otd, b_otd, s_otd);
+
+            sqlx::query("UPDATE events SET cover_photo_id = ? WHERE id = ?")
+                .bind(a1)
+                .bind(trip)
+                .execute(db)
+                .await
+                .unwrap();
+
+            let person_res =
+                sqlx::query("INSERT INTO people (uuid, name) VALUES ('person-1', 'Alex')")
+                    .execute(db)
+                    .await
+                    .unwrap();
+            let person_id = crate::db::last_insert_id(&person_res);
+            for photo in [a1, b1, s1] {
+                sqlx::query("INSERT INTO photo_people (photo_id, person_id) VALUES (?, ?)")
+                    .bind(photo)
+                    .bind(person_id)
+                    .execute(db)
+                    .await
+                    .unwrap();
+            }
+
+            let album_res = sqlx::query(
+                "INSERT INTO albums (uuid, name, type, is_smart, photo_count) \
+                 VALUES ('album-mixed', 'Mixed', 'custom', 0, 3)",
+            )
+            .execute(db)
+            .await
+            .unwrap();
+            let mixed_album = crate::db::last_insert_id(&album_res);
+            let bob_album_res = sqlx::query(
+                "INSERT INTO albums (uuid, name, type, is_smart, photo_count) \
+                 VALUES ('album-bob', 'Bob only album', 'custom', 0, 1)",
+            )
+            .execute(db)
+            .await
+            .unwrap();
+            let bob_album = crate::db::last_insert_id(&bob_album_res);
+            for (photo, album) in [
+                (a1, mixed_album),
+                (b1, mixed_album),
+                (s1, mixed_album),
+                (b2, bob_album),
+            ] {
+                sqlx::query("INSERT INTO photo_albums (photo_id, album_id) VALUES (?, ?)")
+                    .bind(photo)
+                    .bind(album)
+                    .execute(db)
+                    .await
+                    .unwrap();
+            }
+
+            let (alice, _) = server.sign_in_creds("alice", REMOTE).await;
+            let (bob, _) = server.sign_in_creds("bob", REMOTE).await;
+            let (chief, _) = server.sign_in_creds("chief", REMOTE).await;
+
+            // ── system stats ──────────────────────────────────────────
+            for (token, expected, who) in [(&alice, 5, "alice"), (&bob, 5, "bob"), (&chief, 8, "admin")]
+            {
+                let res = server
+                    .signed(Method::GET, "/api/v1/photos/stats", token, REMOTE)
+                    .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                assert_eq!(
+                    body_json(res).await["total_photos"],
+                    json!(expected),
+                    "{who} stats"
+                );
+            }
+
+            // ── explore ───────────────────────────────────────────────
+            let res = server
+                .signed(Method::GET, "/api/v1/explore?limit=100", &alice, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let alice_explore = names(&body_json(res).await);
+            assert_eq!(alice_explore.len(), 5);
+            assert_only_owner(&alice_explore, &["alice", "shared"], "explore alice");
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore?limit=100", &bob, REMOTE)
+                .await;
+            let bob_explore = names(&body_json(res).await);
+            assert_eq!(bob_explore.len(), 5);
+            assert_only_owner(&bob_explore, &["bob", "shared"], "explore bob");
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore?limit=100", &chief, REMOTE)
+                .await;
+            assert_eq!(names(&body_json(res).await).len(), 8, "admin explore sees all");
+
+            // Loopback without a credential sees the whole library too.
+            let res = server
+                .anonymous(Method::GET, "/api/v1/explore?limit=100", LOOPBACK)
+                .await;
+            assert_eq!(names(&body_json(res).await).len(), 8, "loopback explore sees all");
+
+            for (token, expected, who) in [(&alice, 5, "alice"), (&bob, 5, "bob"), (&chief, 8, "admin")]
+            {
+                let res = server
+                    .signed(Method::GET, "/api/v1/explore/insights", token, REMOTE)
+                    .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                assert_eq!(
+                    body_json(res).await["photo_count"],
+                    json!(expected),
+                    "{who} insights"
+                );
+            }
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore/themes", &alice, REMOTE)
+                .await;
+            let themes = body_json(res).await;
+            let beach = &themes["themes"][0]["photos"];
+            assert_only_owner(&names(beach), &["alice", "shared"], "themes alice");
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore/on-this-day", &alice, REMOTE)
+                .await;
+            let otd_body = body_json(res).await;
+            let mut otd_names = Vec::new();
+            for item in otd_body["items"].as_array().unwrap() {
+                otd_names.extend(names(&item["photos"]));
+            }
+            assert_eq!(otd_names.len(), 2, "alice on-this-day");
+            assert_only_owner(&otd_names, &["alice", "shared"], "on-this-day alice");
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/explore/rediscover-prompts",
+                    &alice,
+                    REMOTE,
+                )
+                .await;
+            let rediscover = body_json(res).await;
+            assert_only_owner(
+                &names(&rediscover["sample_photos"]),
+                &["alice", "shared"],
+                "rediscover alice",
+            );
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore/timeline", &alice, REMOTE)
+                .await;
+            let alice_events = body_json(res).await;
+            let alice_titles: Vec<&str> = alice_events["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|e| e["title"].as_str())
+                .collect();
+            assert_eq!(alice_titles, vec!["Winter trip"], "alice timeline");
+            assert_eq!(
+                alice_events["events"][0]["cover_url"],
+                json!("/tmp/a1.jpg"),
+                "alice sees her own cover"
+            );
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore/timeline", &bob, REMOTE)
+                .await;
+            let bob_events = body_json(res).await;
+            let bob_trip = bob_events["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["title"] == "Winter trip")
+                .unwrap();
+            assert!(
+                bob_trip["cover_url"].is_null(),
+                "bob must not see alice's cover photo"
+            );
+            assert_eq!(
+                bob_events["events"].as_array().unwrap().len(),
+                2,
+                "bob sees both events"
+            );
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore/seasons", &alice, REMOTE)
+                .await;
+            let seasons = body_json(res).await;
+            let mut season_names = Vec::new();
+            for bucket in seasons["seasons"].as_array().unwrap() {
+                season_names.extend(names(&bucket["photos"]));
+            }
+            assert_only_owner(&season_names, &["alice", "shared"], "seasons alice");
+
+            let res = server
+                .signed(Method::GET, "/api/v1/explore/activity", &alice, REMOTE)
+                .await;
+            assert_eq!(
+                body_json(res).await["activities"][0]["photo_count"],
+                json!(5),
+                "activity alice"
+            );
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/explore/capture-activity",
+                    &alice,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(body_json(res).await["total"], json!(5), "capture alice");
+
+            // ── memories ──────────────────────────────────────────────
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/memories/today?date=2026-07-15",
+                    &alice,
+                    REMOTE,
+                )
+                .await;
+            let alice_memory = body_json(res).await;
+            assert_eq!(alice_memory["memory"]["photo_count"], json!(2));
+            assert_only_owner(
+                &names(&alice_memory["memory"]["photos"]),
+                &["alice", "shared"],
+                "memory alice",
+            );
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/memories/today?date=2026-07-15",
+                    &bob,
+                    REMOTE,
+                )
+                .await;
+            let bob_memory = body_json(res).await;
+            assert_eq!(bob_memory["memory"]["photo_count"], json!(2));
+            assert_only_owner(
+                &names(&bob_memory["memory"]["photos"]),
+                &["bob", "shared"],
+                "memory bob",
+            );
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/memories/today?date=2026-07-15",
+                    &chief,
+                    REMOTE,
+                )
+                .await;
+            let chief_memory = body_json(res).await;
+            assert_eq!(
+                chief_memory["memory"]["photo_count"],
+                json!(3),
+                "admin sees every photo on this day"
+            );
+
+            // ── albums ────────────────────────────────────────────────
+            let res = server
+                .signed(Method::GET, "/api/v1/albums", &alice, REMOTE)
+                .await;
+            let alice_albums = body_json(res).await;
+            let alice_album_list = alice_albums.as_array().unwrap();
+            assert_eq!(
+                alice_album_list.len(),
+                1,
+                "alice must not see bob-only album"
+            );
+            assert_eq!(alice_album_list[0]["name"], json!("Mixed"));
+            assert_eq!(
+                alice_album_list[0]["photo_count"],
+                json!(2),
+                "album count is scoped"
+            );
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    &format!("/api/v1/albums/{mixed_album}/photos"),
+                    &alice,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let album_photos = names(&body_json(res).await);
+            assert_eq!(album_photos.len(), 2);
+            assert_only_owner(&album_photos, &["alice", "shared"], "album photos alice");
+
+            let res = server
+                .signed(Method::GET, "/api/v1/albums", &chief, REMOTE)
+                .await;
+            let chief_albums = body_json(res).await;
+            let chief_mixed = chief_albums
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["name"] == "Mixed")
+                .unwrap();
+            assert_eq!(chief_mixed["photo_count"], json!(3));
+
+            // ── people ────────────────────────────────────────────────
+            for (token, expected, who) in [(&alice, 2, "alice"), (&bob, 2, "bob"), (&chief, 3, "admin")]
+            {
+                let res = server
+                    .signed(Method::GET, "/api/v1/people", token, REMOTE)
+                    .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                let people = body_json(res).await;
+                let alex = people
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["name"] == "Alex")
+                    .unwrap_or_else(|| panic!("{who}: Alex missing"));
+                assert_eq!(alex["photo_count"], json!(expected), "{who} people count");
+            }
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    &format!("/api/v1/people/{person_id}/photos"),
+                    &alice,
+                    REMOTE,
+                )
+                .await;
+            let person_photos = names(&body_json(res).await["photos"]);
+            assert_eq!(person_photos.len(), 2);
+            assert_only_owner(&person_photos, &["alice", "shared"], "person photos alice");
+
+            // ── duplicates ────────────────────────────────────────────
+            let res = server
+                .signed(Method::GET, "/api/v1/utilities/duplicates", &alice, REMOTE)
+                .await;
+            let alice_dups = body_json(res).await;
+            assert_eq!(alice_dups.as_array().unwrap().len(), 1);
+            assert_eq!(alice_dups[0]["photo_count"], json!(2));
+
+            let res = server
+                .signed(Method::GET, "/api/v1/utilities/duplicates", &bob, REMOTE)
+                .await;
+            assert!(
+                body_json(res).await.as_array().unwrap().is_empty(),
+                "bob has no duplicate pair among his own photos"
+            );
+
+            let res = server
+                .signed(Method::GET, "/api/v1/utilities/duplicates", &chief, REMOTE)
+                .await;
+            assert_eq!(body_json(res).await[0]["photo_count"], json!(3));
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/utilities/visual-duplicates",
+                    &alice,
+                    REMOTE,
+                )
+                .await;
+            let visual = body_json(res).await;
+            assert_eq!(visual["clusters"].as_array().unwrap().len(), 1);
+            assert_eq!(visual["clusters"][0]["photos"].as_array().unwrap().len(), 2);
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/utilities/visual-duplicates",
+                    &bob,
+                    REMOTE,
+                )
+                .await;
+            assert!(
+                body_json(res).await["clusters"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+
+            let res = server
+                .signed(
+                    Method::GET,
+                    "/api/v1/utilities/visual-duplicates",
+                    &chief,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(
+                body_json(res).await["clusters"][0]["photos"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                3
+            );
+
+            // ── maps (geo points helper used by /maps/cache/photos) ────
+            let alice_scope = PhotoScope {
+                per_user: true,
+                owner_filter: Some(alice_id),
+            };
+            let mut alice_points =
+                crate::routes::maps::visible_geo_points(db, &alice_scope).await;
+            alice_points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(alice_points, vec![(10.0, 10.0), (30.0, 30.0)]);
+
+            let all_scope = PhotoScope {
+                per_user: true,
+                owner_filter: None,
+            };
+            let all_points = crate::routes::maps::visible_geo_points(db, &all_scope).await;
+            assert_eq!(all_points.len(), 3, "admin sees every geotagged point");
+
+            // ── shares ────────────────────────────────────────────────
+            let res = server
+                .signed_post(
+                    "/api/v1/shares",
+                    &alice,
+                    json!({ "resource_type": "photo", "resource_id": b1.to_string() }),
+                )
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::NOT_FOUND,
+                "alice must not share bob's photo"
+            );
+
+            let res = server
+                .signed_post(
+                    "/api/v1/shares",
+                    &alice,
+                    json!({ "resource_type": "album", "resource_id": mixed_album.to_string() }),
+                )
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::NOT_FOUND,
+                "alice must not share an album holding bob's photo"
+            );
+
+            let res = server
+                .signed_post(
+                    "/api/v1/shares",
+                    &alice,
+                    json!({ "resource_type": "photo", "resource_id": a1.to_string() }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "alice shares her own photo");
+            let alice_share = body_json(res).await;
+            let alice_token = alice_share["share_token"].as_str().unwrap().to_string();
+
+            let res = server
+                .signed_post(
+                    "/api/v1/shares",
+                    &chief,
+                    json!({ "resource_type": "photo", "resource_id": b2.to_string() }),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "admin can share any photo");
+            let chief_share = body_json(res).await;
+            let chief_token = chief_share["share_token"].as_str().unwrap().to_string();
+
+            // ── share list + revoke are scoped too ────────────────────
+            let res = server
+                .signed(Method::GET, "/api/v1/shares", &alice, REMOTE)
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let alice_shares = body_json(res).await;
+            let alice_list = alice_shares.as_array().unwrap();
+            assert_eq!(alice_list.len(), 1, "alice lists only her own link");
+            assert_eq!(alice_list[0]["share_token"], json!(alice_token));
+            assert_eq!(alice_list[0]["resource_name"], json!("alice-1.jpg"));
+            assert_eq!(
+                alice_list[0]["share_url"],
+                json!(format!("/api/v1/shares/{alice_token}"))
+            );
+            assert!(
+                alice_list[0].get("password_hash").is_none(),
+                "password hash must not be listed"
+            );
+
+            let res = server
+                .signed(Method::GET, "/api/v1/shares", &bob, REMOTE)
+                .await;
+            assert!(
+                body_json(res).await.as_array().unwrap().is_empty(),
+                "bob has no links of his own"
+            );
+
+            let res = server
+                .signed(Method::GET, "/api/v1/shares", &chief, REMOTE)
+                .await;
+            assert_eq!(
+                body_json(res).await.as_array().unwrap().len(),
+                2,
+                "admin lists every link"
+            );
+
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    &format!("/api/v1/shares/{alice_token}"),
+                    &bob,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(
+                res.status(),
+                StatusCode::NOT_FOUND,
+                "bob must not revoke alice's link"
+            );
+
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    &format!("/api/v1/shares/{chief_token}"),
+                    &chief,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "admin revokes any link");
+
+            let res = server
+                .signed(
+                    Method::DELETE,
+                    &format!("/api/v1/shares/{alice_token}"),
+                    &alice,
+                    REMOTE,
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK, "alice revokes her own link");
+
+            let res = server
+                .signed(Method::GET, "/api/v1/shares", &alice, REMOTE)
+                .await;
+            assert!(body_json(res).await.as_array().unwrap().is_empty());
+
+            // ── Google Takeout import stamps the importer ──────────────
+            let boundary = "prismtestboundary";
+            let mut multipart_body = Vec::new();
+            multipart_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            multipart_body.extend_from_slice(
+                b"Content-Disposition: form-data; name=\"file\"; filename=\"takeout.jpg\"\r\n\
+                  Content-Type: image/jpeg\r\n\r\n",
+            );
+            multipart_body.extend_from_slice(b"\xff\xd8\xff\xd9");
+            multipart_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            let auth_header = format!("Bearer {alice}");
+            let content_type = format!("multipart/form-data; boundary={boundary}");
+            let req = build(
+                Method::POST,
+                "/api/v1/utilities/google-import",
+                Some(REMOTE),
+                &[
+                    ("authorization", auth_header.as_str()),
+                    ("content-type", content_type.as_str()),
+                ],
+                Body::from(multipart_body),
+            );
+            let res = server.send(req).await;
+            assert_eq!(res.status(), StatusCode::OK, "google import failed");
+            let imported = body_json(res).await;
+            assert_eq!(imported["imported"], json!(1), "import body: {imported}");
+            let imported_id = imported["photos"][0]["id"].as_i64().unwrap();
+            let imported_owner: Option<i64> =
+                sqlx::query_scalar("SELECT owner_id FROM photos WHERE id = ?")
+                    .bind(imported_id)
+                    .fetch_one(db)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                imported_owner,
+                Some(alice_id),
+                "google import must stamp the importer in per-user mode"
+            );
+
+            // ── shared mode restores the single library ───────────────
+            library_scope::set_mode(db, MODE_SHARED).await.unwrap();
+            let res = server
+                .signed(Method::GET, "/api/v1/explore?limit=100", &alice, REMOTE)
+                .await;
+            assert_eq!(
+                names(&body_json(res).await).len(),
+                9,
+                "shared mode shows every photo to everyone"
+            );
+        }
     }
 
     // ── End-to-end smoke: import → index → search → edit → export → share → ──
@@ -6189,5 +7301,272 @@ mod multi_master_sync_tests {
                 .is_none()
         );
         let _ = id;
+    }
+}
+
+mod backup_restore_tests {
+    use axum::{extract::State as AxumState, http::StatusCode, routing::get, Router};
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::services::backup::{self, restore, S3Client, WebdavClient};
+    use crate::tests::server_enhancement_tests::create_test_state_with_dirs;
+
+    const PART_0: &[u8] = b"hello ";
+    const PART_1: &[u8] = b"world";
+
+    fn sha_hex(bytes: &[u8]) -> String {
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    async fn mock_store(fail_part_1: Arc<AtomicBool>) -> (String, tokio::task::JoinHandle<()>) {
+        let router = Router::new()
+            .route("/*key", get(handler))
+            .with_state(fail_part_1);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    async fn handler(
+        AxumState(fail): AxumState<Arc<AtomicBool>>,
+        uri: axum::http::Uri,
+    ) -> Result<Vec<u8>, StatusCode> {
+        let path = uri.path();
+        if path.contains("_p1") {
+            if fail.load(Ordering::SeqCst) {
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            Ok(PART_1.to_vec())
+        } else if path.contains("_p0") {
+            Ok(PART_0.to_vec())
+        } else {
+            Err(StatusCode::NOT_FOUND)
+        }
+    }
+
+    async fn seed_parts(
+        db: &crate::db::DbPool,
+        destination: &str,
+        sha: &str,
+        name: &str,
+        keys: &[String],
+    ) {
+        for (index, key) in keys.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO backup_items
+                 (destination, content_sha256, file_name, mime_type, file_size,
+                  part_index, part_total, remote_file_id, status)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'uploaded')",
+            )
+            .bind(destination)
+            .bind(sha)
+            .bind(name)
+            .bind("text/plain")
+            .bind((PART_0.len() + PART_1.len()) as i64)
+            .bind(index as i64)
+            .bind(keys.len() as i64)
+            .bind(key)
+            .execute(db)
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_reassembles_parts_verifies_hash_and_dedupes() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state_with_dirs(
+            pool.clone(),
+            temp.path().join("uploads"),
+            temp.path().join("thumbs"),
+        );
+        let (base, server) = mock_store(Arc::new(AtomicBool::new(false))).await;
+        let sha = sha_hex(&[PART_0, PART_1].concat());
+        let keys = vec![
+            format!("prism-parts/aa/{sha}_p0"),
+            format!("prism-parts/aa/{sha}_p1"),
+        ];
+        seed_parts(&pool, backup::S3, &sha, "greeting.txt", &keys).await;
+
+        let client = restore::Client::S3(S3Client::new(
+            &base,
+            "us-east-1",
+            "bucket",
+            "access",
+            "secret",
+            true,
+        ));
+        let outcome = restore::restore_one(
+            &pool,
+            &client,
+            backup::S3,
+            &state.config.upload_dir,
+            &state.config.thumbnails_dir,
+            "balanced",
+            &sha,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.error.is_none(), "{}", outcome.error.unwrap_or_default());
+        assert_eq!(outcome.bytes, 11);
+        assert!(outcome.photo_id.is_some());
+        let restored = state.config.upload_dir.join("greeting.txt");
+        assert_eq!(std::fs::read(&restored).unwrap(), [PART_0, PART_1].concat());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE content_sha256 = ?")
+            .bind(&sha)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // A second run sees the hash and skips rather than duplicating.
+        let again = restore::restore_one(
+            &pool,
+            &client,
+            backup::S3,
+            &state.config.upload_dir,
+            &state.config.thumbnails_dir,
+            "balanced",
+            &sha,
+        )
+        .await
+        .unwrap();
+        assert!(again.skipped);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_a_hash_mismatch_without_importing() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state_with_dirs(
+            pool.clone(),
+            temp.path().join("uploads"),
+            temp.path().join("thumbs"),
+        );
+        let (base, server) = mock_store(Arc::new(AtomicBool::new(false))).await;
+        let bad_sha = "0".repeat(64);
+        let keys = vec![
+            format!("prism-parts/00/{bad_sha}_p0"),
+            format!("prism-parts/00/{bad_sha}_p1"),
+        ];
+        seed_parts(&pool, backup::WEBDAV, &bad_sha, "bad.txt", &keys).await;
+        let client = restore::Client::Webdav(WebdavClient::new(&base, "", ""));
+
+        let outcome = restore::restore_one(
+            &pool,
+            &client,
+            backup::WEBDAV,
+            &state.config.upload_dir,
+            &state.config.thumbnails_dir,
+            "balanced",
+            &bad_sha,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.error.unwrap().contains("Hash mismatch"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(!state.config.upload_dir.join("bad.txt").exists());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn restore_resumes_after_a_part_failure() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let state = create_test_state_with_dirs(
+            pool.clone(),
+            temp.path().join("uploads"),
+            temp.path().join("thumbs"),
+        );
+        let fail = Arc::new(AtomicBool::new(true));
+        let (base, server) = mock_store(fail.clone()).await;
+        let sha = sha_hex(&[PART_0, PART_1].concat());
+        let keys = vec![
+            format!("prism-parts/aa/{sha}_p0"),
+            format!("prism-parts/aa/{sha}_p1"),
+        ];
+        seed_parts(&pool, backup::WEBDAV, &sha, "retry.txt", &keys).await;
+        let client = restore::Client::Webdav(WebdavClient::new(&base, "", ""));
+
+        let first = restore::restore_one(
+            &pool,
+            &client,
+            backup::WEBDAV,
+            &state.config.upload_dir,
+            &state.config.thumbnails_dir,
+            "balanced",
+            &sha,
+        )
+        .await;
+        assert!(first.is_err(), "first run must fail while part 1 is down");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+
+        fail.store(false, Ordering::SeqCst);
+        let second = restore::restore_one(
+            &pool,
+            &client,
+            backup::WEBDAV,
+            &state.config.upload_dir,
+            &state.config.thumbnails_dir,
+            "balanced",
+            &sha,
+        )
+        .await
+        .unwrap();
+        assert!(second.error.is_none(), "{}", second.error.unwrap_or_default());
+        assert_eq!(std::fs::read(state.config.upload_dir.join("retry.txt")).unwrap(), [PART_0, PART_1].concat());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn restore_plan_counts_parts_and_existing_photos() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let sha = sha_hex(&[PART_0, PART_1].concat());
+        let keys = vec![
+            format!("prism-parts/aa/{sha}_p0"),
+            format!("prism-parts/aa/{sha}_p1"),
+        ];
+        seed_parts(&pool, backup::S3, &sha, "greeting.txt", &keys).await;
+        let plan = restore::plan(&pool, backup::S3).await.unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].parts_uploaded, 2);
+        assert_eq!(plan[0].part_total, 2);
+        assert!(!plan[0].already_present);
+
+        sqlx::query(
+            "INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, content_sha256) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+            .bind("test-uuid")
+            .bind("greeting.txt")
+            .bind("/tmp/greeting.txt")
+            .bind(1i32)
+            .bind(1i32)
+            .bind(1.0f64)
+            .bind(&sha)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let plan = restore::plan(&pool, backup::S3).await.unwrap();
+        assert!(plan[0].already_present);
     }
 }

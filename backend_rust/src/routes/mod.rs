@@ -1061,26 +1061,29 @@ async fn enforce_photo_scope(
 
 /// create_router - Handles create router.
 pub fn create_router(state: Arc<AppState>) -> Router {
-    // CORS: use ALLOWED_ORIGINS env var (comma-separated) for production,
-    // or fall back to the default dev origins.
-    let cors = match std::env::var("ALLOWED_ORIGINS") {
-        Ok(val) if val == "*" => CorsLayer::very_permissive(),
-        Ok(val) => {
-            let origins: Vec<header::HeaderValue> = val
-                .split(',')
-                .filter_map(|s| s.trim().parse().ok())
-                .collect();
-            CorsLayer::new()
-                .allow_origin(origins)
-                .allow_methods(Any)
-                .allow_headers(Any)
-        }
-        Err(_) => CorsLayer::new()
+    // CORS: DB-backed allowed_origins (already merged with ALLOWED_ORIGINS by
+    // Config::from_env + app_config::apply_overrides). Empty means the default
+    // private-network origins predicate.
+    let cors = if state.config.allowed_origins.iter().any(|o| o.trim() == "*") {
+        CorsLayer::very_permissive()
+    } else if !state.config.allowed_origins.is_empty() {
+        let origins: Vec<header::HeaderValue> = state
+            .config
+            .allowed_origins
+            .iter()
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
+        CorsLayer::new()
+            .allow_origin(origins)
+            .allow_methods(Any)
+            .allow_headers(Any)
+    } else {
+        CorsLayer::new()
             .allow_origin(AllowOrigin::predicate(|origin, _| {
                 is_private_network_origin(origin)
             }))
             .allow_methods(Any)
-            .allow_headers(Any),
+            .allow_headers(Any)
     };
     let api_routes = Router::new()
         .route("/photos/stats", get(system::get_photo_stats))
@@ -1346,6 +1349,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             get(settings::get_advanced_settings).post(settings::save_advanced_settings),
         )
         .route(
+            "/settings/relay/test",
+            post(settings::test_relay_connection),
+        )
+        .route(
             "/settings/profile",
             get(settings::get_settings_profile).post(settings::import_settings_profile),
         )
@@ -1406,7 +1413,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/settings/onboarding",
-            post(settings::save_onboarding_settings),
+            get(settings::get_onboarding_settings).post(settings::save_onboarding_settings),
         )
         .route(
             "/settings/security",
@@ -1445,12 +1452,29 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/backups/webdav/run", post(backups::run_webdav_backup))
         .route("/backups/webdav/retry", post(backups::retry_webdav_backup))
         .route(
+            "/backups/webdav/restore/plan",
+            get(backups::webdav_restore_plan),
+        )
+        .route("/backups/webdav/restore", post(backups::webdav_restore))
+        .route("/backups/webdav/restore/:job_id", get(backups::webdav_restore_job))
+        .route(
+            "/backups/webdav/restore/:job_id/cancel",
+            post(backups::webdav_cancel_restore),
+        )
+        .route(
             "/backups/s3",
             get(backups::get_s3_backup).put(backups::save_s3_backup),
         )
         .route("/backups/s3/test", post(backups::test_s3_backup))
         .route("/backups/s3/run", post(backups::run_s3_backup))
         .route("/backups/s3/retry", post(backups::retry_s3_backup))
+        .route("/backups/s3/restore/plan", get(backups::s3_restore_plan))
+        .route("/backups/s3/restore", post(backups::s3_restore))
+        .route("/backups/s3/restore/:job_id", get(backups::s3_restore_job))
+        .route(
+            "/backups/s3/restore/:job_id/cancel",
+            post(backups::s3_cancel_restore),
+        )
         .route(
             "/backups/telegram/retry",
             post(backups::retry_telegram_backup),
@@ -1625,15 +1649,15 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/sync/conflicts/resolve", post(sync::resolve_conflict))
         .route("/stories/generate", post(stories::generate_story))
         .route("/stories/event/:event_id", get(stories::get_event_story))
-        .route("/video/export", post(video::start_export))
-        .route("/video/export/:job_id", get(video::get_export_status))
-        .route(
-            "/video/export/:job_id/download",
-            get(video::download_export),
-        )
         .route("/video/subtitles/generate", post(video::generate_subtitles))
-        .route("/shares", post(shares::create_share))
-        .route("/shares/", post(shares::create_share))
+        .route(
+            "/shares",
+            post(shares::create_share).get(shares::list_shares),
+        )
+        .route(
+            "/shares/",
+            post(shares::create_share).get(shares::list_shares),
+        )
         .route(
             "/shares/:token",
             get(shares::get_shared_resource).delete(shares::revoke_share),

@@ -17,6 +17,7 @@
 //!   revocation at "within a minute" instead of "when it expires".
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -778,14 +779,123 @@ pub async fn set_setting(pool: &SqlitePool, key: &str, value: &str) -> Result<()
 ///
 /// No user is ever created with a generated password nobody can see. With no
 /// env and no users, `/api/v1/auth/setup` opens for the first client.
-pub async fn bootstrap_admin_from_env(pool: &SqlitePool) {
+pub async fn bootstrap_admin_from_env(pool: &SqlitePool, db_dir: Option<&Path>) {
+    // An explicit setup code from the environment wins over the generated one.
+    // Only meaningful while the library is unclaimed: once an account exists the
+    // setup route is closed anyway.
+    apply_setup_token_override(pool, env_value("PRISM_SETUP_TOKEN")).await;
     bootstrap_admin(
         pool,
         env_value("PRISM_RESET_ADMIN_PASSWORD"),
         env_value("PRISM_ADMIN_USERNAME"),
         env_value("PRISM_ADMIN_PASSWORD"),
+        db_dir,
     )
     .await;
+}
+
+/// Store an explicit `PRISM_SETUP_TOKEN` while the library is unclaimed. Too-short
+/// values are ignored (the generator supplies a code instead).
+pub async fn apply_setup_token_override(pool: &SqlitePool, token: Option<String>) {
+    let Some(token) = token else { return };
+    if has_users(pool).await {
+        return;
+    }
+    let token = token.trim();
+    if token.len() < 8 {
+        warn!("PRISM_SETUP_TOKEN ignored: it must be at least 8 characters.");
+        return;
+    }
+    if let Err(e) = set_setting(pool, "auth_setup_token", token).await {
+        warn!("PRISM_SETUP_TOKEN could not be stored: {e}");
+    }
+}
+
+/// Unambiguous alphabet for the first-run setup code: no I/O/0/1, and exactly
+/// 32 characters so `byte % 32` has no modulo bias.
+const SETUP_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const SETUP_CODE_LEN: usize = 8;
+
+/// Generate a first-run setup code in `XXXX-XXXX` form from OS randomness.
+pub fn generate_setup_code() -> String {
+    let mut raw = [0u8; SETUP_CODE_LEN];
+    OsRng.fill_bytes(&mut raw);
+    let mut code = String::with_capacity(SETUP_CODE_LEN + 1);
+    for (index, byte) in raw.iter().enumerate() {
+        if index == 4 {
+            code.push('-');
+        }
+        code.push(SETUP_CODE_ALPHABET[(*byte as usize) % SETUP_CODE_ALPHABET.len()] as char);
+    }
+    code
+}
+
+/// Where the setup code file lives for a given `DATABASE_URL` (`None` for an
+/// in-memory database, which has no directory to put it in).
+pub fn setup_code_path(database_url: &str) -> Option<PathBuf> {
+    let file = database_url.trim_start_matches("sqlite://");
+    if file.is_empty() || file == ":memory:" {
+        return None;
+    }
+    let parent = Path::new(file).parent()?;
+    if parent.as_os_str().is_empty() {
+        Some(PathBuf::from("setup-code.txt"))
+    } else {
+        Some(parent.join("setup-code.txt"))
+    }
+}
+
+/// Persist the code next to the database with owner-only permissions, so a
+/// Docker user can read it with `cat /data/db/setup-code.txt`.
+pub fn write_setup_code_file(db_dir: &Path, code: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(db_dir)?;
+    let path = db_dir.join("setup-code.txt");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The file may have existed with broader permissions from an older run.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    writeln!(file, "{code}")?;
+    Ok(path)
+}
+
+/// Remove the code file once the library has been claimed.
+pub fn remove_setup_code_file(database_url: &str) {
+    if let Some(path) = setup_code_path(database_url) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The stored setup token, trimmed; `None` when unset or blank.
+pub async fn setup_token(pool: &SqlitePool) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM settings WHERE key = 'auth_setup_token'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|value: String| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+pub async fn setup_token_is_set(pool: &SqlitePool) -> bool {
+    setup_token(pool).await.is_some()
+}
+
+/// Close the setup window after the first successful claim.
+pub async fn clear_setup_token(pool: &SqlitePool) {
+    let _ = sqlx::query("DELETE FROM settings WHERE key = 'auth_setup_token'")
+        .execute(pool)
+        .await;
 }
 
 /// The env-driven logic with the values passed in. Tests drive this directly
@@ -796,6 +906,7 @@ pub async fn bootstrap_admin(
     reset_password: Option<String>,
     admin_username: Option<String>,
     admin_password: Option<String>,
+    db_dir: Option<&Path>,
 ) {
     let username = admin_username
         .clone()
@@ -867,7 +978,28 @@ pub async fn bootstrap_admin(
     }
 
     if !has_users(pool).await {
-        warn!("Prism has no accounts yet: the first client to reach /api/v1/auth/setup becomes admin. Bind HOST=127.0.0.1 or claim it from this machine now.");
+        // Close the remote first-run window by default: remote claimers must
+        // present this code, while loopback clients (with loopback trust on)
+        // still claim with no extra step. Persisted so restarts show the same
+        // code until the library is claimed.
+        let code = match setup_token(pool).await {
+            Some(existing) => existing,
+            None => {
+                let generated = generate_setup_code();
+                if let Err(e) = set_setting(pool, "auth_setup_token", &generated).await {
+                    warn!("Could not persist the first-run setup code: {e}");
+                }
+                generated
+            }
+        };
+        if let Some(dir) = db_dir {
+            if let Err(e) = write_setup_code_file(dir, &code) {
+                warn!("Could not write setup-code.txt: {e}");
+            }
+        }
+        warn!(
+            "Prism first-run setup code: {code} (needed for remote claim; localhost does not need it)"
+        );
     }
 }
 

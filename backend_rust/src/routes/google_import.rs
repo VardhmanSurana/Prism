@@ -13,6 +13,7 @@ use crate::AppState;
 /// the library database. Returns a manifest of imported files.
 pub async fn google_takeout_import(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     multipart: axum::extract::Multipart,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let mut photos: Vec<Value> = Vec::new();
@@ -100,8 +101,9 @@ pub async fn google_takeout_import(
             r#"INSERT INTO photos (
                 uuid, path, filename, date_taken, date, upload_date,
                 latitude, longitude, caption, hash, file_size,
-                file_type, mime_type, is_trash, is_locked, is_favorite
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)"#,
+                file_type, mime_type, is_trash, is_locked, is_favorite,
+                width, height, aspect_ratio
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 1.0)"#,
         )
         .bind(chrono::Utc::now().to_rfc3339()) // uuid
         .bind(&path_str)
@@ -122,6 +124,16 @@ pub async fn google_takeout_import(
         match result {
             Ok(res) => {
                 let photo_id = crate::db::last_insert_id(&res);
+                // Per-user libraries: stamp the importer like a regular upload.
+                if let Err(e) = crate::services::library_scope::assign_owner(
+                    &state.db,
+                    photo_id,
+                    principal.as_ref(),
+                )
+                .await
+                {
+                    errors.push(format!("Failed to assign owner for {}: {}", filename, e));
+                }
                 photos.push(json!({
                     "id": photo_id,
                     "filename": filename,

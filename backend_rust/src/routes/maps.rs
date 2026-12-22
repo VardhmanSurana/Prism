@@ -298,10 +298,29 @@ pub struct CachePhotosRequest {
     pub max_zoom: Option<u32>,
 }
 
+/// Distinct coordinates of geotagged photos the caller may see.
+pub(crate) async fn visible_geo_points(
+    db: &sqlx::SqlitePool,
+    scope: &crate::services::library_scope::PhotoScope,
+) -> Vec<(f64, f64)> {
+    let mut sql = String::from(
+        "SELECT DISTINCT latitude, longitude FROM photos WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND is_trash = 0",
+    );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    let mut query = sqlx::query_as::<_, (f64, f64)>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    query.fetch_all(db).await.unwrap_or_default()
+}
+
 /// POST /api/v1/maps/cache/photos
 /// Pre-downloads and stores tiles for all photos that have GPS coordinates.
 pub async fn cache_photos(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     payload: Option<Json<CachePhotosRequest>>,
 ) -> Result<Json<Value>, StatusCode> {
     {
@@ -323,13 +342,13 @@ pub async fn cache_photos(
         None => ("osm".to_string(), 2, 12),
     };
 
-    // Query distinct latitude & longitude from photos
-    let rows: Vec<(f64, f64)> = sqlx::query_as::<_, (f64, f64)>(
-        "SELECT DISTINCT latitude, longitude FROM photos WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND is_trash = 0"
+    // Query distinct latitude & longitude from photos the caller may see.
+    let scope = crate::services::library_scope::PhotoScope::for_principal(
+        &state.db,
+        principal.as_ref(),
     )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .await;
+    let rows = visible_geo_points(&state.db, &scope).await;
 
     if rows.is_empty() {
         return Ok(Json(json!({

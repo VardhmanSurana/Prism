@@ -1,0 +1,23 @@
+name: Docker smoke
+
+# Nightly end-to-end check of the Docker one-command flow: build the image,
+# wait for /health, read the generated setup code, claim the admin, assert 201.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Docker smoke test
+        run: bash prism-server/smoke.sh
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose -p "prism-smoke-$$" logs --tail=120 || true

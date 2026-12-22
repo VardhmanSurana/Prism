@@ -2,6 +2,26 @@ use serde_json::{json, Value};
 use std::process::Command;
 use uuid::Uuid;
 
+static WHISPER_MODEL_OVERRIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// configure_whisper_model - Applies the DB-backed whisper model path at startup.
+pub fn configure_whisper_model(model: Option<String>) {
+    if let Some(model) = model {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            let _ = WHISPER_MODEL_OVERRIDE.set(trimmed.to_string());
+        }
+    }
+}
+
+/// Resolve the whisper.cpp model path: DB setting, then WHISPER_MODEL, then default.
+fn whisper_model() -> String {
+    if let Some(model) = WHISPER_MODEL_OVERRIDE.get() {
+        return model.clone();
+    }
+    std::env::var("WHISPER_MODEL").unwrap_or_else(|_| "models/ggml-small.en.bin".to_string())
+}
+
 /// Parse Whisper timestamp strings (`"HH:MM:SS,mmm"`, `"HH:MM:SS.mmm"`,
 /// `"MM:SS.mmm"`, or numeric seconds) into `f64` seconds.
 pub fn parse_whisper_timestamp(raw: &Value) -> Option<f64> {
@@ -120,8 +140,7 @@ fn generate_subtitles_blocking(video_path: &str) -> Result<Vec<Value>, String> {
         ));
     }
 
-    let whisper_model =
-        std::env::var("WHISPER_MODEL").unwrap_or_else(|_| "models/ggml-small.en.bin".to_string());
+    let whisper_model = whisper_model();
 
     let whisper_status = Command::new("whisper-cli")
         .args(["-m", &whisper_model, "-oj", "-of"])

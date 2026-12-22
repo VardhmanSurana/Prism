@@ -17,6 +17,16 @@ pub struct Config {
     pub thumb_quality: String,
     /// Thumbnail storage format: "jpeg" (default) or "webp".
     pub thumb_format: String,
+    /// Parallel analysis jobs the worker may run at once (1–64).
+    pub worker_concurrency: usize,
+    /// Extra CORS origins; empty means "private-network origins only".
+    pub allowed_origins: Vec<String>,
+    /// Path to the whisper.cpp model for subtitle generation.
+    pub whisper_model: Option<String>,
+    /// Preferred embedding engine ("embeddinggemma2" or "siglip2").
+    pub embedding_model: Option<String>,
+    /// Cosine-distance ceiling for semantic search (0.0–2.0).
+    pub semantic_max_distance: Option<f32>,
 }
 
 impl Config {
@@ -78,6 +88,32 @@ impl Config {
                     .join("map_cache")
             });
 
+        let worker_concurrency = env::var("WORKER_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(2)
+            .clamp(1, 64);
+        let allowed_origins = env::var("ALLOWED_ORIGINS")
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let whisper_model = env::var("WHISPER_MODEL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let embedding_model = env::var("PRISM_EMBEDDING_MODEL")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
+        let semantic_max_distance = env::var("PRISM_SEMANTIC_MAX_DISTANCE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|d| d.is_finite());
+
         Config {
             port,
             host,
@@ -91,6 +127,11 @@ impl Config {
             map_cache_dir,
             thumb_quality: "balanced".to_string(),
             thumb_format: "jpeg".to_string(),
+            worker_concurrency,
+            allowed_origins,
+            whisper_model,
+            embedding_model,
+            semantic_max_distance,
         }
     }
 }
@@ -110,6 +151,11 @@ impl Default for Config {
             map_cache_dir: PathBuf::from("map_cache"),
             thumb_quality: "balanced".to_string(),
             thumb_format: "jpeg".to_string(),
+            worker_concurrency: 2,
+            allowed_origins: Vec::new(),
+            whisper_model: None,
+            embedding_model: None,
+            semantic_max_distance: None,
         }
     }
 }

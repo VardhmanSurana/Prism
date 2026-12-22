@@ -228,7 +228,7 @@ export const SecuritySettings: React.FC = () => {
         type: 'ok',
         message: token
           ? 'First-run setup now needs this token. Keep it somewhere safe.'
-          : 'First-run setup is open to the first client again.',
+          : 'The setup token was cleared. On the next restart Prism will generate a fresh code.'
       });
       await load();
     });
@@ -569,8 +569,9 @@ export const SecuritySettings: React.FC = () => {
           <h3 className={HEADING}>First-Run Setup Token</h3>
         </div>
         <p className="text-xs text-[#78716c] leading-relaxed">
-          On a fresh install the first client to open setup owns the library. Set a token here and
-          only someone who knows it can claim the account. Leave it empty to keep setup open.
+          Prism generates a setup code on first boot so remote clients cannot claim the library
+          without it; a browser on the server machine still claims with no code. Set a token here
+          to replace the generated code (and remove setup-code.txt). Leave it empty to clear it.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -593,8 +594,8 @@ export const SecuritySettings: React.FC = () => {
         </div>
         <p className="text-[11px] text-[#78716c]">
           {gate?.setup_token_set
-            ? 'A token is set: setup requires it.'
-            : 'No token: the first client to reach setup wins.'}
+            ? 'A setup code is required for remote claims.'
+            : 'No setup code: remote claims are open until someone claims the library.'}
         </p>
         {localOnly && (
           <p className="text-xs text-amber-400/80">

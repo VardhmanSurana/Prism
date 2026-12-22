@@ -1,6 +1,60 @@
 # Setup Guide
 
-This guide covers installation, configuration, and troubleshooting for Prism.
+This guide covers installing Prism (two ways: Docker or the desktop app), configuring it, and
+developing it from source. If you are unsure whether Prism fits your setup, start with the
+[honest readiness page](READINESS.md).
+
+## User install
+
+You do not need Rust, Node or a repository clone to run Prism. Pick one of the two options below.
+
+### Option A — Docker (one command)
+
+Requires Docker with the Compose plugin. From a checkout of this repository:
+
+```bash
+cd prism-server
+cp .env.example .env          # optional — nothing in it is required
+docker compose up -d
+```
+
+Open **http://localhost:8269** and enter the one-time setup code shown in the logs:
+
+```bash
+docker compose logs prism-server | grep "setup code"
+# or
+docker compose exec prism-server cat /data/db/setup-code.txt
+```
+
+The code is printed on first boot, written to `setup-code.txt` next to the database, and cleared
+after the first successful claim. If you prefer no code step at all, set
+`PRISM_ADMIN_USERNAME` and `PRISM_ADMIN_PASSWORD` in `.env` before the first start and the
+administrator exists before the first request.
+
+> [!IMPORTANT]
+> Inside a container the loopback address belongs to the container, so "the machine running the
+> server" is not your desktop: the first browser that claims the library also needs the setup
+> code. See [`prism-server/README.md`](../prism-server/README.md) for the reverse-proxy settings
+> that keep `X-Forwarded-For` from turning every browser into the server itself.
+
+### Option B — Desktop app
+
+Download the installer for your platform from the GitHub Releases page, run it, and pick a
+library folder on first launch. The desktop app runs the same server on your own machine, so
+localhost needs no password and no setup code.
+
+### After install
+
+- **First sign-in** from another device (phone on your Wi-Fi, laptop on the LAN) uses the
+  account you claimed during setup. See [First Sign-In](#first-sign-in) for the full rules.
+- **Backups**: back up the database and uploads folder before importing a large library —
+  see [Backup & Restore](../prism-server/README.md#backup--restore) for the Docker commands.
+- **Releases** are cut from this repository with `scripts/bump-version.mjs`; the release
+  process is documented in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
+
+## Developer setup
+
+Everything below is for running Prism from source.
 
 ## Prerequisites
 
@@ -118,18 +172,14 @@ shows a login screen.
 
 Opening the same server from another device — a phone on your Wi-Fi at
 `http://<server-ip>:8269`, a laptop over the LAN — is where sign-in starts. The first time, that
-device sees a **setup form**, not a login form: the username and password typed there create the
-administrator account and close the form for everyone (`409 already_initialized`).
+device sees a **setup form**, not a login form: it asks for the **setup code** printed in the
+server log (or saved in `setup-code.txt` next to the database) along with the username and
+password. Submitting it creates the administrator account and closes the form for everyone
+(`409 already_initialized`). A browser on the server machine itself claims without a code while
+loopback trust is on.
 
-Because "first client wins" is the tradeoff made for a frictionless first run, claim the account
-yourself before the port is reachable:
-
-```bash
-# 1. On the server machine, open the setup form and claim it
-xdg-open http://127.0.0.1:8269/
-# 2. Only then open the firewall / hand out the LAN URL
-sudo ufw allow 8269/tcp
-```
+The code is generated on first boot and cleared after the first claim. To pick your own, set
+`PRISM_SETUP_TOKEN` (at least 8 characters) before starting the server.
 
 If you are restoring an older install whose `admin` account was created with a generated password
 nobody was shown, set a known one from the server machine:
@@ -162,9 +212,11 @@ This will:
 
 > [!IMPORTANT]
 > Inside a container the loopback address belongs to the container, so "the machine running the
-> server" is no longer your desktop: connect to `http://localhost:8269` once, claim the account,
-> and use that password everywhere. Alternatively set `PRISM_ADMIN_USERNAME` /
-> `PRISM_ADMIN_PASSWORD` in `.env` and the account exists before the first request. See
+> server" is no longer your desktop: connect to `http://localhost:8269` once and enter the setup
+> code from `docker compose logs prism-server | grep "setup code"` (or
+> `docker compose exec prism-server cat /data/db/setup-code.txt`), then use that password
+> everywhere. Alternatively set `PRISM_ADMIN_USERNAME` / `PRISM_ADMIN_PASSWORD` in `.env` and the
+> account exists before the first request. See
 > [`prism-server/README.md`](../prism-server/README.md) for the reverse-proxy settings that keep
 > `X-Forwarded-For` from turning every browser into the server itself.
 
@@ -173,24 +225,50 @@ This will:
 ### Environment Variables
 
 Nothing loads a `.env` file: the backend reads real process environment variables only. Export
-these in your shell (or prefix the command) before starting it:
+these in your shell (or prefix the command) before starting it.
+
+**Bootstrap-only** — needed before the database exists, so they stay environment variables:
 
 ```bash
-# Backend Configuration
 export HOST=0.0.0.0
 export PORT=8269
 export DATABASE_URL=sqlite://prism.db
-export UPLOAD_DIR=uploads
-export THUMBNAILS_DIR=thumbnails
-
-# Security
-export API_KEY=your-secret-api-key  # Optional: an X-API-Key credential for scripts
-
-# AI Features
-export GPU_MODE=cpu  # auto, cuda, rocm, sycl, vulkan, cpu
-export WORKER_CONCURRENCY=2  # parallel analysis jobs (1-8, default 2)
+export WEB_STATIC_DIR=frontend/dist
 export RUST_LOG=info  # debug, info, warn, error
 ```
+
+**Optional environment fallbacks** — every runtime knob below can also be set in
+*Settings → Advanced → Server & Network* (or the rest of Advanced Settings); the database value
+wins over the environment when both are set:
+
+```bash
+# Security
+export API_KEY=your-secret-api-key        # X-API-Key credential for scripts (Security UI)
+export PRISM_SETUP_TOKEN=your-code        # override the generated first-run setup code
+
+# Storage / AI / network
+export UPLOAD_DIR=uploads
+export THUMBNAILS_DIR=thumbnails
+export MODELS_DIR=models
+export PACKS_DIR=models/packs
+export MAP_CACHE_DIR=map_cache
+export GPU_MODE=cpu                        # auto, cuda, rocm, sycl, vulkan, cpu
+export WORKER_CONCURRENCY=2               # parallel analysis jobs (1–64, default 2)
+export ALLOWED_ORIGINS=https://photos.example.com  # comma-separated CORS origins, or *
+export WHISPER_MODEL=models/ggml-small.en.bin      # subtitle model path
+export PRISM_EMBEDDING_MODEL=siglip2       # embeddinggemma2 or siglip2
+export PRISM_SEMANTIC_MAX_DISTANCE=0.92   # cosine-distance ceiling (0–2)
+export PRISM_RELAY_URL=wss://relay.example.com    # relay tunnel (Settings → Advanced)
+export PRISM_RELAY_TOKEN=…
+export PRISM_RELAY_DEVICE=prism
+```
+
+| Where to change it | Variables |
+|---|---|
+| Environment only (bootstrap) | `HOST`, `PORT`, `DATABASE_URL`, `WEB_STATIC_DIR`, `HOME`, `LD_LIBRARY_PATH`, `RUST_LOG` |
+| Settings → Advanced (DB, falls back to env) | `UPLOAD_DIR`, `THUMBNAILS_DIR`, `MODELS_DIR`, `MAP_CACHE_DIR`, `PACKS_DIR`, `GPU_MODE`, `WORKER_CONCURRENCY`, `ALLOWED_ORIGINS`, `WHISPER_MODEL`, `PRISM_EMBEDDING_MODEL`, `PRISM_SEMANTIC_MAX_DISTANCE`, `PRISM_RELAY_URL`, `PRISM_RELAY_TOKEN`, `PRISM_RELAY_DEVICE` |
+| Settings → Security | `API_KEY` |
+| Environment or first-run claim | `PRISM_SETUP_TOKEN`, `PRISM_ADMIN_USERNAME`, `PRISM_ADMIN_PASSWORD`, `PRISM_RESET_ADMIN_PASSWORD` |
 
 For Docker deployments, `prism-server/.env.example` documents the variables the container
 reads (including `PRISM_PORT`, `GPU_MODE`, and the optional admin bootstrap settings).

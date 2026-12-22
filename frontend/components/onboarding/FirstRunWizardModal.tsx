@@ -2,18 +2,23 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Check,
+  Download,
   FolderOpen,
   Layers,
+  Loader2,
   MessageSquare,
   ScanFace,
   ScanText,
   Search,
   ShieldCheck,
+  Smartphone,
   Type,
   Wand2,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { API_BASE } from '../../constants';
+import { markOnboardingCompleted } from '../../services/onboarding';
 import { openFileFolderBrowser } from '../../services/FileFolderBrowserService';
 import { useGalleryLayoutStore, type PhotoDensity } from '../../store/galleryLayoutStore';
 import { useSettingsStore } from '../../store/settingsStore';
@@ -101,6 +106,28 @@ const DENSITIES: { value: PhotoDensity; label: string; previewColumns: number }[
 const accentColorOf = (accent: AccentTone): string =>
   ACCENTS.find((option) => option.value === accent)?.color ?? '#a8a29e';
 
+/** Core models offered as a one-click download during onboarding. */
+const RECOMMENDED_MODEL_IDS = ['siglip2', 'face_id', 'rapid_ocr'] as const;
+
+interface ModelRow {
+  id: string;
+  name: string;
+  is_downloaded: boolean;
+  total_size_bytes?: number;
+  gated?: boolean;
+}
+
+interface ModelProgressRow {
+  status: 'not_downloaded' | 'downloading' | 'completed' | 'error' | 'paused' | string;
+  progress_percent?: number;
+}
+
+const formatModelSize = (bytes?: number): string => {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1024 ** 2)} MB`;
+};
+
 const readStoredAccent = (): AccentTone => {
   if (typeof window === 'undefined') return 'gray';
   const stored = localStorage.getItem('prism_accent');
@@ -150,13 +177,118 @@ export const FirstRunWizardModal: React.FC<FirstRunWizardModalProps> = ({ isOpen
 
   const [isFinishing, setIsFinishing] = useState(false);
 
+  const [models, setModels] = useState<ModelRow[]>([]);
+  const [modelProgress, setModelProgress] = useState<Record<string, ModelProgressRow>>({});
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [startingDownloads, setStartingDownloads] = useState(false);
+  const [networkInfo, setNetworkInfo] = useState<{ local_ip?: string; port?: number } | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+
   const accentHex = accentColorOf(accent);
   const previewColumns = DENSITIES.find((option) => option.value === density)?.previewColumns ?? 3;
+
+  const refreshModels = useCallback(async () => {
+    try {
+      const [modelsRes, progressRes] = await Promise.all([
+        fetch(`${API_BASE}/api/v1/models`),
+        fetch(`${API_BASE}/api/v1/models/progress`),
+      ]);
+      if (modelsRes.ok) {
+        const data = (await modelsRes.json()) as { models?: ModelRow[] };
+        setModels(Array.isArray(data.models) ? data.models : []);
+        setModelsError(null);
+      }
+      if (progressRes.ok) {
+        const data = (await progressRes.json()) as {
+          progress?: Record<string, ModelProgressRow>;
+        };
+        setModelProgress(data.progress ?? {});
+      }
+    } catch {
+      // The wizard works without model status; the button just stays unavailable.
+    }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
     void fetchTelemetrySettings();
-  }, [isOpen, fetchTelemetrySettings]);
+    void refreshModels();
+    void fetch(`${API_BASE}/api/v1/lan/network-info`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { local_ip?: string; port?: number } | null) => {
+        if (data && data.local_ip) setNetworkInfo(data);
+      })
+      .catch(() => {});
+  }, [isOpen, fetchTelemetrySettings, refreshModels]);
+
+  const recommendedModels = RECOMMENDED_MODEL_IDS.map((id) => models.find((m) => m.id === id)).filter(
+    (m): m is ModelRow => Boolean(m)
+  );
+  const recommendedDownloading = recommendedModels.some(
+    (m) => modelProgress[m.id]?.status === 'downloading'
+  );
+
+  // Poll progress while a recommended download is running so the wizard shows live state.
+  useEffect(() => {
+    if (!isOpen || !recommendedDownloading) return;
+    const interval = setInterval(() => void refreshModels(), 1000);
+    return () => clearInterval(interval);
+  }, [isOpen, recommendedDownloading, refreshModels]);
+
+  const handleDownloadRecommended = useCallback(async () => {
+    if (startingDownloads) return;
+    setStartingDownloads(true);
+    setModelsError(null);
+    const pending = recommendedModels.filter((m) => {
+      const progress = modelProgress[m.id];
+      if (m.is_downloaded || progress?.status === 'completed') return false;
+      if (progress?.status === 'downloading') return false;
+      return !m.gated;
+    });
+    if (pending.length === 0) {
+      setStartingDownloads(false);
+      return;
+    }
+    const failures: string[] = [];
+    for (const model of pending) {
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/models/download/${model.id}`, {
+          method: 'POST',
+        });
+        if (!res.ok) failures.push(model.name);
+      } catch {
+        failures.push(model.name);
+      }
+    }
+    if (failures.length > 0) {
+      setModelsError(`Could not start the download for ${failures.join(', ')}.`);
+    }
+    await refreshModels();
+    setStartingDownloads(false);
+  }, [modelProgress, recommendedModels, refreshModels, startingDownloads]);
+
+  const phoneUrl =
+    networkInfo?.local_ip && networkInfo.local_ip !== '127.0.0.1' && networkInfo.port
+      ? `http://${networkInfo.local_ip}:${networkInfo.port}`
+      : null;
+
+  useEffect(() => {
+    if (!isOpen || !phoneUrl) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(phoneUrl, { width: 168, margin: 1 })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, phoneUrl]);
 
   const toggleAi = (id: AiFeatureId) =>
     setAiFeatures((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -192,7 +324,7 @@ export const FirstRunWizardModal: React.FC<FirstRunWizardModalProps> = ({ isOpen
     if (isFinishing) return;
     setIsFinishing(true);
     try {
-      localStorage.setItem('prism_onboarding_completed', 'true');
+      markOnboardingCompleted();
       persistAccent(accent);
 
       setPhotoDensity(density);
@@ -638,6 +770,74 @@ export const FirstRunWizardModal: React.FC<FirstRunWizardModalProps> = ({ isOpen
             />
           </div>
 
+          <div className="mt-4 rounded-md border border-[#211f1e] bg-[#1a1817] p-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-[#e7e1df]">Recommended models</div>
+                <p className="mt-0.5 text-[11.5px] leading-snug text-[#8f8883]">
+                  Vision search, face grouping and text recognition need a one-time model download.
+                  Skippable — you can download them later in Utilities → Models.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleDownloadRecommended()}
+                disabled={
+                  startingDownloads ||
+                  recommendedDownloading ||
+                  recommendedModels.length === 0 ||
+                  recommendedModels.every((m) => m.is_downloaded)
+                }
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded border border-[#373433] bg-[#211f1e] px-3 py-1.5 text-[12px] text-[#e7e1df] transition-colors hover:bg-[#2c2928] disabled:opacity-50 ${focusRing}`}
+              >
+                {startingDownloads || recommendedDownloading ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Download size={13} />
+                )}
+                <span>
+                  {recommendedDownloading
+                    ? 'Downloading…'
+                    : recommendedModels.length > 0 && recommendedModels.every((m) => m.is_downloaded)
+                      ? 'Models downloaded'
+                      : 'Download recommended models'}
+                </span>
+              </button>
+            </div>
+            {modelsError && (
+              <p className="mt-2 text-[11.5px] text-amber-300/90">{modelsError}</p>
+            )}
+            {recommendedModels.length > 0 && (
+              <ul className="mt-3 space-y-1.5">
+                {recommendedModels.map((model) => {
+                  const progress = modelProgress[model.id];
+                  const downloading = progress?.status === 'downloading';
+                  const done = model.is_downloaded || progress?.status === 'completed';
+                  const percent = Math.max(0, Math.min(100, Math.round(progress?.progress_percent ?? 0)));
+                  return (
+                    <li key={model.id} className="flex items-center justify-between gap-3 text-[11.5px]">
+                      <span className="truncate text-[#d6d3d1]">
+                        {model.name}
+                        {formatModelSize(model.total_size_bytes) && (
+                          <span className="ml-1.5 font-mono text-[10px] text-[#78716c]">
+                            {formatModelSize(model.total_size_bytes)}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={`shrink-0 font-mono text-[10px] uppercase tracking-wider ${
+                          done ? 'text-emerald-400/90' : downloading ? 'text-[#e5a93c]' : 'text-[#78716c]'
+                        }`}
+                      >
+                        {done ? 'Downloaded' : downloading ? `${percent}%` : 'Not downloaded'}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
           <p className="mt-3 flex items-start gap-2 text-[11.5px] leading-relaxed text-[#78716c]">
             <ShieldCheck size={13} className="mt-0.5 shrink-0 text-emerald-400/80" />
             All models run on this device using your GPU or CPU. Nothing is uploaded.
@@ -689,6 +889,54 @@ export const FirstRunWizardModal: React.FC<FirstRunWizardModalProps> = ({ isOpen
                 accent={accentHex}
                 onToggle={() => void setTelemetryResponseLogging(!telemetryResponseLogging)}
               />
+            </div>
+          </div>
+        </section>
+
+        {/* ── Connect your phone ──────────────────────────────────── */}
+        <section aria-labelledby="onboarding-phone" className="border-t border-[#211f1e] py-8">
+          <div className="mb-4">
+            <h2 id="onboarding-phone" className="font-serif text-[18px] text-[#f5f0ed]">
+              Connect your phone
+            </h2>
+            <p className="mt-1 text-[12.5px] text-[#8f8883]">
+              Scan this with the Prism app, or open the address in any browser on your Wi-Fi.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-5 rounded-md border border-[#211f1e] bg-[#1a1817] p-4">
+            {qrDataUrl ? (
+              <img
+                src={qrDataUrl}
+                alt={phoneUrl ? `QR code for ${phoneUrl}` : 'QR code'}
+                width={140}
+                height={140}
+                className="shrink-0 rounded bg-white p-1.5"
+              />
+            ) : (
+              <div className="flex h-[140px] w-[140px] shrink-0 items-center justify-center rounded border border-dashed border-[#373433] text-[#78716c]">
+                <Smartphone size={28} />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              {phoneUrl ? (
+                <code className="block break-all font-mono text-[12px] text-[#e7e1df]">
+                  {phoneUrl}
+                </code>
+              ) : (
+                <p className="text-[12px] leading-relaxed text-[#8f8883]">
+                  Connect from another device using this machine&apos;s network address and port
+                  {networkInfo?.port ? ` ${networkInfo.port}` : ''}.
+                </p>
+              )}
+              <p className="mt-2 text-[11.5px] leading-relaxed text-[#78716c]">
+                Your phone will ask for the username and password you set up. On this machine, just
+                open{' '}
+                <span className="font-mono text-[#a8a29e]">
+                  http://localhost{networkInfo?.port ? `:${networkInfo.port}` : ':8269'}
+                </span>{' '}
+                — no password needed while &ldquo;Trust this machine&rdquo; is on.
+              </p>
             </div>
           </div>
         </section>

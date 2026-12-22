@@ -53,15 +53,23 @@ sign out.
   "is_loopback": true,
   "trust_loopback": true,
   "trusted": true,
+  "setup_token_required": false,
   "session": { "kind": "loopback", "id": null, "username": "server", "role": "admin",
                "expires_at": null, "label": null }
 }
 ```
 
-**`POST /api/v1/auth/setup`** `{ username, password, email? }` — claims the account while
-`users` is empty. After the first claim it answers `409 already_initialized` (`reason`:
-`setup_taken`, or `username_taken` if the name is gone). Rate limited to 5 per IP per 15 minutes
-for non-loopback callers.
+`setup_token_required` is `true` while the library is unclaimed and this caller must present the
+first-run setup code to claim it (a remote client while a code is set). A loopback client with
+loopback trust on always sees `false`.
+
+**`POST /api/v1/auth/setup`** `{ username, password, email?, setup_token? }` — claims the account
+while `users` is empty. A first-run code (`XXXX-XXXX`) is generated at boot and stored as
+`auth_setup_token`; remote claimers must send it as `setup_token` (case- and dash-insensitive),
+while loopback clients with loopback trust on claim without one. Missing or wrong code answers
+`403 setup_token_required`. After the first claim the code is cleared and the route answers
+`409 already_initialized` (`reason`: `setup_taken`, or `username_taken` if the name is gone).
+Rate limited to 5 per IP per 15 minutes for non-loopback callers.
 
 **`POST /api/v1/auth/login`** `{ username, password }` → `200`:
 
@@ -1238,11 +1246,34 @@ GET /api/v1/settings/events
 GET /api/v1/settings/advanced
 ```
 
+Returns `{ config, secrets, vault_initialized, backend, port }`. `config` holds the DB-backed
+non-secret settings: storage directories, `gpu_mode`, updater options, thumbnail settings, and the
+runtime knobs `relay_url`, `relay_device`, `worker_concurrency` (1–64), `allowed_origins`,
+`whisper_model`, `embedding_model` (`embeddinggemma2` | `siglip2`), `semantic_max_distance`
+(0–2), and `packs_dir`. `secrets` contains only masks and flags: `api_key_masked`,
+`relay_token_masked`, `relay_token_set`.
+
 ### Save Advanced Settings
 ```http
 POST /api/v1/settings/advanced
 Content-Type: application/json
 ```
+
+Body: `{ "config": { ... }, "api_key"?: "…", "relay_token"?: "…" }`. Empty secret strings
+clear the stored secret; omitted secrets are kept. Secrets are encrypted at rest
+(AES-256-GCM). Invalid values return `400` with a message: `worker_concurrency` outside 1–64,
+`semantic_max_distance` outside 0–2, `relay_url` without an `http(s)://` or `ws(s)://` scheme,
+an `allowed_origins` entry without `http(s)://`, or an unknown `embedding_model`. Storage,
+network and compute changes apply after restart.
+
+### Test Relay Connection
+```http
+POST /api/v1/settings/relay/test
+```
+
+Probes the saved `relay_url` (5 s timeout) and returns
+`{ ok, reachable, token_set, message }` (or `{ status, device }` on success). `400` when no
+relay URL is configured.
 
 ### Trigger Face Sync
 ```http
@@ -1250,11 +1281,22 @@ POST /api/v1/settings/trigger-face-sync
 ```
 Kicks off a face-detection sync in the background.
 
+### Get Onboarding Settings
+```http
+GET /api/v1/settings/onboarding
+```
+
+Returns `{ completed, storage_mode, ai_profile, preset, thumb_quality }`. Browsers use
+`completed` to skip the first-run wizard on a new device.
+
 ### Save Onboarding Settings
 ```http
 POST /api/v1/settings/onboarding
 Content-Type: application/json
 ```
+
+Body: `{ storage_mode?, ai_profile?, preset?, thumb_quality?, completed? }`. Setting
+`completed: true` records completion server-side.
 
 ### Get Folders Settings
 ```http
@@ -1481,6 +1523,69 @@ POST /api/v1/backups/telegram/run      # runs a backup now (requires enabled con
 POST /api/v1/backups/telegram/retry    # retries failed uploads and wakes the runner
 GET  /api/v1/backups/telegram/status   # last run / queue status
 ```
+
+## S3 / WebDAV Backup and Restore Endpoints
+
+`<destination>` is `s3` or `webdav`. Secrets are written to the encrypted vault
+and never returned by `GET`.
+
+```http
+GET  /api/v1/backups/:destination            # settings with secrets redacted + queue status
+PUT  /api/v1/backups/:destination            # partial config patch
+POST /api/v1/backups/:destination/test       # write / read / delete marker check
+POST /api/v1/backups/:destination/run        # enqueue missing parts, requires enabled config
+POST /api/v1/backups/:destination/retry      # retry failed parts and wake the runner
+GET  /api/v1/backups/:destination/restore/plan      # files grouped by content_sha256
+POST /api/v1/backups/:destination/restore           # start a background restore job
+GET  /api/v1/backups/:destination/restore/:job_id   # poll job progress
+POST /api/v1/backups/:destination/restore/:job_id/cancel # ask a running job to stop
+```
+
+`GET .../restore/plan` returns:
+
+```json
+{
+  "destination": "s3",
+  "files": 3,
+  "already_present": 1,
+  "items": [
+    {
+      "content_sha256": "<sha256>",
+      "file_name": "IMG_0001.jpg",
+      "mime_type": "image/jpeg",
+      "file_size": 245760,
+      "part_total": 1,
+      "parts_uploaded": 1,
+      "already_present": false
+    }
+  ]
+}
+```
+
+`POST .../restore` accepts an optional `{ "content_sha256": "<sha256>" }` body
+to restore one file; an empty body restores every complete, missing file. It
+returns `{ "job_id": 1, "status": "running" }`. Poll `GET .../restore/:job_id`
+until `status` is `completed`, `failed` or `cancelled`:
+
+```json
+{
+  "id": 1,
+  "destination": "s3",
+  "status": "completed",
+  "total": 2,
+  "done": 2,
+  "skipped": 1,
+  "failed": 0,
+  "bytes_restored": 491520,
+  "current_file": null,
+  "last_error": null,
+  "cancel_requested": false
+}
+```
+
+The restore reassembles parts by `part_index`, verifies the SHA-256 and size
+before importing, and skips files whose `photos.content_sha256` is already in
+the library. Files with incomplete parts are excluded from the job.
 
 ## Models Endpoints
 
@@ -1749,16 +1854,40 @@ GET /api/v1/lan/photos/:photo_id/file
 
 ## Stories Endpoints
 
+Story recaps are generated by the local LLM from an event's photos (dates, places, people, tags,
+captions, OCR). The web UI shows a "Generate story" button in the header of event albums; the
+summary is stored on the event (`events.summary`) and returned on subsequent reads.
+
 ### Generate Story
 ```http
 POST /api/v1/stories/generate
 Content-Type: application/json
 ```
 
+Request body: `{ "event_id": 7 }` or `{ "photo_ids": [1, 2, 3] }` (one is required; `title` is
+optional).
+
+**Response:**
+```json
+{
+  "story": "Four days of trams and pastries with Maya and Tom.",
+  "source": "event",
+  "event_id": 7,
+  "photo_count": 42
+}
+```
+
+**Errors:** `400` when neither `event_id` nor `photo_ids` is supplied, or the event has no
+visible photos; `503` when the local LLM model is not installed (`Story needs a local LLM model.
+Download the Agent model in Settings → Models.`); `500` for any other LLM failure.
+
 ### Get Event Story
 ```http
 GET /api/v1/stories/event/:event_id
 ```
+
+Returns the stored story (`{ "story", "source": "event", "event_id" }`) or `404` when none has
+been generated for that event.
 
 ## Vault (Encrypted Locked Folder) Endpoints
 
@@ -1854,23 +1983,11 @@ POST /api/v1/library/health/verify-checksums
 
 Recomputes file hashes to detect silent bit-rot.
 
-## Video Export Endpoints
+## Video Subtitle Endpoints
 
-### Start Export
-```http
-POST /api/v1/video/export
-Content-Type: application/json
-```
-
-### Get Export Status
-```http
-GET /api/v1/video/export/:job_id
-```
-
-### Download Export
-```http
-GET /api/v1/video/export/:job_id/download
-```
+Video rendering lives under the NLE service (`POST /api/v1/nle/export`,
+`GET /api/v1/nle/export/:job_id`, `GET /api/v1/nle/export/:job_id/download`).
+The legacy `/api/v1/video/export` stubs were removed.
 
 ### Generate Subtitles
 ```http
@@ -1917,6 +2034,43 @@ Content-Type: application/json
 }
 ```
 
+In per-user libraries the target must be in the caller's scope: sharing
+another account's photo or an album containing one answers `404`
+(`Photo not found` / `Album not found`).
+
+### List Shares
+```http
+GET /api/v1/shares
+```
+
+Lists the share links the caller may manage, newest first. In shared mode,
+for admins and for the loopback owner this is every link; in per-user
+libraries a regular account sees only the links it created. Each entry is the
+share row plus `share_url`, `resource_name` and `resource_thumbnail_url`
+(`password_hash` is omitted).
+
+```json
+[
+  {
+    "id": 1,
+    "share_token": "a1b2c3d4e5f67890abcdef1234567890",
+    "resource_type": "photo",
+    "resource_id": "1",
+    "expires_at": null,
+    "max_downloads": null,
+    "download_count": 0,
+    "hide_exif": false,
+    "hide_gps": false,
+    "download_original": true,
+    "created_at": "2026-12-22T10:00:00Z",
+    "created_by": 1,
+    "share_url": "/api/v1/shares/a1b2c3d4e5f67890abcdef1234567890",
+    "resource_name": "IMG_001.jpg",
+    "resource_thumbnail_url": "/api/v1/photos/<uuid>/thumbnail"
+  }
+]
+```
+
 ### Get Shared Resource
 ```http
 GET /api/v1/shares/:token?password=optional-passcode
@@ -1943,6 +2097,9 @@ GET /api/v1/shares/:token?password=optional-passcode
 ```http
 DELETE /api/v1/shares/:token
 ```
+
+In per-user libraries a regular account can only revoke links it created;
+anything else answers `404` (`Share token not found`).
 
 **Response:**
 ```json
@@ -1978,7 +2135,11 @@ GET /api/v1/lan/network-info
 ```
 
 ### Discover Nearby Peers
-Returns active Prism instances discovered on the local subnet within the last 10 seconds.
+Returns active Prism instances discovered via UDP beacon (port 8272) and mDNS
+browsing (`_prism._tcp.local.`), deduplicated by peer id and `ip:port`.
+The desktop also advertises itself over mDNS with TXT records `peer_id`,
+`version`, `path=/api/v1` and `tls=0|1`; if multicast is unavailable the UDP
+beacon remains active.
 
 ```http
 GET /api/v1/lan/nearby
@@ -1986,17 +2147,21 @@ GET /api/v1/lan/nearby
 
 **Response:**
 ```json
-[
-  {
-    "peer_id": "c1f7b3a2-9a8b-4c5d-ae01-7b9c1d3e5f7a",
-    "hostname": "MacBook-Pro",
-    "ip": "192.168.1.42",
-    "port": 8269,
-    "device_type": "laptop",
-    "version": "0.1.0",
-    "last_seen_epoch_secs": 1726053600
-  }
-]
+{
+  "peers": [
+    {
+      "peer_id": "c1f7b3a2-9a8b-4c5d-ae01-7b9c1d3e5f7a",
+      "hostname": "MacBook-Pro",
+      "device_type": "desktop",
+      "ip": "192.168.1.42",
+      "port": 8269,
+      "last_seen": "2026-12-22T12:00:00Z"
+    }
+  ],
+  "local_peer_id": "a1b2c3d4-...",
+  "local_ip": "192.168.1.20",
+  "port": 8269
+}
 ```
 
 ### Push Photos to Peer (EasyShare)

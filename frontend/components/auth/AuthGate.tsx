@@ -64,7 +64,7 @@ export const AuthGate = ({ children }: { children: React.ReactNode }) => {
           <div className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-surface border border-amber-500/20 shadow-2xl">
             <ShieldAlert size={16} className="text-amber-400 shrink-0" />
             <p className="text-xs text-gray-300 leading-relaxed">
-              No account owns this library yet. Anyone who can reach this server can claim it.
+              No account owns this library yet. Claim it now to finish setup.
             </p>
             <button
               type="button"

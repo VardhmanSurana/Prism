@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   Upload,
   Layers,
+  Server,
 } from 'lucide-react';
 import { API_BASE } from '../../constants';
 import { settingsRegistry, type ResolvedSetting } from '@/services/settingsRegistry';
@@ -32,13 +33,23 @@ interface AdvancedConfig {
   updater_android_manifest_url?: string | null;
   updater_desktop_manifest_url?: string | null;
   thumb_format?: 'jpeg' | 'webp';
+  relay_url?: string | null;
+  relay_device?: string | null;
+  worker_concurrency?: number | null;
+  allowed_origins?: string[];
+  whisper_model?: string | null;
+  embedding_model?: string | null;
+  semantic_max_distance?: number | null;
+  packs_dir?: string | null;
 }
 
 interface AdvancedSettingsResponse {
   config: AdvancedConfig;
   secrets: {
     api_key_masked: string;
-    agent_api_key_masked: string;
+    agent_api_key_masked?: string;
+    relay_token_masked?: string;
+    relay_token_set?: boolean;
   };
   vault_initialized: boolean;
   backend: string;
@@ -61,6 +72,9 @@ export const AdvancedSettings: React.FC = () => {
   const [config, setConfig] = useState<AdvancedConfig | null>(null);
   const [masked, setMasked] = useState<AdvancedSettingsResponse['secrets'] | null>(null);
   const [agentKeyInput, setAgentKeyInput] = useState('');
+  const [relayTokenInput, setRelayTokenInput] = useState('');
+  const [testingRelay, setTestingRelay] = useState(false);
+  const [relayTestResult, setRelayTestResult] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ type: 'ok' | 'error' | 'info'; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -120,11 +134,13 @@ export const AdvancedSettings: React.FC = () => {
         body: JSON.stringify({
           config,
           agent_api_key: agentKeyInput ? agentKeyInput : undefined,
+          relay_token: relayTokenInput ? relayTokenInput : undefined,
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setAgentKeyInput('');
-      setStatus({ type: 'ok', message: 'Settings saved. Changes to storage directories or GPU mode apply after restart.' });
+      setRelayTokenInput('');
+      setStatus({ type: 'ok', message: 'Settings saved. Changes to storage, network and compute settings apply after restart.' });
       await fetchSettings();
     } catch (e) {
       console.error('[AdvancedSettings] save failed:', e);
@@ -217,6 +233,24 @@ export const AdvancedSettings: React.FC = () => {
       setUpdateStatusText(`Update check error: ${String(e)}`);
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const testRelay = async () => {
+    setTestingRelay(true);
+    setRelayTestResult(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/settings/relay/test`, { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setRelayTestResult(data?.error || `Relay test failed (HTTP ${res.status}).`);
+      } else {
+        setRelayTestResult(data?.message || (data?.ok ? 'Relay reachable.' : 'Relay unreachable.'));
+      }
+    } catch (e) {
+      setRelayTestResult(`Relay test failed: ${String(e)}`);
+    } finally {
+      setTestingRelay(false);
     }
   };
 
@@ -633,6 +667,189 @@ export const AdvancedSettings: React.FC = () => {
             Existing cached thumbnails stay untouched until cleared in Storage Cleanup.
           </p>
         </div>
+      </section>
+
+      {/* Server & network */}
+      <section className="rounded-xl border border-[rgba(255,255,255,0.06)] bg-[#211f1e] p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Server size={16} className="text-[#e5a93c]" />
+            <h3 className="font-mono text-xs uppercase tracking-wider text-[#a8a29e] font-medium">
+              Server &amp; Network <span className="text-[#78716c] normal-case">(applied on restart)</span>
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => void testRelay()}
+            disabled={testingRelay}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(255,255,255,0.06)] bg-[#171615] px-3 py-1.5 text-xs font-mono text-[#f5f0ed] hover:border-[#e5a93c] transition disabled:opacity-50"
+            title="Tests the saved relay URL"
+          >
+            <RefreshCw size={13} className={testingRelay ? 'animate-spin' : ''} />
+            Test relay
+          </button>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Relay URL (optional)
+            </span>
+            <input
+              type="text"
+              placeholder="wss://relay.example.com"
+              value={config.relay_url ?? ''}
+              onChange={(e) => update({ relay_url: e.target.value || null })}
+              className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Relay device id
+            </span>
+            <input
+              type="text"
+              placeholder="prism"
+              value={config.relay_device ?? ''}
+              onChange={(e) => update({ relay_device: e.target.value || null })}
+              className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+            />
+          </label>
+        </div>
+
+        <label className="block space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Relay token (encrypted at rest)
+            </span>
+            {masked?.relay_token_set && (
+              <span className="font-mono text-[10px] text-[#78716c]">
+                Current: {masked.relay_token_masked}
+              </span>
+            )}
+          </div>
+          <input
+            type="password"
+            autoComplete="off"
+            placeholder={
+              masked?.relay_token_set
+                ? 'Leave empty to keep the current token'
+                : 'Token issued by your relay server'
+            }
+            value={relayTokenInput}
+            onChange={(e) => setRelayTokenInput(e.target.value)}
+            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+          />
+        </label>
+
+        {relayTestResult && (
+          <div className="rounded-lg bg-[#171615] border border-[rgba(255,255,255,0.06)] px-3 py-2 text-xs font-mono text-[#a8a29e]">
+            {relayTestResult}
+          </div>
+        )}
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Worker concurrency (1–64)
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={64}
+              value={config.worker_concurrency ?? ''}
+              placeholder="2"
+              onChange={(e) =>
+                update({
+                  worker_concurrency: e.target.value === '' ? null : Number(e.target.value),
+                })
+              }
+              className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Semantic max distance (0–2)
+            </span>
+            <input
+              type="number"
+              min={0}
+              max={2}
+              step={0.01}
+              value={config.semantic_max_distance ?? ''}
+              placeholder="0.92"
+              onChange={(e) =>
+                update({
+                  semantic_max_distance: e.target.value === '' ? null : Number(e.target.value),
+                })
+              }
+              className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+            />
+          </label>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+            Allowed CORS origins (comma-separated; * allows all)
+          </span>
+          <input
+            type="text"
+            placeholder="https://photos.example.com, http://192.168.1.10:3005"
+            value={(config.allowed_origins ?? []).join(', ')}
+            onChange={(e) =>
+              update({
+                allowed_origins: e.target.value
+                  .split(',')
+                  .map((origin) => origin.trim())
+                  .filter(Boolean),
+              })
+            }
+            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+          />
+        </label>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Whisper model path (subtitles)
+            </span>
+            <input
+              type="text"
+              placeholder="models/ggml-small.en.bin"
+              value={config.whisper_model ?? ''}
+              onChange={(e) => update({ whisper_model: e.target.value || null })}
+              className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+            />
+          </label>
+          <div className="block space-y-1">
+            <span className="block font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+              Embedding engine
+            </span>
+            <Dropdown
+              value={config.embedding_model ?? 'auto'}
+              onChange={(val) => update({ embedding_model: val === 'auto' ? null : String(val) })}
+              options={[
+                { value: 'auto', label: 'Auto (EmbeddingGemma 2 when installed, else SigLIP 2)' },
+                { value: 'embeddinggemma2', label: 'EmbeddingGemma 2' },
+                { value: 'siglip2', label: 'SigLIP 2' },
+              ]}
+              className="w-full"
+              triggerClassName="w-full rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[#78716c]">
+            Capability packs directory (defaults to &lt;models dir&gt;/packs)
+          </span>
+          <input
+            type="text"
+            value={config.packs_dir ?? ''}
+            onChange={(e) => update({ packs_dir: e.target.value || null })}
+            className="w-full bg-[#171615] border border-[rgba(255,255,255,0.06)] rounded-lg px-3 py-2 text-sm text-[#f5f0ed] focus:outline-none focus:border-[#e5a93c]"
+          />
+        </label>
       </section>
 
       {/* Storage directories */}

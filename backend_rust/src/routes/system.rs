@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::models::{HealthStatus, PhotoStatsResponse};
-use crate::services::{hardware, inference_slot};
+use crate::services::{hardware, inference_slot, library_scope::PhotoScope};
 use crate::AppState;
 
 /// GET /api/v1/system/hardware
@@ -45,43 +45,68 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> Json<HealthStat
     })
 }
 
+/// Runs a single-number photo aggregate restricted to the caller's scope.
+async fn scoped_photo_metric(state: &AppState, base_sql: &str, scope: &PhotoScope) -> i64 {
+    let sql = if scope.is_filtered() {
+        format!("{base_sql} AND (owner_id IS NULL OR owner_id = ?)")
+    } else {
+        base_sql.to_string()
+    };
+    let mut query = sqlx::query_scalar::<_, i64>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    query.fetch_one(&state.db).await.unwrap_or(0)
+}
+
 /// get_photo_stats - Retrieves get photo stats.
-pub async fn get_photo_stats(State(state): State<Arc<AppState>>) -> Json<PhotoStatsResponse> {
-    let total_photos: i64 = sqlx::query_scalar(
+pub async fn get_photo_stats(
+    State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
+) -> Json<PhotoStatsResponse> {
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+
+    let total_photos = scoped_photo_metric(
+        &state,
         "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND file_type = 'image'",
+        &scope,
     )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .await;
 
-    let total_videos: i64 = sqlx::query_scalar(
+    let total_videos = scoped_photo_metric(
+        &state,
         "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND file_type = 'video'",
+        &scope,
     )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    .await;
 
-    let favorites_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_favorite = 1")
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
+    let favorites_count = scoped_photo_metric(
+        &state,
+        "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND is_favorite = 1",
+        &scope,
+    )
+    .await;
 
-    let trash_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_trash = 1")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+    let trash_count = scoped_photo_metric(
+        &state,
+        "SELECT COUNT(*) FROM photos WHERE is_trash = 1",
+        &scope,
+    )
+    .await;
 
-    let locked_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE is_locked = 1")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+    let locked_count = scoped_photo_metric(
+        &state,
+        "SELECT COUNT(*) FROM photos WHERE is_locked = 1",
+        &scope,
+    )
+    .await;
 
-    let storage_used_bytes: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(file_size), 0) FROM photos WHERE is_trash = 0")
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
+    let storage_used_bytes = scoped_photo_metric(
+        &state,
+        "SELECT COALESCE(SUM(file_size), 0) FROM photos WHERE is_trash = 0",
+        &scope,
+    )
+    .await;
 
     Json(PhotoStatsResponse {
         total_photos,

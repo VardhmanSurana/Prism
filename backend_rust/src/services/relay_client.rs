@@ -55,6 +55,39 @@ pub struct RelayConfig {
 }
 
 impl RelayConfig {
+    /// Reads the relay settings from the DB-backed advanced config + encrypted
+    /// `relay_token` secret. Returns None unless both URL and token are set.
+    pub async fn from_db(
+        db: &sqlx::SqlitePool,
+        master_key: &[u8; 32],
+        local_port: u16,
+    ) -> Option<Self> {
+        let cfg = crate::services::app_config::load(db).await;
+        let url = cfg
+            .relay_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())?
+            .to_string();
+        let token = crate::services::secrets::get_secret(db, master_key, "relay_token")
+            .await
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())?;
+        let device = cfg
+            .relay_device
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .unwrap_or("prism")
+            .to_string();
+        Some(Self {
+            url,
+            token,
+            device,
+            local_port,
+        })
+    }
+
     /// Reads the relay settings from the environment. Returns None when the
     /// relay is not configured, which is the default.
     pub fn from_env() -> Option<Self> {
@@ -239,5 +272,33 @@ mod tests {
         std::env::remove_var("PRISM_RELAY_URL");
         std::env::remove_var("PRISM_RELAY_TOKEN");
         assert!(RelayConfig::from_env().is_none());
+    }
+
+    #[tokio::test]
+    async fn from_db_reads_url_device_and_sealed_token() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let key = [7u8; 32];
+        let mut cfg = crate::services::app_config::AdvancedConfig::default();
+        cfg.relay_url = Some("wss://relay.example.com".to_string());
+        cfg.relay_device = Some("studio".to_string());
+        crate::services::app_config::save(&pool, &cfg).await.unwrap();
+        crate::services::secrets::set_secret(&pool, &key, "relay_token", "tok-123")
+            .await
+            .unwrap();
+
+        let relay = RelayConfig::from_db(&pool, &key, 8269).await.expect("configured");
+        assert_eq!(relay.url, "wss://relay.example.com");
+        assert_eq!(relay.device, "studio");
+        assert_eq!(relay.token, "tok-123");
+        assert_eq!(relay.local_port, 8269);
+    }
+
+    #[tokio::test]
+    async fn from_db_is_none_without_token() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let mut cfg = crate::services::app_config::AdvancedConfig::default();
+        cfg.relay_url = Some("wss://relay.example.com".to_string());
+        crate::services::app_config::save(&pool, &cfg).await.unwrap();
+        assert!(RelayConfig::from_db(&pool, &[7u8; 32], 8269).await.is_none());
     }
 }

@@ -1241,6 +1241,7 @@ mod tests {
             model_manager,
             pack_manager,
             lan_beacon,
+            mdns: None,
             sync_device: crate::services::sync::SyncDevice(std::sync::Arc::from("test_peer")),
         })
     }

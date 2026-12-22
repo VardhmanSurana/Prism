@@ -12,7 +12,54 @@ permissions:
   contents: write
 
 jobs:
+  # A tag must never publish a red build: run the same checks as CI first.
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend_rust -> target
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev ffmpeg
+
+      - name: Check documentation drift
+        run: node scripts/check-docs.mjs
+
+      - name: Run backend tests
+        working-directory: backend_rust
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo test --locked
+
+      - name: Install frontend deps
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck frontend
+        working-directory: frontend
+        run: pnpm run tsc
+
+      - name: Run frontend tests
+        working-directory: frontend
+        run: pnpm test
+
   build-desktop:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +88,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -64,10 +112,29 @@ jobs:
       - name: Build backend sidecar
         run: node scripts/build-sidecar.mjs --target ${{ matrix.target }}
 
+      - name: Smoke-test the backend sidecar
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          set -euo pipefail
+          TMP="$(mktemp -d)"
+          DATABASE_URL="sqlite://$TMP/prism.db" \
+          HOST=127.0.0.1 PORT=18269 \
+          UPLOAD_DIR="$TMP/uploads" THUMBNAILS_DIR="$TMP/thumbs" MAP_CACHE_DIR="$TMP/map" \
+          ./backend_rust/target/release/prism-backend-rust > "$TMP/backend.log" 2>&1 &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18269/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18269/health
+          kill $PID
+          wait $PID || true
+
       - name: Install frontend deps
         run: |
           cd frontend
-          pnpm install
+          pnpm install --frozen-lockfile
 
       - name: Build & publish desktop app
         uses: tauri-apps/tauri-action@v1
@@ -86,6 +153,7 @@ jobs:
           tauriArgs: ${{ matrix.args }}
 
   build-android:
+    needs: preflight
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -98,6 +166,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
 
       - uses: actions/setup-java@v4
         with:
@@ -105,6 +174,13 @@ jobs:
           java-version: '17'
 
       - uses: android-actions/setup-android@v5
+
+      - name: Install Android NDK and accept licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -117,12 +193,17 @@ jobs:
       - name: Install frontend deps
         run: |
           cd frontend
-          pnpm install
+          pnpm install --frozen-lockfile
+
+      - name: Init Tauri Android project
+        run: |
+          cd frontend
+          pnpm exec tauri android init --ci
 
       - name: Build Android APK
         run: |
           cd frontend
-          pnpm tauri android build --apk
+          pnpm exec tauri android build --apk
 
       - name: Get app version
         id: version

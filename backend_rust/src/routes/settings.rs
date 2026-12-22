@@ -28,11 +28,14 @@ pub async fn get_advanced_settings(
     let master_key = *state.vault_key.read();
 
     let api_key = crate::services::secrets::get_secret(&state.db, &master_key, "api_key").await;
+    let relay_token = crate::services::secrets::get_secret(&state.db, &master_key, "relay_token").await;
 
     Ok(Json(json!({
         "config": config,
         "secrets": {
             "api_key_masked": api_key.as_deref().map(crate::services::secrets::mask).unwrap_or_default(),
+            "relay_token_masked": relay_token.as_deref().map(crate::services::secrets::mask).unwrap_or_default(),
+            "relay_token_set": relay_token.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false),
         },
         "vault_initialized": true,
         "restart_required": false,
@@ -46,13 +49,15 @@ pub struct SaveAdvancedSettingsRequest {
     pub config: crate::services::app_config::AdvancedConfig,
     /// Optional new secret values; empty strings clear the secret, None keeps the existing one.
     pub api_key: Option<String>,
+    /// Relay tunnel token, stored encrypted like the API key.
+    pub relay_token: Option<String>,
 }
 
 /// save_advanced_settings - Persists advanced config; secrets are encrypted at rest (AES-256-GCM).
 pub async fn save_advanced_settings(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveAdvancedSettingsRequest>,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<Json<Value>, (StatusCode, String)> {
     let master_key = *state.vault_key.read();
 
     let mut cfg = payload.config.clone();
@@ -60,27 +65,89 @@ pub async fn save_advanced_settings(
         .as_str()
         .to_string();
 
+    crate::services::app_config::validate(&cfg)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
     crate::services::app_config::save(&state.db, &cfg)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     crate::services::thumbnail::set_runtime_thumb_format(&cfg.thumb_format);
 
-    if let Some(value) = payload.api_key.clone() {
-        if value.is_empty() {
-            let _ = sqlx::query("DELETE FROM settings WHERE key = 'secret_api_key'")
-                .execute(&state.db)
-                .await;
-        } else {
-            crate::services::secrets::set_secret(&state.db, &master_key, "api_key", &value)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for (key, value) in [
+        ("api_key", payload.api_key.clone()),
+        ("relay_token", payload.relay_token.clone()),
+    ] {
+        if let Some(value) = value {
+            if value.is_empty() {
+                let _ = sqlx::query("DELETE FROM settings WHERE key = ?")
+                    .bind(format!("secret_{key}"))
+                    .execute(&state.db)
+                    .await;
+            } else {
+                crate::services::secrets::set_secret(&state.db, &master_key, key, &value)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            }
         }
     }
     Ok(Json(json!({
         "ok": true,
-        "note": "Directory changes take effect after backend restart."
+        "note": "Directory, network and compute changes take effect after backend restart."
     })))
+}
+
+/// POST /settings/relay/test — checks whether the configured relay URL is reachable.
+pub async fn test_relay_connection(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let cfg = crate::services::app_config::load(&state.db).await;
+    let url = cfg
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "Relay URL is not configured".to_string(),
+        ))?;
+    let master_key = *state.vault_key.read();
+    let token_set =
+        crate::services::secrets::get_secret(&state.db, &master_key, "relay_token")
+            .await
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
+    let probe = if let Some(rest) = url.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = url.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        url.to_string()
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match client.get(&probe).send().await {
+        Ok(resp) => Ok(Json(json!({
+            "ok": true,
+            "reachable": true,
+            "status": resp.status().as_u16(),
+            "token_set": token_set,
+            "device": cfg.relay_device.clone().unwrap_or_else(|| "prism".to_string()),
+            "message": format!(
+                "Relay endpoint reachable (HTTP {}){}",
+                resp.status().as_u16(),
+                if token_set { "" } else { "; relay token is not set" }
+            ),
+        }))),
+        Err(e) => Ok(Json(json!({
+            "ok": false,
+            "reachable": false,
+            "token_set": token_set,
+            "message": format!("Could not reach relay: {e}"),
+        }))),
+    }
 }
 
 /// get_settings_profile - Portable settings profile (`.prismprofile`) export.
@@ -861,6 +928,38 @@ pub async fn save_telemetry_settings(
         "sample_rate": get_telemetry_sample_rate(),
         "response_logging": get_telemetry_response_logging(),
     }))
+}
+
+/// GET /settings/onboarding — returns whether the first-run wizard has been completed.
+///
+/// The browser also keeps a localStorage flag, but a new browser or device has no
+/// local flag: the server row is the source of truth shared across them.
+pub async fn get_onboarding_settings(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, StatusCode> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM settings WHERE key LIKE 'onboarding_%'",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let value_of = |key: &str| -> Option<String> {
+        rows.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+
+    let config = crate::services::app_config::load(&state.db).await;
+
+    Ok(Json(json!({
+        "completed": value_of("onboarding_completed").as_deref() == Some("true"),
+        "storage_mode": value_of("onboarding_storage_mode"),
+        "ai_profile": value_of("onboarding_ai_profile"),
+        "preset": value_of("onboarding_preset"),
+        "thumb_quality": config.thumb_quality,
+    })))
 }
 
 /// POST /settings/onboarding — saves onboarding choices and applies them.

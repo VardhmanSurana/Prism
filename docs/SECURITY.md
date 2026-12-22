@@ -56,21 +56,25 @@ Trust is decided from the socket peer address (demoted by `X-Forwarded-For`, see
 
 ### First account
 
-Prism ships no default password. While the user table is empty, the first client that reaches
-`POST /api/v1/auth/setup` chooses the administrator username and password. **Anyone on the
-network can be that client.** Claim the account from `http://localhost:8269` first — before
-other devices connect — and the setup screen closes behind it (a second claimer gets `409`).
-Until someone claims it, the server logs a warning on every boot and the app shows a banner.
+Prism ships no default password. While the user table is empty, `POST /api/v1/auth/setup` is
+open for the first account. To keep a LAN client from claiming the library by being first, Prism
+generates a one-time **setup code** (`XXXX-XXXX`, 40 bits from OS randomness) on first boot,
+stores it as `auth_setup_token`, logs it at `warn` level, and writes it to `setup-code.txt` next
+to the database with mode `0600`.
 
-This is a deliberate trade: a self-hosted photo library that demands a preconfiguration step
-is a library nobody self-hosts. It is mitigated, not hidden — single-winner transaction, a
-per-IP rate limit on setup, the claiming address recorded on the account, the startup warning,
-and the banner.
+- **Remote clients** must supply the code (`403 setup_token_required` otherwise). A second
+  claimer after the first success gets `409`.
+- **Loopback clients** (the desktop app, or a browser on the server machine) are exempt while
+  loopback trust is on, so a local install still claims with no extra step. With loopback trust
+  off, the local client needs the code too.
+- **The code is cleared on the first successful claim**, along with `setup-code.txt`.
 
-If you want the window closed completely, set a **setup token** from the server machine
-(Utilities → Security, stored as `auth_setup_token`): with one set, `/auth/setup` answers
-`403 setup_token_required` unless the claimer supplies it. Leave it empty on a fresh install
-and nothing changes.
+Set `PRISM_SETUP_TOKEN` to supply your own code (at least 8 characters) instead of the generated
+one, or replace it later from *Utilities → Security* (`auth_setup_token`). Until someone claims
+the library, the server logs the code on every boot and the app shows a banner.
+
+The remaining window is mitigated, not hidden: single-winner transaction, a per-IP rate limit on
+setup, the claiming address recorded on the account, the startup log, and the banner.
 
 If you upgraded from a build that created an `admin` with a password no one was ever shown,
 reset it from the server machine:
@@ -237,9 +241,10 @@ left for someone to discover:
   yours — but on a shared or hosted machine it is too much. Turn **Trust this machine** off in
   *Utilities → Security* (`auth_trust_loopback`) and the server asks for a sign-in like any
   other device.
-- **The first client to reach `/auth/setup` owns the library.** See *First account* above. The
-  window closes on the first successful claim and a losing claimer gets `409`, but between
-  `docker compose up` and your first click the address is a race.
+- **First-run claims need the generated setup code from a remote client.** See *First account*
+  above. A local client still claims without one, and a losing claimer gets `409`, but anyone
+  who can read the server log or `setup-code.txt` can claim while the library is unclaimed —
+  claim it promptly after `docker compose up`.
 - **Media credentials appear in URLs.** GET/HEAD only, session-linked, revoked within about a
   minute of the session dying, path-only logging in Prism itself. Proxy access logs and browser
   history are outside our control — configure the proxy to log `$uri`.
@@ -256,7 +261,7 @@ left for someone to discover:
 
 ### For Users
 1. **Use Strong Passwords** — For sign-in, the Locked Folder, and API keys
-2. **Claim the admin account from the server itself** — before other devices can reach the port
+2. **Claim the admin account from the server itself** — before other devices can reach the port; remote claimers need the generated setup code
 3. **Review signed-in devices** — *Utilities → Security* lists every session with its IP; revoke
    the ones you do not recognise, or sign out everywhere
 4. **Turn off loopback trust on a shared machine** — see *Accepted risks*

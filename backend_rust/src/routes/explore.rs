@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::models::Photo;
+use crate::routes::auth::OptPrincipal;
+use crate::services::library_scope::PhotoScope;
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -23,14 +25,19 @@ pub struct ExploreQuery {
 /// explore_photos - Performs explore photos.
 pub async fn explore_photos(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
     Query(params): Query<ExploreQuery>,
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
     let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
     let mut sql = format!(
         "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0",
         crate::models::PHOTO_LIST_COLUMNS
     );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
     if params.query.is_some() {
         sql.push_str(&format!(
             " AND (caption {l} ? OR location {l} ? OR auto_tags {l} ?)",
@@ -50,6 +57,9 @@ pub async fn explore_photos(
     sql.push_str(" ORDER BY date_taken DESC LIMIT ?");
 
     let mut query = sqlx::query_as::<_, Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
     if let Some(ref q) = params.query {
         let pattern = format!("%{}%", q);
         query = query
@@ -108,14 +118,21 @@ pub async fn explore_photos(
 /// explore_insights - Performs explore insights.
 pub async fn explore_insights(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let photos = sqlx::query_as::<_, Photo>(&format!(
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let mut sql = format!(
         "SELECT {} FROM photos WHERE is_trash = 0 AND is_locked = 0",
         crate::models::PHOTO_LIST_COLUMNS
-    ))
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    let mut query = sqlx::query_as::<_, Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos = query.fetch_all(&state.db).await.unwrap_or_default();
 
     let mut cameras: HashMap<String, usize> = HashMap::new();
     let mut locations: HashMap<String, usize> = HashMap::new();
@@ -206,14 +223,21 @@ pub async fn explore_insights(
 /// explore_themes - Performs explore themes.
 pub async fn explore_themes(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let photos = sqlx::query_as::<_, Photo>(&format!(
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let mut sql = format!(
         "SELECT {} FROM photos WHERE is_trash = 0 AND auto_tags IS NOT NULL AND auto_tags != ''",
         crate::models::PHOTO_LIST_COLUMNS
-    ))
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    let mut query = sqlx::query_as::<_, Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos = query.fetch_all(&state.db).await.unwrap_or_default();
 
     let mut tag_map: HashMap<String, Vec<Photo>> = HashMap::new();
     for p in photos {
@@ -249,23 +273,28 @@ pub async fn explore_themes(
 /// explore_on_this_day - Photos taken on this calendar day in earlier years.
 pub async fn explore_on_this_day(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let now = chrono::Utc::now();
     let month_day = now.format("%m-%d").to_string();
     let year = now.format("%Y").to_string();
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
     // ponytail: string-slice date match — stored timestamps are RFC3339 text ('T' + offset),
     // avoids SQLite datetime parsing quirks entirely
-    let photos = sqlx::query_as::<_, Photo>(
+    let mut sql = String::from(
         "SELECT * FROM photos WHERE is_trash = 0 AND date_taken IS NOT NULL \
-         AND substr(date_taken, 6, 5) = ? AND substr(date_taken, 1, 4) < ? \
-         ORDER BY date_taken DESC LIMIT 60",
-    )
-    .bind(&month_day)
-    .bind(&year)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+         AND substr(date_taken, 6, 5) = ? AND substr(date_taken, 1, 4) < ?",
+    );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    sql.push_str(" ORDER BY date_taken DESC LIMIT 60");
+    let mut query = sqlx::query_as::<_, Photo>(&sql).bind(&month_day).bind(&year);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos = query.fetch_all(&state.db).await.unwrap_or_default();
 
     let mut by_year: std::collections::BTreeMap<i32, Vec<Photo>> =
         std::collections::BTreeMap::new();
@@ -294,21 +323,42 @@ pub async fn explore_on_this_day(
 /// explore_rediscover_prompts - Performs explore rediscover prompts.
 pub async fn explore_rediscover_prompts(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY id DESC LIMIT 4",
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let mut sql = String::from("SELECT * FROM photos WHERE is_trash = 0");
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    sql.push_str(" ORDER BY id DESC LIMIT 4");
+    let mut query = sqlx::query_as::<_, Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos = query.fetch_all(&state.db).await.unwrap_or_default();
 
-    let unnamed_count: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM people WHERE name IS NULL OR name {} 'Person %' OR name = ''",
-        crate::db::like()
-    ))
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let like = crate::db::like();
+    let unnamed_count: i64 = if scope.is_filtered() {
+        let sql = format!(
+            "SELECT COUNT(DISTINCT p.id) FROM people p \
+             JOIN photo_people pp ON pp.person_id = p.id \
+             JOIN photos ph ON ph.id = pp.photo_id \
+             WHERE (p.name IS NULL OR p.name {like} 'Person %' OR p.name = '') \
+               AND (ph.owner_id IS NULL OR ph.owner_id = ?)"
+        );
+        sqlx::query_scalar(&sql)
+            .bind(scope.owner_filter)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0)
+    } else {
+        sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM people WHERE name IS NULL OR name {like} 'Person %' OR name = ''"
+        ))
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0)
+    };
 
     Ok(Json(json!({
         "unnamed_faces_count": unnamed_count,
@@ -322,19 +372,38 @@ pub async fn explore_rediscover_prompts(
 // ── Explore endpoints (Python-only, TODO stubs) ────────────────────────────
 
 /// GET /api/v1/explore/timeline — Event-based timeline with cover photos.
-pub async fn explore_timeline(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let events = sqlx::query_as::<_, crate::models::Event>(
-        "SELECT * FROM events ORDER BY start_date DESC NULLS LAST",
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+pub async fn explore_timeline(
+    State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
+) -> Json<Value> {
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let mut sql = String::from("SELECT e.* FROM events e");
+    if scope.is_filtered() {
+        sql.push_str(
+            " WHERE EXISTS (SELECT 1 FROM photos p WHERE p.event_id = e.id \
+             AND (p.owner_id IS NULL OR p.owner_id = ?))",
+        );
+    }
+    sql.push_str(" ORDER BY e.start_date DESC NULLS LAST");
+    let mut query = sqlx::query_as::<_, crate::models::Event>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let events = query.fetch_all(&state.db).await.unwrap_or_default();
 
     let mut timeline = Vec::new();
     for e in &events {
         let cover_url: Option<String> = if let Some(pid) = e.cover_photo_id {
-            sqlx::query_scalar::<_, String>("SELECT path FROM photos WHERE id = ?")
-                .bind(pid)
+            let cover_sql = if scope.is_filtered() {
+                "SELECT path FROM photos WHERE id = ? AND (owner_id IS NULL OR owner_id = ?)"
+            } else {
+                "SELECT path FROM photos WHERE id = ?"
+            };
+            let mut cover_query = sqlx::query_scalar::<_, String>(cover_sql).bind(pid);
+            if let Some(user_id) = scope.owner_filter {
+                cover_query = cover_query.bind(user_id);
+            }
+            cover_query
                 .fetch_optional(&state.db)
                 .await
                 .ok()
@@ -359,21 +428,31 @@ pub async fn explore_timeline(State(state): State<Arc<AppState>>) -> Json<Value>
 }
 
 /// GET /api/v1/explore/seasons — Seasonal photo grouping.
-pub async fn explore_seasons(State(state): State<Arc<AppState>>) -> Json<Value> {
+pub async fn explore_seasons(
+    State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
+) -> Json<Value> {
     let season_map = json!({
         "3": "spring", "4": "spring", "5": "spring",
         "6": "summer", "7": "summer", "8": "summer",
         "9": "autumn", "10": "autumn", "11": "autumn",
         "12": "winter", "1": "winter", "2": "winter",
     });
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
-    let photos = sqlx::query_as::<_, crate::models::Photo>(&format!(
-        "SELECT {} FROM photos WHERE is_trash = 0 AND date_taken IS NOT NULL ORDER BY date_taken DESC",
+    let mut sql = format!(
+        "SELECT {} FROM photos WHERE is_trash = 0 AND date_taken IS NOT NULL",
         crate::models::PHOTO_LIST_COLUMNS
-    ))
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    sql.push_str(" ORDER BY date_taken DESC");
+    let mut query = sqlx::query_as::<_, crate::models::Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos = query.fetch_all(&state.db).await.unwrap_or_default();
 
     let mut buckets: std::collections::HashMap<String, Vec<Value>> =
         std::collections::HashMap::new();
@@ -422,13 +501,21 @@ pub async fn explore_seasons(State(state): State<Arc<AppState>>) -> Json<Value> 
 }
 
 /// GET /api/v1/explore/activity — Recent activity timeline.
-pub async fn explore_activity(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let recent_photos = sqlx::query_as::<_, crate::models::Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY id DESC LIMIT 12",
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+pub async fn explore_activity(
+    State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
+) -> Json<Value> {
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let mut sql = String::from("SELECT * FROM photos WHERE is_trash = 0");
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    sql.push_str(" ORDER BY id DESC LIMIT 12");
+    let mut query = sqlx::query_as::<_, crate::models::Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let recent_photos = query.fetch_all(&state.db).await.unwrap_or_default();
 
     let mut activities = Vec::new();
 
@@ -462,13 +549,18 @@ pub struct CaptureActivityQuery {
 /// explore_capture_activity - Daily capture counts for the activity heatmap.
 pub async fn explore_capture_activity(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
     Query(params): Query<CaptureActivityQuery>,
 ) -> Json<Value> {
     let days = params.days.unwrap_or(0).clamp(0, 3650);
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
     let mut sql = String::from(
         "SELECT substr(COALESCE(date_taken, upload_date), 1, 10), COUNT(*) FROM photos WHERE is_trash = 0",
     );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
     if days > 0 {
         // days is a clamped i64 interpolated below via bind — format! here builds the bind value only
         sql.push_str(" AND substr(COALESCE(date_taken, upload_date), 1, 10) >= date('now', ?)");
@@ -476,6 +568,9 @@ pub async fn explore_capture_activity(
     sql.push_str(" GROUP BY 1 ORDER BY 1");
 
     let mut query = sqlx::query_as::<_, (String, i64)>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
     if days > 0 {
         query = query.bind(format!("-{} days", days));
     }

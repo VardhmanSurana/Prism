@@ -55,7 +55,7 @@ pub async fn begin_write(pool: &DbPool) -> Result<sqlx::Transaction<'static, Sql
 
 /// Highest schema version this build understands. Bump it only by appending
 /// an entry to `MIGRATIONS`.
-const CURRENT_SCHEMA_VERSION: i32 = 8;
+const CURRENT_SCHEMA_VERSION: i32 = 10;
 
 /// Version that `create_tables` produces from scratch. Everything up to and
 /// including this number is the historical baseline; every later change must
@@ -229,6 +229,56 @@ const MIGRATIONS: &[Migration] = &[
             },
             MigrationStep::Sql(
                 "CREATE INDEX IF NOT EXISTS idx_photos_owner ON photos(owner_id, is_trash, date_taken)",
+            ),
+        ],
+    },
+    Migration {
+        version: 9,
+        name: "shares_created_by",
+        // Which account created a share link, so `GET /api/v1/shares` can list
+        // the caller's own links in per-user libraries and admins can see all.
+        // Existing shares keep NULL (visible to admins only in per-user mode).
+        steps: &[
+            MigrationStep::AddColumn {
+                table: "shares",
+                column: "created_by",
+                definition: "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            },
+            MigrationStep::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_shares_created_by ON shares(created_by, created_at)",
+            ),
+        ],
+    },
+    Migration {
+        version: 10,
+        name: "backup_restore",
+        // `content_sha256` dedupes restored files against the library; restore
+        // jobs carry progress so the UI can poll a long, resumable import.
+        steps: &[
+            MigrationStep::AddColumn {
+                table: "photos",
+                column: "content_sha256",
+                definition: "TEXT",
+            },
+            MigrationStep::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_photos_content_sha256 ON photos(content_sha256)",
+            ),
+            MigrationStep::Sql(
+                "CREATE TABLE IF NOT EXISTS backup_restore_jobs (\
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                    destination TEXT NOT NULL, \
+                    status TEXT NOT NULL DEFAULT 'running', \
+                    total INTEGER NOT NULL DEFAULT 0, \
+                    done INTEGER NOT NULL DEFAULT 0, \
+                    skipped INTEGER NOT NULL DEFAULT 0, \
+                    failed INTEGER NOT NULL DEFAULT 0, \
+                    bytes_restored INTEGER NOT NULL DEFAULT 0, \
+                    current_file TEXT, \
+                    last_error TEXT, \
+                    cancel_requested INTEGER NOT NULL DEFAULT 0, \
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\
+                 )",
             ),
         ],
     },
@@ -475,7 +525,10 @@ pub async fn init_db(database_url: &str) -> Result<DbPool, Error> {
     // `admin` row it produced was unusable. Only `PRISM_*` env vars can create
     // or repair an account here; otherwise `/api/v1/auth/setup` waits for a
     // human.
-    crate::services::auth::bootstrap_admin_from_env(&pool).await;
+    let db_dir = std::path::Path::new(db_file_path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    crate::services::auth::bootstrap_admin_from_env(&pool, db_dir).await;
 
     info!("Database pool initialized successfully.");
     Ok(pool)

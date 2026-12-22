@@ -230,4 +230,5 @@ pub struct ResourceShare {
     pub hide_gps: bool,
     pub download_original: bool,
     pub created_at: Option<DateTime<Utc>>,
+    pub created_by: Option<i64>,
 }

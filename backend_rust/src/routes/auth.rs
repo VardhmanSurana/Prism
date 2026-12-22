@@ -282,6 +282,9 @@ pub async fn status(
     };
 
     let trusted = principal.is_some();
+    let setup_token_required = !has_users
+        && auth::setup_token_is_set(&state.db).await
+        && !(peer.is_loopback() && trust_loopback);
     Json(json!({
         "has_users": has_users,
         "needs_setup": !has_users,
@@ -291,6 +294,8 @@ pub async fn status(
         "is_loopback": peer.is_loopback(),
         "trust_loopback": trust_loopback,
         "trusted": trusted,
+        // True when this caller must present the first-run setup code to claim.
+        "setup_token_required": setup_token_required,
         "session": session,
     }))
     .into_response()
@@ -298,31 +303,32 @@ pub async fn status(
 
 /// `auth_setup_token` closes the setup window to clients that know a secret.
 ///
-/// Set it from the server machine (Utilities → Security, or the setting itself)
-/// and only a claimer carrying it can take the account. Unset, the first client
-/// wins as before, so this is opt-in and never locks anyone out of a fresh
-/// install: the admin can always clear it from the machine via
-/// `PRISM_RESET_ADMIN_PASSWORD` or the settings table.
-async fn setup_token_matches(state: &AppState, provided: Option<&str>) -> bool {
-    let expected: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'auth_setup_token'")
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .map(|value: String| value.trim().to_string())
-            .filter(|value: &String| !value.is_empty());
-    match expected {
-        None => true,
-        Some(expected) => match provided {
-            Some(provided) => {
-                let a = expected.as_bytes();
-                let b = provided.trim().as_bytes();
-                a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
-            }
-            None => false,
-        },
+/// A code is generated at first boot (see `bootstrap_admin`) so remote callers
+/// cannot claim the library by being first on the LAN. Clients on the server
+/// machine are exempt while loopback trust is on — the desktop app claims with
+/// no extra step. Compare normalised (case-insensitive, dashes/spaces ignored)
+/// so `abcd-efgh` and `ABCDEFGH` both work.
+async fn setup_token_matches(state: &AppState, peer: std::net::IpAddr, provided: Option<&str>) -> bool {
+    let Some(expected) = auth::setup_token(&state.db).await else {
+        return true;
+    };
+    if peer.is_loopback() && auth::trust_loopback_enabled(&state.db).await {
+        return true;
     }
+    let Some(provided) = provided else {
+        return false;
+    };
+    let a = normalize_setup_code(&expected);
+    let b = normalize_setup_code(provided);
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn normalize_setup_code(value: &str) -> Vec<u8> {
+    value
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase() as u8)
+        .collect()
 }
 
 /// POST /api/v1/auth/setup — first-run account claim.
@@ -330,8 +336,9 @@ async fn setup_token_matches(state: &AppState, provided: Option<&str>) -> bool {
 /// With `users` empty, the first client to reach this becomes admin. The window
 /// closes on the first success, and the insert runs in a transaction that
 /// re-checks emptiness, so two racing clients cannot both win: the loser gets
-/// 409. When `auth_setup_token` is set (see `setup_token_matches`), a claimer
-/// must carry it in the `setup_token` field, which removes the race entirely.
+/// 409. A first-run code is generated at boot and stored as `auth_setup_token`:
+/// remote claimers must carry it in the `setup_token` field, while loopback
+/// clients with loopback trust on are exempt. The code is cleared on success.
 pub async fn setup(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -347,7 +354,7 @@ pub async fn setup(
         record_setup_attempt(&state, &ip);
     }
 
-    if !setup_token_matches(&state, request.setup_token.as_deref()).await {
+    if !setup_token_matches(&state, peer, request.setup_token.as_deref()).await {
         return error(
             StatusCode::FORBIDDEN,
             "setup_token_required",
@@ -406,6 +413,8 @@ pub async fn setup(
         &auth::now_secs().to_string(),
     )
     .await;
+    auth::clear_setup_token(&state.db).await;
+    auth::remove_setup_code_file(&state.config.database_url);
     tracing::warn!("Prism administration claimed by '{username}' from {ip}");
 
     match issue_tokens(&state, user_id, &headers, peer).await {
@@ -860,7 +869,8 @@ pub async fn update_auth_settings(
     invalidate_loopback_trust_cache();
 
     // An empty token clears the gate; anything else must be long enough to be
-    // worth typing on a setup screen.
+    // worth typing on a setup screen. A manual token supersedes the generated
+    // one, so drop the on-disk copy to avoid handing out a stale code.
     if let Some(token) = request.setup_token.as_deref() {
         let token = token.trim();
         if !token.is_empty() && token.len() < 8 {
@@ -873,6 +883,7 @@ pub async fn update_auth_settings(
         if let Err(e) = auth::set_setting(&state.db, "auth_setup_token", token).await {
             return server_error("update_failed", &e);
         }
+        auth::remove_setup_code_file(&state.config.database_url);
     }
 
     // A remote client that was relying on trust being on must see the change

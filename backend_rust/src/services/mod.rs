@@ -19,6 +19,7 @@ pub mod image_decode;
 pub mod inference_slot;
 pub mod inpaint;
 pub mod lan_beacon;
+pub mod mdns;
 pub mod library_scope;
 pub mod llm_client;
 pub mod llm_server;

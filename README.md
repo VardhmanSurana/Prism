@@ -19,6 +19,28 @@ Privacy-first adaptive photo and video library application powered by Tauri v2, 
 > [!NOTE]
 > **Prism** is a unified, adaptive photo & video library application. It runs natively as a desktop app (Tauri v2), as a web app, or via Docker container deployment (`prism-server`).
 
+> [!IMPORTANT]
+> **Is Prism ready for you?** Read the [honest readiness page](docs/READINESS.md) before investing in a library.
+> Today: install via Docker or a local desktop build; first tagged desktop release (`0.1.0`) is prepared but not yet pushed; mobile requires a dev build and has no published APK.
+> Not yet: multi-node replication, signed mobile releases, on-device verification of the native mobile modules, and library-wide admin scoping for face clustering.
+
+---
+
+## Download
+
+Pre-built installers are published on the [Releases page](https://github.com/VardhmanSurana/Prism/releases/latest):
+
+- **Desktop** — Linux (`.deb`, `.rpm`, `.AppImage`), macOS (`.dmg`, Apple Silicon and Intel), Windows (`.msi`/`.exe`). Installed desktop builds auto-update from the release's `latest.json`.
+- **Android (Tauri shell)** — `prism-<version>-android.apk`, listed in `android-latest.json` on each release.
+- **Docker** — build from this repository with `cd prism-server && docker compose up -d --build` (see [`prism-server/README.md`](prism-server/README.md)).
+- **Mobile (Expo app)** — lives in the separate `prism-mobile` repository; its Android APK is built on tagged releases via EAS and attached to the `Prism-Mobile` release (see [CONNECT.md](../prism-mobile/docs/CONNECT.md) for the feature checklist and [DEV-BUILD.md](../prism-mobile/docs/DEV-BUILD.md) for local dev builds). Not yet part of the desktop release pipeline.
+
+Release notes live in [CHANGELOG.md](CHANGELOG.md); the release procedure is in [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
+
+## Mobile
+
+The companion Expo app is in `../prism-mobile` (keep both repositories cloned side by side). It pairs with the desktop server over LAN using mDNS/Bonjour `_prism._tcp`, the UDP beacon, or a QR code, and supports offline backup, server library browsing, sharing, server trash, and an encrypted `PRISMVA2` vault. Its EAS release workflow builds an Android APK on `v*` tags once `EXPO_TOKEN` is configured; until the `Prism-Mobile` repository is created and pushed, use a local dev build. See [CONNECT.md](../prism-mobile/docs/CONNECT.md) and the [readiness page](docs/READINESS.md) for current limits.
+
 ---
 
 ## Quick Start
@@ -121,6 +143,7 @@ Full non-linear multi-track video editing engine:
 | [Security Model](docs/SECURITY.md) | Locked folder, encryption, and privacy details |
 | [API Reference](docs/API.md) | REST API endpoint documentation |
 | [Database Schema](docs/DATABASE.md) | SQLite tables and indexes reference |
+| [Release Checklist](docs/RELEASE_CHECKLIST.md) | Version bump, tagging, artifact verification |
 
 ---
 
@@ -141,6 +164,7 @@ Prism Desktop is configured via environment variables or runtime settings:
 | `PRISM_ADMIN_USERNAME` | *(empty)* | With the password below, creates the admin at boot instead of in the browser |
 | `PRISM_ADMIN_PASSWORD` | *(empty)* | Only honoured while the `users` table is empty |
 | `PRISM_RESET_ADMIN_PASSWORD` | *(empty)* | Forces the first admin's password and revokes its sessions |
+| `PRISM_SETUP_TOKEN` | *(empty)* | Overrides the generated first-run setup code (min 8 chars, unclaimed libraries only) |
 | `GPU_MODE` | `auto` | Inference mode: `auto` resolves to `cuda` when a usable NVIDIA GPU is detected, otherwise `cpu`; other values are passed through |
 | `RUST_LOG` | `info` | Logging verbosity level |
 
@@ -151,8 +175,10 @@ password-free — the server trusts its own loopback address, exactly as before.
 device reaching it (`http://192.168.x.x:8269`, a phone, a domain behind a proxy) is shown a
 login screen first.
 
-The first time a server has no accounts, that screen is a setup form: whoever fills it in becomes
-the administrator. Claim it from `http://localhost:8269` before opening the port to the network.
+The first time a server has no accounts, that screen is a setup form: Prism generates a one-time
+setup code on first boot (printed in the server log and saved to `setup-code.txt` next to the
+database), and remote clients must enter it along with the new administrator username and
+password. A browser on the server machine claims without a code while loopback trust is on.
 Prism has no default password, and nothing needs to be generated in advance.
 
 Sessions last 30 days (sliding, capped at 90) and can be revoked per device from

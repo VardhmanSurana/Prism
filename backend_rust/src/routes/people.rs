@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::models::{Person, Photo};
+use crate::routes::auth::OptPrincipal;
+use crate::services::library_scope::PhotoScope;
 use crate::AppState;
 
 /// find_person_by_id_or_uuid - Performs find person by id or uuid.
@@ -53,8 +55,11 @@ pub struct PersonSummary {
 /// list_people - Lists people with computed asset counts, date span and location.
 pub async fn list_people(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
     let start_time = std::time::Instant::now();
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let owner_pred = scope.sql_filter_for("ph").unwrap_or_default();
     let config = crate::services::face_clustering::load_people_config(&state.db).await;
     let cover_order_clause = match config.auto_cover_mode.as_str() {
         "highest_confidence" => {
@@ -95,7 +100,7 @@ pub async fn list_people(
                         END
                     FROM photo_people pp2
                     JOIN photos ph ON ph.id = pp2.photo_id
-                    WHERE pp2.person_id = p.id AND ph.is_trash = 0
+                    WHERE pp2.person_id = p.id AND ph.is_trash = 0{owner_pred}
                     ORDER BY {cover_order_clause}
                     LIMIT 1
                 )
@@ -104,28 +109,28 @@ pub async fn list_people(
                 SELECT COUNT(*) FROM photo_people pp
                 JOIN photos ph ON ph.id = pp.photo_id
                 WHERE pp.person_id = p.id AND ph.is_trash = 0
-                  AND ph.mime_type NOT {like} 'video/%'
+                  AND ph.mime_type NOT {like} 'video/%'{owner_pred}
             ) AS photo_count,
             (
                 SELECT COUNT(*) FROM photo_people pp
                 JOIN photos ph ON ph.id = pp.photo_id
                 WHERE pp.person_id = p.id AND ph.is_trash = 0
-                  AND ph.mime_type {like} 'video/%'
+                  AND ph.mime_type {like} 'video/%'{owner_pred}
             ) AS video_count,
             (
                 SELECT MIN(strftime('%Y', ph.date_taken)) FROM photo_people pp
                 JOIN photos ph ON ph.id = pp.photo_id
-                WHERE pp.person_id = p.id AND ph.date_taken IS NOT NULL
+                WHERE pp.person_id = p.id AND ph.date_taken IS NOT NULL{owner_pred}
             ) AS first_year,
             (
                 SELECT MAX(strftime('%Y', ph.date_taken)) FROM photo_people pp
                 JOIN photos ph ON ph.id = pp.photo_id
-                WHERE pp.person_id = p.id AND ph.date_taken IS NOT NULL
+                WHERE pp.person_id = p.id AND ph.date_taken IS NOT NULL{owner_pred}
             ) AS last_year,
             (
                 SELECT ph.city FROM photo_people pp
                 JOIN photos ph ON ph.id = pp.photo_id
-                WHERE pp.person_id = p.id AND ph.city IS NOT NULL AND ph.city <> ''
+                WHERE pp.person_id = p.id AND ph.city IS NOT NULL AND ph.city <> ''{owner_pred}
                 GROUP BY ph.city
                 ORDER BY COUNT(*) DESC
                 LIMIT 1
@@ -133,15 +138,23 @@ pub async fn list_people(
         FROM people p
         ORDER BY photo_count DESC, p.name ASC
         "#,
-        like = crate::db::like()
+        like = crate::db::like(),
+        owner_pred = owner_pred
     );
-    let people = sqlx::query_as::<_, PersonSummary>(&query_sql)
+    let mut query = sqlx::query_as::<_, PersonSummary>(&query_sql);
+    if let Some(uid) = scope.owner_filter {
+        for _ in 0..6 {
+            query = query.bind(uid);
+        }
+    }
+    let people = query
         .fetch_all(&state.db)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let payload: Vec<Value> = people
         .iter()
+        .filter(|p| !scope.is_filtered() || p.photo_count > 0 || p.video_count > 0)
         .map(|p| {
             let years_span = match (&p.first_year, &p.last_year) {
                 (Some(first), Some(last)) if first == last => Some(first.clone()),
@@ -189,21 +202,40 @@ pub async fn list_people(
 pub async fn get_person_photos(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let person = find_person_by_id_or_uuid(&state.db, &id).await?;
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
-    let photos = sqlx::query_as::<_, Photo>(
-        r#"
-        SELECT p.* FROM photos p
-        JOIN photo_people pp ON p.id = pp.photo_id
-        WHERE pp.person_id = ? AND p.is_trash = 0
-        ORDER BY p.date DESC, p.id DESC
-        "#,
-    )
-    .bind(person.id)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let photos = if let Some(uid) = scope.owner_filter {
+        sqlx::query_as::<_, Photo>(
+            r#"
+            SELECT p.* FROM photos p
+            JOIN photo_people pp ON p.id = pp.photo_id
+            WHERE pp.person_id = ? AND p.is_trash = 0
+              AND (p.owner_id IS NULL OR p.owner_id = ?)
+            ORDER BY p.date DESC, p.id DESC
+            "#,
+        )
+        .bind(person.id)
+        .bind(uid)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    } else {
+        sqlx::query_as::<_, Photo>(
+            r#"
+            SELECT p.* FROM photos p
+            JOIN photo_people pp ON p.id = pp.photo_id
+            WHERE pp.person_id = ? AND p.is_trash = 0
+            ORDER BY p.date DESC, p.id DESC
+            "#,
+        )
+        .bind(person.id)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    };
 
     Ok(Json(json!({
         "person": person,
@@ -386,7 +418,11 @@ async fn resolve_pending_face_box(
 }
 
 /// Resolves a candidate person's padded face-crop avatar URL.
-async fn resolve_person_avatar(db: &sqlx::SqlitePool, person_id: i64) -> Option<String> {
+async fn resolve_person_avatar(
+    db: &sqlx::SqlitePool,
+    person_id: i64,
+    scope: &PhotoScope,
+) -> Option<String> {
     #[derive(sqlx::FromRow)]
     struct AvatarRow {
         photo_id: i64,
@@ -394,7 +430,8 @@ async fn resolve_person_avatar(db: &sqlx::SqlitePool, person_id: i64) -> Option<
         box_json: Option<String>,
     }
 
-    let row: Option<AvatarRow> = sqlx::query_as(
+    let owner_pred = scope.sql_filter_for("ph").unwrap_or_default();
+    let sql = format!(
         r#"
         SELECT
             ph.id AS photo_id,
@@ -405,16 +442,16 @@ async fn resolve_person_avatar(db: &sqlx::SqlitePool, person_id: i64) -> Option<
             ) AS box_json
         FROM photo_people pp
         JOIN photos ph ON ph.id = pp.photo_id
-        WHERE pp.person_id = ? AND ph.is_trash = 0
+        WHERE pp.person_id = ? AND ph.is_trash = 0{owner_pred}
         ORDER BY pp.confidence DESC NULLS LAST, ph.date_taken DESC NULLS LAST, ph.id DESC
         LIMIT 1
-        "#,
-    )
-    .bind(person_id)
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten();
+        "#
+    );
+    let mut query = sqlx::query_as::<_, AvatarRow>(&sql).bind(person_id);
+    if let Some(uid) = scope.owner_filter {
+        query = query.bind(uid);
+    }
+    let row = query.fetch_optional(db).await.ok().flatten();
 
     row.map(|r| {
         let photo_ref = r
@@ -429,8 +466,10 @@ async fn resolve_person_avatar(db: &sqlx::SqlitePool, person_id: i64) -> Option<
 async fn load_pending_faces(
     db: &sqlx::SqlitePool,
     person_id: Option<i64>,
+    scope: &PhotoScope,
 ) -> Result<Vec<Value>, (StatusCode, String)> {
-    let rows = sqlx::query_as::<_, PendingFaceRow>(
+    let owner_pred = scope.sql_filter_for("ph").unwrap_or_default();
+    let sql = format!(
         r#"
         SELECT
             MAX(pf.id) AS id,
@@ -450,17 +489,22 @@ async fn load_pending_faces(
         FROM pending_faces pf
         LEFT JOIN people p ON p.id = pf.person_id
         LEFT JOIN photos ph ON ph.id = pf.photo_id
-        WHERE (? IS NULL OR pf.person_id = ?)
+        WHERE (? IS NULL OR pf.person_id = ?){owner_pred}
         GROUP BY pf.photo_id, pf.person_id
         ORDER BY match_score DESC NULLS LAST, id DESC
         LIMIT 100
-        "#,
-    )
-    .bind(person_id)
-    .bind(person_id)
-    .fetch_all(db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        "#
+    );
+    let mut query = sqlx::query_as::<_, PendingFaceRow>(&sql)
+        .bind(person_id)
+        .bind(person_id);
+    if let Some(uid) = scope.owner_filter {
+        query = query.bind(uid);
+    }
+    let rows = query
+        .fetch_all(db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let mut avatar_cache: std::collections::HashMap<i64, Option<String>> =
         std::collections::HashMap::new();
@@ -492,7 +536,7 @@ async fn load_pending_faces(
                     .map(str::to_string);
                 let resolved = match custom_cover {
                     Some(c) => Some(c),
-                    None => resolve_person_avatar(db, pid).await,
+                    None => resolve_person_avatar(db, pid, scope).await,
                 };
                 avatar_cache.insert(pid, resolved.clone());
                 resolved
@@ -526,8 +570,10 @@ async fn load_pending_faces(
 /// GET /api/v1/people/pending-faces — Global face triage queue.
 pub async fn list_pending_faces(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
-    let faces = load_pending_faces(&state.db, None).await?;
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let faces = load_pending_faces(&state.db, None, &scope).await?;
     Ok(Json(faces))
 }
 
@@ -535,9 +581,11 @@ pub async fn list_pending_faces(
 pub async fn get_pending_faces(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
     let person = find_person_by_id_or_uuid(&state.db, &id).await?;
-    let faces = load_pending_faces(&state.db, Some(person.id)).await?;
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let faces = load_pending_faces(&state.db, Some(person.id), &scope).await?;
     Ok(Json(faces))
 }
 

@@ -5,7 +5,7 @@ use axum::{
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tokio::fs::File;
@@ -15,7 +15,9 @@ use uuid::Uuid;
 
 use crate::models::{Album, Photo, ResourceShare};
 use crate::routes::albums::find_album_by_id_or_uuid;
+use crate::routes::auth::OptPrincipal;
 use crate::routes::photos::{find_photo_by_id_or_uuid, resolve_photo_path};
+use crate::services::library_scope::{self, PhotoScope};
 use crate::AppState;
 
 // ponytail: Lean DTO for creating resource-based share links.
@@ -116,8 +118,51 @@ fn mask_gps(photo: &mut Photo) {
 /// POST /api/v1/shares - Create a new resource share token with optional expiry, max downloads, and privacy controls.
 pub async fn create_share(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
     Json(payload): Json<CreateShareRequest>,
 ) -> Result<Json<CreateShareResponse>, (StatusCode, String)> {
+    // Per-user libraries: a share link is public, so the caller may only share
+    // photos and albums they can see themselves. Missing and out-of-scope
+    // resources both return 404 so ids do not leak.
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    if let Some(user_id) = scope.owner_filter {
+        match payload.resource_type.as_str() {
+            "photo" => {
+                let owner = library_scope::owner_of(&state.db, &payload.resource_id)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                match owner {
+                    Some(owner) if scope.allows(owner) => {}
+                    _ => {
+                        return Err((StatusCode::NOT_FOUND, "Photo not found".to_string()));
+                    }
+                }
+            }
+            "album" => {
+                let album = match find_album_by_id_or_uuid(&state.db, &payload.resource_id).await {
+                    Ok(album) => album,
+                    Err(_) => {
+                        return Err((StatusCode::NOT_FOUND, "Album not found".to_string()));
+                    }
+                };
+                let hidden_photos: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM photo_albums pa \
+                     JOIN photos p ON p.id = pa.photo_id \
+                     WHERE pa.album_id = ? AND p.owner_id IS NOT NULL AND p.owner_id <> ?",
+                )
+                .bind(album.id)
+                .bind(user_id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(0);
+                if hidden_photos > 0 {
+                    return Err((StatusCode::NOT_FOUND, "Album not found".to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+
     let share_token = Uuid::new_v4().to_string();
     let expires_at = payload
         .expires_in_secs
@@ -136,8 +181,9 @@ pub async fn create_share(
         r#"
         INSERT INTO shares (
             share_token, resource_type, resource_id, password_hash, expires_at,
-            max_downloads, download_count, hide_exif, hide_gps, download_original
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            max_downloads, download_count, hide_exif, hide_gps, download_original,
+            created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
         "#,
     )
     .bind(&share_token)
@@ -149,6 +195,7 @@ pub async fn create_share(
     .bind(hide_exif)
     .bind(hide_gps)
     .bind(download_original)
+    .bind(principal.as_ref().and_then(|p| p.user_id))
     .execute(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -336,11 +383,113 @@ pub async fn download_shared_file(
     }
 }
 
+/// GET /api/v1/shares — List share links the caller may manage.
+///
+/// Admins, the loopback owner and shared mode see every link; in per-user
+/// libraries a regular account sees only the links it created. Each entry
+/// carries the public URL plus the target's name/thumbnail for the UI.
+pub async fn list_shares(
+    State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
+) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let shares: Vec<ResourceShare> = if let Some(user_id) = scope.owner_filter {
+        sqlx::query_as::<_, ResourceShare>(
+            "SELECT * FROM shares WHERE created_by = ? ORDER BY created_at DESC, id DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&state.db)
+        .await
+    } else {
+        sqlx::query_as::<_, ResourceShare>(
+            "SELECT * FROM shares ORDER BY created_at DESC, id DESC",
+        )
+        .fetch_all(&state.db)
+        .await
+    }
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut out = Vec::with_capacity(shares.len());
+    for share in shares {
+        let (resource_name, resource_thumbnail_url): (Option<String>, Option<String>) =
+            match share.resource_type.as_str() {
+                "photo" => {
+                    let row: Option<(String, Option<String>, i64)> = sqlx::query_as(
+                        "SELECT filename, uuid, id FROM photos WHERE CAST(id AS TEXT) = ? OR uuid = ?",
+                    )
+                    .bind(&share.resource_id)
+                    .bind(&share.resource_id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten();
+                    match row {
+                        Some((filename, uuid, id)) => {
+                            let key = uuid
+                                .filter(|u| !u.is_empty())
+                                .unwrap_or_else(|| id.to_string());
+                            (
+                                Some(filename),
+                                Some(format!("/api/v1/photos/{key}/thumbnail")),
+                            )
+                        }
+                        None => (None, None),
+                    }
+                }
+                "album" => {
+                    let row: Option<(String,)> = sqlx::query_as(
+                        "SELECT name FROM albums WHERE CAST(id AS TEXT) = ? OR uuid = ?",
+                    )
+                    .bind(&share.resource_id)
+                    .bind(&share.resource_id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten();
+                    (row.map(|(name,)| name), None)
+                }
+                _ => (None, None),
+            };
+        let mut value = serde_json::to_value(&share).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "share_url".to_string(),
+                json!(format!("/api/v1/shares/{}", share.share_token)),
+            );
+            obj.insert("resource_name".to_string(), json!(resource_name));
+            obj.insert(
+                "resource_thumbnail_url".to_string(),
+                json!(resource_thumbnail_url),
+            );
+            // The hash is never useful to a client.
+            obj.remove("password_hash");
+        }
+        out.push(value);
+    }
+
+    Ok(Json(out))
+}
+
 /// DELETE /api/v1/shares/:token - Revoke an active share link by token.
 pub async fn revoke_share(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
     Path(token): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    if let Some(user_id) = scope.owner_filter {
+        let owner: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT created_by FROM shares WHERE share_token = ?")
+                .bind(&token)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        match owner {
+            Some(Some(created_by)) if created_by == user_id => {}
+            // Missing and not-yours look the same so tokens do not leak.
+            _ => return Err((StatusCode::NOT_FOUND, "Share token not found".to_string())),
+        }
+    }
     let result = sqlx::query("DELETE FROM shares WHERE share_token = ?")
         .bind(&token)
         .execute(&state.db)

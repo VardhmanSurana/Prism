@@ -34,6 +34,8 @@ interface AuthStatusBody {
   is_loopback?: boolean;
   trust_loopback?: boolean;
   trusted?: boolean;
+  /** Remote callers must present the first-run setup code to claim. */
+  setup_token_required?: boolean;
   session?: {
     kind?: string;
     id?: number | null;
@@ -55,13 +57,14 @@ interface AuthState {
   hasUsers: boolean;
   isLoopback: boolean;
   trustLoopback: boolean;
+  setupTokenRequired: boolean;
   submitting: boolean;
   error: string;
   retryAfterSecs: number;
 
   bootstrap: () => Promise<void>;
   login: (username: string, password: string) => Promise<AuthOutcome>;
-  setup: (username: string, password: string, email?: string) => Promise<AuthOutcome>;
+  setup: (username: string, password: string, email?: string, setupToken?: string) => Promise<AuthOutcome>;
   recoverAdmin: (username: string, password: string) => Promise<AuthOutcome>;
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<AuthOutcome>;
@@ -82,6 +85,7 @@ const SIGN_OUT_REASONS = new Set(['session_missing', 'session_expired', 'session
 const REASONS: Record<string, string> = {
   invalid_credentials: 'Wrong username or password.',
   setup_taken: 'This server already has an account — sign in instead.',
+  setup_token_required: 'Enter the setup code shown on the server (or in setup-code.txt next to the database).',
   username_taken: 'That username is already claimed — sign in instead.',
   password_too_short: 'Use at least 8 characters.',
   username_invalid: 'Usernames are up to 64 characters, with no @ or control characters.',
@@ -158,6 +162,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   hasUsers: true,
   isLoopback: false,
   trustLoopback: true,
+  setupTokenRequired: false,
   submitting: false,
   error: '',
   retryAfterSecs: 0,
@@ -199,6 +204,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         hasUsers,
         isLoopback: !!status.is_loopback,
         trustLoopback: !!status.trust_loopback,
+        setupTokenRequired: !!status.setup_token_required,
         account,
         phase: status.trusted ? 'ready' : hasUsers ? 'login' : 'needs_setup',
       });
@@ -241,11 +247,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     return { ok: true, username: account?.username };
   },
 
-  setup: async (username, password, email) => {
+  setup: async (username, password, email, setupToken) => {
     set({ submitting: true, error: '', retryAfterSecs: 0 });
+    const payload: Record<string, unknown> = { username, password, email: email || null };
+    const code = setupToken?.trim();
+    if (code) payload.setup_token = code;
     const result = await callAuth('/setup', {
       method: 'POST',
-      body: JSON.stringify({ username, password, email: email || null }),
+      body: JSON.stringify(payload),
     });
     set({ submitting: false });
     if (!result || (result.status !== 200 && result.status !== 201)) {
@@ -371,6 +380,7 @@ function applySignIn(body: AuthTokensBody, set: SetPartial, get: GetState): void
     set({
       phase: 'ready',
       hasUsers: true,
+      setupTokenRequired: false,
       error: '',
       retryAfterSecs: 0,
       account: {
@@ -389,6 +399,7 @@ function applySignIn(body: AuthTokensBody, set: SetPartial, get: GetState): void
   set({
     phase: 'ready',
     hasUsers: true,
+    setupTokenRequired: false,
     error: '',
     retryAfterSecs: 0,
     account: {

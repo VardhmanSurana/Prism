@@ -53,15 +53,15 @@ const BATTERY_MEDIUM: u32 = 50;
 const MONITOR_INTERVAL_SECS: u64 = 10;
 const JOB_POLL_INTERVAL_SECS: u64 = 2;
 
-/// How many analysis jobs the worker may run at the same time. Overridable via
-/// WORKER_CONCURRENCY; clamped to 1..=8. Each job runs a whole analyzer
-/// pipeline, so this bounds concurrent ML inference and SQLite writers.
+/// How many analysis jobs the worker may run at the same time when no
+/// DB-backed setting is supplied. Overridable via WORKER_CONCURRENCY; clamped
+/// to 1..=64.
 fn worker_concurrency() -> usize {
     std::env::var("WORKER_CONCURRENCY")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(2)
-        .clamp(1, 8)
+        .clamp(1, 64)
 }
 
 // ─── Analyzer Trait ───────────────────────────────────────────────────────
@@ -888,13 +888,14 @@ pub fn spawn_worker_loop(
     db: DbPool,
     scheduler: Arc<JobScheduler>,
     registry: Arc<AnalyzerRegistry>,
+    max_concurrency: usize,
 ) {
+    let max_concurrency = max_concurrency.clamp(1, 64);
     tokio::spawn(async move {
         info!("[Scheduler] AI Job Scheduler started");
 
         reset_interrupted_jobs(&db).await;
 
-        let max_concurrency = worker_concurrency();
         info!(
             "[Scheduler] Running up to {} jobs in parallel",
             max_concurrency

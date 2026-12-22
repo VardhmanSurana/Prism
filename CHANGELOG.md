@@ -5,6 +5,52 @@ All notable changes to Prism will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0] - 2026-12-22
+
+First tagged release.
+
+**Is Prism ready for you?** Yes for a self-hosted, local-first library on one
+machine or a trusted LAN; not yet for signed mobile releases or multi-node
+replication. See [docs/READINESS.md](docs/READINESS.md) for the full goal →
+status → gap table. Install via Docker or a desktop build; the Expo mobile app
+lives in `prism-mobile` and currently requires a dev build.
+
+### Added
+- First-run onboarding wizard (model recommendations, LAN QR/URL), DB-backed
+  advanced settings (relay, worker concurrency, CORS origins, model choices),
+  stories UI wired to the local LLM, per-user library scoping in per-user mode,
+  share-link list/revoke, and one-click hash-verified S3/WebDAV restore.
+- LAN discovery over mDNS (`_prism._tcp.local.`) alongside the UDP beacon and
+  `/24` probe fallback; `GET /api/v1/lan/nearby` merges both sources.
+- First-run **setup code** (`XXXX-XXXX`) generated on first boot, logged, and written to
+  `setup-code.txt` (`0600`) next to the database. Remote claimers must present it; loopback
+  clients with loopback trust on still claim with no code. `PRISM_SETUP_TOKEN` overrides the
+  generated code. The code is cleared after the first successful claim.
+- `GET /api/v1/auth/status` now reports `setup_token_required`; the setup form shows a setup-code
+  field when the server asks for one.
+- CI workflow running docs-schema sync, backend tests, frontend typecheck and tests; release
+  workflow now runs the same checks in a `preflight` job, smoke-tests the Linux sidecar, and
+  initializes the Tauri Android project with an installed NDK.
+- `scripts/bump-version.mjs` to bump every manifest (including Cargo lockfiles) together.
+- `scripts/check-docs.mjs` to fail when `docs/DATABASE.md` drifts from the schema version.
+
+### Changed
+- Removed the dead `/api/v1/video/export*` stubs; video rendering lives under `/api/v1/nle/export`.
+  Subtitle generation stays at `/api/v1/video/subtitles/generate`.
+- Pinned pnpm 9 across `package.json`, Docker and CI to match `frontend/pnpm-lock.yaml`.
+- Aligned repository manifests to `0.1.0`; mobile app version aligned to `0.1.0`.
+- `docs/DATABASE.md` updated to schema v10 (field versions, sync conflicts, edit history,
+  `photos.owner_id`, `shares.created_by`, `photos.content_sha256`, `backup_restore_jobs`);
+  auth/setup documentation reflects the generated setup code.
+- Android builds skip the desktop Rust sidecar; mobile Tauri shells talk to a server over the
+  network.
+
+### Fixed
+- Setup-token gate could never be satisfied from the browser UI (no token field, `authStore`
+  never sent `setup_token`); it is now wired end to end.
+- Stories endpoint documentation corrected (implemented and LLM-backed, not a stub).
+- Docker image label points at the correct source repository.
+
 ## [Unreleased]
 
 ### Added

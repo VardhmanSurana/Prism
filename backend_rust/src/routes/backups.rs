@@ -3,7 +3,7 @@
 //! The bot token is write-only: it goes into the encrypted vault and the API
 //! only ever reports whether one is stored.
 
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{extract::{Path, State}, http::StatusCode, Json};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -385,4 +385,127 @@ pub async fn retry_s3_backup(State(state): State<Arc<AppState>>) -> Json<Value> 
     let retried = backup::retry_failed(&state.db, backup::S3).await;
     backup::wake_s3_runner();
     Json(json!({ "retried": retried }))
+}
+
+// ---------------------------------------------------------------------------
+// Restore from S3 / WebDAV (one-click, hash-verified)
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Deserialize, Default)]
+pub struct RestoreRequest {
+    /// Restore only this content hash; omit to restore every missing file.
+    pub content_sha256: Option<String>,
+}
+
+async fn restore_plan_for(
+    state: &AppState,
+    destination: &str,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let items = backup::restore::plan(&state.db, destination)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let total: i64 = items.len() as i64;
+    let present = items.iter().filter(|item| item.already_present).count();
+    Ok(Json(json!({
+        "destination": destination,
+        "files": total,
+        "already_present": present,
+        "items": items,
+    })))
+}
+
+async fn start_restore_for(
+    state: Arc<AppState>,
+    destination: &str,
+    payload: Option<Json<RestoreRequest>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let sha = payload.and_then(|Json(body)| body.content_sha256);
+    let job_id = backup::restore::start(state, destination.to_string(), sha)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "job_id": job_id, "status": "running" })))
+}
+
+/// GET /api/v1/backups/:destination/restore/plan is exposed as two explicit
+/// routes below to keep the destination allow-list in one place.
+pub async fn s3_restore_plan(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    restore_plan_for(&state, backup::S3).await
+}
+
+pub async fn webdav_restore_plan(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    restore_plan_for(&state, backup::WEBDAV).await
+}
+
+pub async fn s3_restore(
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<RestoreRequest>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    start_restore_for(state, backup::S3, payload).await
+}
+
+pub async fn webdav_restore(
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<RestoreRequest>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    start_restore_for(state, backup::WEBDAV, payload).await
+}
+
+async fn restore_job_for(
+    state: &AppState,
+    destination: &str,
+    id: i64,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let job = backup::restore::job(&state.db, id)
+        .await
+        .map_err(|_| (StatusCode::NOT_FOUND, "Restore job not found".to_string()))?;
+    if job.destination != destination {
+        return Err((StatusCode::NOT_FOUND, "Restore job not found".to_string()));
+    }
+    Ok(Json(serde_json::to_value(job).unwrap_or_default()))
+}
+
+pub async fn s3_restore_job(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    restore_job_for(&state, backup::S3, id).await
+}
+
+pub async fn webdav_restore_job(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    restore_job_for(&state, backup::WEBDAV, id).await
+}
+
+async fn cancel_restore_for(
+    state: &AppState,
+    destination: &str,
+    id: i64,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let job = backup::restore::cancel(&state.db, id)
+        .await
+        .map_err(|_| (StatusCode::NOT_FOUND, "Restore job not found".to_string()))?;
+    if job.destination != destination {
+        return Err((StatusCode::NOT_FOUND, "Restore job not found".to_string()));
+    }
+    Ok(Json(json!({ "job_id": job.id, "cancel_requested": true })))
+}
+
+pub async fn s3_cancel_restore(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    cancel_restore_for(&state, backup::S3, id).await
+}
+
+pub async fn webdav_cancel_restore(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    cancel_restore_for(&state, backup::WEBDAV, id).await
 }

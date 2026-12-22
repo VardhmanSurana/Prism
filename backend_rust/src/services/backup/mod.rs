@@ -5,6 +5,7 @@
 //! private channel; files larger than one Bot API download are split into
 //! parts that share a sha256 and are reassembled in order.
 
+pub mod restore;
 pub mod runner;
 pub mod s3;
 pub mod s3_runner;
@@ -305,6 +306,23 @@ impl WebdavBackupConfig {
     /// the UI should show rather than a silent 401 later.
     pub fn has_partial_credentials(&self) -> bool {
         !self.username.trim().is_empty() && self.password.is_none()
+    }
+
+    /// A restore may run even when future uploads are disabled, as long as the
+    /// endpoint is configured.
+    pub fn has_credentials(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+
+    pub fn client(&self) -> Option<WebdavClient> {
+        if !self.has_credentials() {
+            return None;
+        }
+        Some(WebdavClient::new(
+            self.url.clone(),
+            self.username.clone(),
+            self.password.clone().unwrap_or_default(),
+        ))
     }
 }
 
@@ -791,7 +809,19 @@ impl S3BackupConfig {
         u64::from(self.max_upload_mb.clamp(1, 1024)) * 1024 * 1024
     }
 
+    /// A restore may run even when future uploads are disabled, as long as the
+    /// credentials are still stored.
+    pub fn has_credentials(&self) -> bool {
+        !self.endpoint.trim().is_empty()
+            && !self.bucket.trim().is_empty()
+            && !self.access_key_id.trim().is_empty()
+            && self.secret_access_key.is_some()
+    }
+
     pub fn client(&self) -> Option<S3Client> {
+        if !self.has_credentials() {
+            return None;
+        }
         Some(S3Client::new(
             &self.endpoint,
             &self.region,

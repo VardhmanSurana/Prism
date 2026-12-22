@@ -197,6 +197,31 @@ describe('authStore sign-in', () => {
     expect(calls[0].body).toEqual({ username: 'vardham', password: 'a long passphrase', email: null });
   });
 
+  it('sends the setup code when the server asks for one', async () => {
+    routes['POST /api/v1/auth/setup'] = { status: 201, body: signedIn().body };
+    await useAuthStore
+      .getState()
+      .setup('vardham', 'a long passphrase', '', 'abcd-efgh');
+
+    expect(calls[0].body).toEqual({
+      username: 'vardham',
+      password: 'a long passphrase',
+      email: null,
+      setup_token: 'abcd-efgh',
+    });
+  });
+
+  it('remembers whether the server requires a setup code', async () => {
+    routes['GET /api/v1/auth/status'] = statusBody({
+      has_users: false,
+      needs_setup: true,
+      setup_token_required: true,
+    });
+    await useAuthStore.getState().bootstrap();
+    expect(useAuthStore.getState().setupTokenRequired).toBe(true);
+    expect(useAuthStore.getState().phase).toBe('needs_setup');
+  });
+
   it('falls back to sign-in when someone else claims first', async () => {
     routes['POST /api/v1/auth/setup'] = {
       status: 409,

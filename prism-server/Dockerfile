@@ -52,7 +52,7 @@ FROM debian:bookworm-slim AS runtime
 
 LABEL org.opencontainers.image.title="Prism Server" \
       org.opencontainers.image.description="Privacy-first photo & video library — full-stack self-hosted Docker image" \
-      org.opencontainers.image.source="https://github.com/yourusername/prism"
+      org.opencontainers.image.source="https://github.com/VardhmanSurana/Prism"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -69,6 +69,10 @@ COPY --from=backend-builder /build/backend/target/release/prism-backend-rust /ap
 
 # React production build — served as static files by Axum's fallback handler
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
+
+# Entrypoint prints a first-run banner before exec'ing the server.
+COPY prism-server/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 
 # Persistent data directories (overridden by volume mounts at runtime)
 RUN mkdir -p /data/uploads /data/thumbnails /data/models /data/db
@@ -91,4 +95,5 @@ VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -f http://localhost:${PORT}/health || exit 1
 
-ENTRYPOINT ["/app/prism-server"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["/app/prism-server"]

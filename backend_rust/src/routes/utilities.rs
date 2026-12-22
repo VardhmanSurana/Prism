@@ -290,18 +290,33 @@ pub async fn list_external_locations_api(State(state): State<Arc<AppState>>) -> 
 ///
 /// One grouped join replaces the previous pattern of an unindexed `GROUP BY`
 /// followed by a full-table `SELECT *` per matching hash (N+1 scans).
-pub async fn get_duplicates(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let photos = sqlx::query_as::<_, Photo>(
+pub async fn get_duplicates(
+    State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
+) -> Json<Value> {
+    let scope = crate::services::library_scope::PhotoScope::for_principal(
+        &state.db,
+        principal.as_ref(),
+    )
+    .await;
+    let mut sql = String::from(
         "SELECT p.* FROM photos p \
          JOIN (SELECT hash FROM photos \
-               WHERE hash IS NOT NULL AND is_trash = 0 \
-               GROUP BY hash HAVING COUNT(*) > 1) dup ON p.hash = dup.hash \
-         WHERE p.is_trash = 0 \
-         ORDER BY p.hash",
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+               WHERE hash IS NOT NULL AND is_trash = 0",
+    );
+    if scope.is_filtered() {
+        sql.push_str(" AND (owner_id IS NULL OR owner_id = ?)");
+    }
+    sql.push_str(" GROUP BY hash HAVING COUNT(*) > 1) dup ON p.hash = dup.hash WHERE p.is_trash = 0");
+    if scope.is_filtered() {
+        sql.push_str(" AND (p.owner_id IS NULL OR p.owner_id = ?)");
+    }
+    sql.push_str(" ORDER BY p.hash");
+    let mut query = sqlx::query_as::<_, Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id).bind(user_id);
+    }
+    let photos = query.fetch_all(&state.db).await.unwrap_or_default();
 
     fn push_cluster(clusters: &mut Vec<Value>, hash: &str, photos: Vec<Photo>) {
         if photos.len() > 1 {
@@ -339,13 +354,25 @@ pub async fn get_duplicates(State(state): State<Arc<AppState>>) -> Json<Value> {
 /// get_blurry_photos - Retrieves get blurry photos.
 pub async fn get_blurry_photos(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
-    let photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 AND blur_score IS NOT NULL AND blur_score < 100.0 ORDER BY blur_score ASC LIMIT 50"
+    let scope = crate::services::library_scope::PhotoScope::for_principal(
+        &state.db,
+        principal.as_ref(),
     )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    .await;
+    let sql = format!(
+        "SELECT * FROM photos WHERE is_trash = 0 AND blur_score IS NOT NULL AND blur_score < 100.0{} ORDER BY blur_score ASC LIMIT 50",
+        scope.sql_filter().unwrap_or("")
+    );
+    let mut query = sqlx::query_as::<_, Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos = query
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(photos))
 }
@@ -353,13 +380,25 @@ pub async fn get_blurry_photos(
 /// get_document_photos - Retrieves get document photos.
 pub async fn get_document_photos(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
-    let photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 AND content_type = 'document' ORDER BY date_taken DESC LIMIT 50"
+    let scope = crate::services::library_scope::PhotoScope::for_principal(
+        &state.db,
+        principal.as_ref(),
     )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    .await;
+    let sql = format!(
+        "SELECT * FROM photos WHERE is_trash = 0 AND content_type = 'document'{} ORDER BY date_taken DESC LIMIT 50",
+        scope.sql_filter().unwrap_or("")
+    );
+    let mut query = sqlx::query_as::<_, Photo>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos = query
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(photos))
 }
@@ -382,7 +421,21 @@ static FUSED_FTS_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new
 /// PRISM_SEMANTIC_MAX_DISTANCE.
 const SEMANTIC_MAX_DISTANCE: f32 = 0.92;
 
+static SEMANTIC_DISTANCE_OVERRIDE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+/// configure_semantic_max_distance - Applies the DB-backed threshold at startup.
+pub fn configure_semantic_max_distance(value: Option<f32>) {
+    if let Some(distance) = value {
+        if distance.is_finite() {
+            let _ = SEMANTIC_DISTANCE_OVERRIDE.set(distance);
+        }
+    }
+}
+
 fn semantic_max_distance() -> f32 {
+    if let Some(distance) = SEMANTIC_DISTANCE_OVERRIDE.get() {
+        return *distance;
+    }
     static OVERRIDE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *OVERRIDE.get_or_init(|| {
         std::env::var("PRISM_SEMANTIC_MAX_DISTANCE")
@@ -607,6 +660,7 @@ pub struct MultimodalSearchRequest {
 /// using Google EmbeddingGemma 2's unified multimodal embedding space.
 pub async fn multimodal_search(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     Json(payload): Json<MultimodalSearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let query = payload.query.unwrap_or_default();
@@ -664,6 +718,17 @@ pub async fn multimodal_search(
         sep = ",";
     }
     qb.push(")");
+    // Semantic hits are ranked first; this drops ids the caller may not see.
+    let scope = crate::services::library_scope::PhotoScope::for_principal(
+        &state.db,
+        principal.as_ref(),
+    )
+    .await;
+    if let Some(user_id) = scope.owner_filter {
+        qb.push(" AND (owner_id IS NULL OR owner_id = ")
+            .push_bind(user_id)
+            .push(")");
+    }
 
     let mut photos = qb
         .build_query_as::<crate::models::Photo>()
@@ -1244,13 +1309,24 @@ struct PhotoHashItem {
 /// Hamming distance 5 must match exactly on at least one block, so only
 /// same-bucket candidates are compared. Duplicate hash values are collapsed
 /// first, which keeps pathological inputs (e.g. many blank frames) linear.
-pub async fn get_visual_duplicates(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let photos: Vec<PhotoHashItem> = sqlx::query_as::<_, PhotoHashItem>(
-        "SELECT id, filename, path, phash FROM photos WHERE is_trash = 0 AND phash IS NOT NULL",
+pub async fn get_visual_duplicates(
+    State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
+) -> Json<Value> {
+    let scope = crate::services::library_scope::PhotoScope::for_principal(
+        &state.db,
+        principal.as_ref(),
     )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .await;
+    let sql = format!(
+        "SELECT id, filename, path, phash FROM photos WHERE is_trash = 0 AND phash IS NOT NULL{}",
+        scope.sql_filter().unwrap_or("")
+    );
+    let mut query = sqlx::query_as::<_, PhotoHashItem>(&sql);
+    if let Some(user_id) = scope.owner_filter {
+        query = query.bind(user_id);
+    }
+    let photos: Vec<PhotoHashItem> = query.fetch_all(&state.db).await.unwrap_or_default();
 
     let clusters = tokio::task::spawn_blocking(move || cluster_visual_duplicates(photos))
         .await

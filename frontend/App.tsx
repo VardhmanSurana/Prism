@@ -16,6 +16,7 @@ import { ImportProgressIndicator } from './components/import/ImportProgressIndic
 import { useDragDropImport } from './hooks/import/useDragDropImport';
 import { useAppState } from './hooks/useAppState';
 import { API_BASE } from './constants';
+import { shouldShowOnboarding } from './services/onboarding';
 import { apiClient } from '@/services/apiClient';
 import { useSettingsStore } from './store';
 import { normalizePhoto, isKnownView, type Album, type Photo, type ViewMode } from './types';
@@ -356,9 +357,13 @@ function App() {
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && !localStorage.getItem('prism_onboarding_completed')) {
-      setIsOnboardingOpen(true);
-    }
+    let cancelled = false;
+    void shouldShowOnboarding().then((show) => {
+      if (!cancelled && show) setIsOnboardingOpen(true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {

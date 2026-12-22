@@ -23,7 +23,11 @@ impl ActiveEmbeddingEngine {
 }
 
 pub fn active_engine() -> ActiveEmbeddingEngine {
-    if let Ok(pref) = std::env::var("PRISM_EMBEDDING_MODEL") {
+    let preferred = PREFERRED_MODEL
+        .get()
+        .cloned()
+        .or_else(|| std::env::var("PRISM_EMBEDDING_MODEL").ok());
+    if let Some(pref) = preferred {
         if pref.eq_ignore_ascii_case("siglip2") || pref.eq_ignore_ascii_case("siglip") {
             return ActiveEmbeddingEngine::Siglip2;
         }
@@ -35,6 +39,20 @@ pub fn active_engine() -> ActiveEmbeddingEngine {
         ActiveEmbeddingEngine::EmbeddingGemma2
     } else {
         ActiveEmbeddingEngine::Siglip2
+    }
+}
+
+/// Engine chosen in Settings (DB-backed). Set once at startup; env is the
+/// fallback when unset.
+static PREFERRED_MODEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// configure_preferred_model - Applies the DB-backed embedding engine choice.
+pub fn configure_preferred_model(model: Option<String>) {
+    if let Some(model) = model {
+        let trimmed = model.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            let _ = PREFERRED_MODEL.set(trimmed);
+        }
     }
 }
 

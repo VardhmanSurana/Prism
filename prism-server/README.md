@@ -59,12 +59,19 @@ docker compose up -d --build
 
 **http://localhost:8269** — or `http://<server-ip>:8269` from any device on the network.
 
-There is no default password. The machine the server runs on is trusted and signs in as the
-administrator you create; every other device sees a setup screen on first visit and a login
-screen afterwards.
+There is no default password. Prism generates a one-time **setup code** (`XXXX-XXXX`) on first
+boot: remote devices see a setup screen that asks for that code, while a browser on the machine
+running the server claims without one. The code is printed in the startup log and written to
+`setup-code.txt` next to the database:
 
-Claim the account from `localhost` before inviting other devices — whoever reaches
-`/api/v1/auth/setup` first while the library has no users becomes the owner.
+```bash
+docker compose logs prism-server | grep "setup code"
+docker compose exec prism-server cat /data/db/setup-code.txt
+```
+
+The code is cleared on the first successful claim. Set `PRISM_SETUP_TOKEN` in `.env` to supply
+your own code instead, or `PRISM_ADMIN_USERNAME` / `PRISM_ADMIN_PASSWORD` to create the
+administrator on boot with no claim step at all.
 
 If you upgraded from a build that created an unreachable `admin` account, reset its password
 from inside the container:
@@ -116,6 +123,9 @@ docker exec -it prism-server bash
 
 # Restart the container
 docker compose restart
+
+# End-to-end smoke test (compose on port 18269, waits for /health, claims with the setup code)
+pnpm server:smoke   # from the repository root
 ```
 
 ---

@@ -37,6 +37,14 @@ function targetTriple() {
 }
 
 const triple = targetTriple();
+
+// The Tauri Android/iOS shells have no bundled sidecar (mobile builds talk to
+// a Prism server over the network), so skip the Rust sidecar build there.
+if (/(android|ios)/i.test(triple)) {
+  console.log(`[build-sidecar] ${triple} is a mobile target; skipping desktop sidecar`);
+  process.exit(0);
+}
+
 const isCross = triple !== execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host:\s*(.+)$/m)[1].trim();
 
 const suffix = process.platform === 'win32' ? '.exe' : '';

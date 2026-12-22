@@ -71,22 +71,51 @@ fn thumb(uuid: Option<&str>, id: i64) -> String {
 
 const VISIBLE: &str = "is_trash = 0 AND COALESCE(is_locked, 0) = 0";
 
-async fn count_where(db: &SqlitePool, filter: &str, bind: &[String]) -> usize {
-    let sql = format!("SELECT COUNT(*) FROM photos WHERE {VISIBLE} AND ({filter})");
+/// Extra predicate for per-user libraries; binds the owner id first.
+fn owner_predicate(owner: Option<i64>) -> &'static str {
+    if owner.is_some() {
+        " AND (owner_id IS NULL OR owner_id = ?)"
+    } else {
+        ""
+    }
+}
+
+async fn count_where(
+    db: &SqlitePool,
+    owner: Option<i64>,
+    filter: &str,
+    bind: &[String],
+) -> usize {
+    let sql = format!(
+        "SELECT COUNT(*) FROM photos WHERE {VISIBLE}{} AND ({filter})",
+        owner_predicate(owner)
+    );
     let mut q = sqlx::query_scalar::<_, i64>(&sql);
+    if let Some(user_id) = owner {
+        q = q.bind(user_id);
+    }
     for b in bind {
         q = q.bind(b);
     }
     q.fetch_one(db).await.unwrap_or(0).max(0) as usize
 }
 
-async fn photos_where(db: &SqlitePool, filter: &str, bind: &[String]) -> Vec<MemoryPhoto> {
+async fn photos_where(
+    db: &SqlitePool,
+    owner: Option<i64>,
+    filter: &str,
+    bind: &[String],
+) -> Vec<MemoryPhoto> {
     let sql = format!(
         "SELECT id, uuid, filename, CAST(date_taken AS TEXT) AS taken, mime_type, width, height, \
                 COALESCE(is_favorite, 0) AS fav \
-         FROM photos WHERE {VISIBLE} AND ({filter}) ORDER BY date_taken ASC, id ASC LIMIT {MAX_PHOTOS}"
+         FROM photos WHERE {VISIBLE}{} AND ({filter}) ORDER BY date_taken ASC, id ASC LIMIT {MAX_PHOTOS}",
+        owner_predicate(owner)
     );
     let mut q = sqlx::query(&sql);
+    if let Some(user_id) = owner {
+        q = q.bind(user_id);
+    }
     for b in bind {
         q = q.bind(b);
     }
@@ -136,20 +165,26 @@ async fn hidden(db: &SqlitePool, key: &str) -> bool {
         > 0
 }
 
-async fn on_this_day(db: &SqlitePool, day: NaiveDate) -> Option<Memory> {
+async fn on_this_day(db: &SqlitePool, day: NaiveDate, owner: Option<i64>) -> Option<Memory> {
     let month_day = day.format("%m-%d").to_string();
-    let years: Vec<(String, i64)> = sqlx::query_as(&format!(
+    let years_sql = format!(
         "SELECT substr(date_taken, 1, 4) AS y, COUNT(*) FROM photos \
-         WHERE {VISIBLE} AND date_taken IS NOT NULL \
+         WHERE {VISIBLE}{} AND date_taken IS NOT NULL \
            AND substr(date_taken, 6, 5) = ? AND CAST(substr(date_taken, 1, 4) AS INTEGER) < ? \
-         GROUP BY y HAVING COUNT(*) >= ? ORDER BY COUNT(*) DESC, y DESC"
-    ))
-    .bind(&month_day)
-    .bind(day.year())
-    .bind(MIN_ON_THIS_DAY_PHOTOS)
-    .fetch_all(db)
-    .await
-    .unwrap_or_default();
+         GROUP BY y HAVING COUNT(*) >= ? ORDER BY COUNT(*) DESC, y DESC",
+        owner_predicate(owner)
+    );
+    let mut years_q = sqlx::query_as::<_, (String, i64)>(&years_sql);
+    if let Some(user_id) = owner {
+        years_q = years_q.bind(user_id);
+    }
+    let years: Vec<(String, i64)> = years_q
+        .bind(&month_day)
+        .bind(day.year())
+        .bind(MIN_ON_THIS_DAY_PHOTOS)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
 
     for (year, _) in years {
         let key = format!("otd-{year}-{month_day}");
@@ -160,6 +195,7 @@ async fn on_this_day(db: &SqlitePool, day: NaiveDate) -> Option<Memory> {
         let date_key = date.clone();
         let photos = photos_where(
             db,
+            owner,
             "substr(date_taken, 1, 10) = ?",
             std::slice::from_ref(&date),
         )
@@ -180,6 +216,7 @@ async fn on_this_day(db: &SqlitePool, day: NaiveDate) -> Option<Memory> {
             event_id: None,
             photo_count: count_where(
                 db,
+                owner,
                 "substr(date_taken, 1, 10) = ?",
                 std::slice::from_ref(&date_key),
             )
@@ -198,17 +235,27 @@ struct EventRow {
     start: NaiveDate,
 }
 
-async fn past_events(db: &SqlitePool, day: NaiveDate) -> Vec<EventRow> {
-    sqlx::query(
+async fn past_events(db: &SqlitePool, day: NaiveDate, owner: Option<i64>) -> Vec<EventRow> {
+    let sql = format!(
         "SELECT e.id, e.title, e.event_type, CAST(e.start_date AS TEXT) AS start \
          FROM events e WHERE e.start_date IS NOT NULL \
            AND EXISTS (SELECT 1 FROM photos p WHERE p.event_id = e.id \
-                       AND p.is_trash = 0 AND COALESCE(p.is_locked, 0) = 0) \
+                       AND p.is_trash = 0 AND COALESCE(p.is_locked, 0) = 0{}) \
          ORDER BY e.start_date ASC, e.id ASC",
-    )
-    .fetch_all(db)
-    .await
-    .unwrap_or_default()
+        if owner.is_some() {
+            " AND (p.owner_id IS NULL OR p.owner_id = ?)"
+        } else {
+            ""
+        }
+    );
+    let mut query = sqlx::query(&sql);
+    if let Some(user_id) = owner {
+        query = query.bind(user_id);
+    }
+    query
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
     .into_iter()
     .filter_map(|r| {
         let start = parse_db_datetime(&r.try_get::<String, _>("start").ok()?)?.date();
@@ -227,8 +274,9 @@ async fn event_memory(
     e: &EventRow,
     kind: &'static str,
     day: NaiveDate,
+    owner: Option<i64>,
 ) -> Option<Memory> {
-    let photos = photos_where(db, "event_id = ?", &[e.id.to_string()]).await;
+    let photos = photos_where(db, owner, "event_id = ?", &[e.id.to_string()]).await;
     if photos.is_empty() {
         return None;
     }
@@ -249,7 +297,7 @@ async fn event_memory(
         subtitle: e.title.clone(),
         years_ago: (n > 0).then_some(n),
         event_id: Some(e.id),
-        photo_count: count_where(db, "event_id = ?", &[e.id.to_string()]).await,
+        photo_count: count_where(db, owner, "event_id = ?", &[e.id.to_string()]).await,
         cover_url: cover(&photos),
         photos,
     })
@@ -268,10 +316,20 @@ fn days_from_anniversary(start: NaiveDate, day: NaiveDate) -> Option<i64> {
 
 /// memory_for - Today's memory for `day`, or `None` when there is nothing to show.
 pub async fn memory_for(db: &SqlitePool, day: NaiveDate) -> Option<Memory> {
-    if let Some(m) = on_this_day(db, day).await {
+    memory_for_scoped(db, day, None).await
+}
+
+/// memory_for_scoped - Like `memory_for`, restricted to shared photos plus
+/// `owner`'s own photos when per-user libraries are on.
+pub async fn memory_for_scoped(
+    db: &SqlitePool,
+    day: NaiveDate,
+    owner: Option<i64>,
+) -> Option<Memory> {
+    if let Some(m) = on_this_day(db, day, owner).await {
         return Some(m);
     }
-    let events = past_events(db, day).await;
+    let events = past_events(db, day, owner).await;
 
     let mut anniversaries: Vec<(&EventRow, i64)> = events
         .iter()
@@ -281,7 +339,7 @@ pub async fn memory_for(db: &SqlitePool, day: NaiveDate) -> Option<Memory> {
     anniversaries.sort_by_key(|(e, d)| (*d, std::cmp::Reverse(e.start)));
     for (e, _) in anniversaries {
         if !hidden(db, &format!("event-{}", e.id)).await {
-            if let Some(m) = event_memory(db, e, "trip_anniversary", day).await {
+            if let Some(m) = event_memory(db, e, "trip_anniversary", day, owner).await {
                 return Some(m);
             }
         }
@@ -301,7 +359,7 @@ pub async fn memory_for(db: &SqlitePool, day: NaiveDate) -> Option<Memory> {
     }
     // Same pick all day, a different one tomorrow.
     let pick = old[(day.num_days_from_ce() as usize) % old.len()];
-    event_memory(db, pick, "rediscover", day).await
+    event_memory(db, pick, "rediscover", day, owner).await
 }
 
 /// hide_memory - Never show this memory again.

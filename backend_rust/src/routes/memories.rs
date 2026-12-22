@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::services::memories;
+use crate::services::library_scope::PhotoScope;
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -21,6 +22,7 @@ pub struct TodayQuery {
 /// GET /api/v1/memories/today — One memory for the day, or `{"memory": null}`.
 pub async fn today(
     State(state): State<Arc<AppState>>,
+    crate::routes::auth::OptPrincipal(principal): crate::routes::auth::OptPrincipal,
     Query(q): Query<TodayQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let day = match q.date.as_deref() {
@@ -32,7 +34,8 @@ pub async fn today(
         })?,
         None => chrono::Local::now().date_naive(),
     };
-    let memory = memories::memory_for(&state.db, day).await;
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let memory = memories::memory_for_scoped(&state.db, day, scope.owner_filter).await;
     Ok(Json(json!({ "date": day.to_string(), "memory": memory })))
 }
 

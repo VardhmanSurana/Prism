@@ -8,7 +8,7 @@ Prism uses SQLite with WAL mode and FTS5 for full-text search. This document des
 - **Mode**: Write-Ahead Logging (WAL) for concurrent read/write
 - **Search**: FTS5 with the `trigram` tokenizer for full-text search
 - **Location**: `prism.db` in the backend's working directory (normally `backend_rust/prism.db` when started by the run scripts), overridable with `DATABASE_URL`
-- **Schema version**: `PRAGMA user_version = 5` (`CURRENT_SCHEMA_VERSION` in `backend_rust/src/db.rs`)
+- **Schema version**: `PRAGMA user_version = 10` (`CURRENT_SCHEMA_VERSION` in `backend_rust/src/db.rs`)
 - **Connection pragmas** (`backend_rust/src/db/backend.rs::sqlite_connect_options`, applied in `backend_rust/src/db.rs::init_db`): `journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 10s`, `cache_size = -131072` (128 MiB), `mmap_size = 268435456` (256 MiB), `temp_store = MEMORY`, pool of 10 connections
 - **Write transactions**: use `backend_rust/src/db/backend.rs::Db::begin_write` (`BEGIN IMMEDIATE`), not `pool.begin()`. A deferred `BEGIN` that reads and then writes must upgrade its lock mid-transaction and fails immediately with `SQLITE_BUSY` if another writer committed in between; `BEGIN IMMEDIATE` takes the writer slot up front so concurrent writers (parallel worker jobs, API handlers) queue on the busy timeout instead.
 - **Backend seam**: `AppState.db` is `backend_rust/src/db/backend.rs::Db`, a newtype over the SQLite pool that derefs to it and implements `sqlx::Executor` for `&Db`, so existing `sqlx::query(..).fetch_all(&state.db)` call sites are unchanged. `Stmt`/`Bind`/`Row` are the portable statement and row adapters, and `backend_rust/src/db/dialect.rs::Dialect` names every SQLite-specific SQL construct (the audit list for a future Postgres backend) so they can be translated in one place. SQLite remains the only supported backend.
@@ -370,6 +370,125 @@ CREATE TABLE backup_items (
 );
 ```
 
+### field_versions (schema v6)
+Per-field version vectors for the multi-master metadata sync plane
+(`Migration version 6, multi_master_sync`). One row per
+`(entity_kind, entity_id, field)`; `clock` is a JSON version vector,
+`deleted` is a tombstone, and `seq` orders changes for `changes_since`.
+Vaulted photos are excluded from sync and never get rows here.
+
+```sql
+CREATE TABLE field_versions (
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    clock TEXT NOT NULL DEFAULT '{}',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL DEFAULT '',
+    seq INTEGER NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (entity_kind, entity_id, field)
+);
+CREATE INDEX idx_field_versions_seq ON field_versions(seq);
+```
+
+### sync_conflicts (schema v6)
+Losing values of concurrent edits, kept until a person picks a side
+(`Migration version 6, multi_master_sync`).
+
+```sql
+CREATE TABLE sync_conflicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    losing_value TEXT NOT NULL,
+    losing_clock TEXT NOT NULL DEFAULT '{}',
+    losing_origin TEXT NOT NULL DEFAULT '',
+    winning_origin TEXT NOT NULL DEFAULT '',
+    detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(entity_kind, entity_id, field)
+);
+```
+
+### photo_edit_history (schema v7)
+Persisted undo/redo timeline for the image editor (`Migration version 7,
+photo_edit_history`). `history` is a JSON array with each entry's `imageSrc`
+stripped (blob URLs die with the session); at most 30 entries, newest wins as
+one synced field.
+
+```sql
+CREATE TABLE photo_edit_history (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    history TEXT NOT NULL,
+    current_index INTEGER NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### photos.owner_id (schema v8)
+Opt-in per-user libraries (`Migration version 8, per_user_libraries`).
+`owner_id` is `NULL` for a shared photo (visible to everyone) or the account
+id that imported it; the mode lives in `settings.library_mode` and defaults to
+`shared`. Indexed by `idx_photos_owner(owner_id, is_trash, date_taken)`.
+
+Scoping is applied on every read path through
+`services/library_scope.rs::PhotoScope`: photo listing and search, single-photo
+routes via the credential gate, albums (list counts, album photos, smart and
+event albums, highlights), people (list counts, person photos, pending faces),
+explore (search, insights, themes, on-this-day, rediscover, timeline, seasons,
+activity, capture heatmap), memories, maps (offline tile points), system photo
+stats, exact and visual duplicates, blurry/document lists, and share creation
+(a user cannot share a photo or album they cannot see). Imports stamp
+`owner_id` in per-user mode (upload, chunked upload, Google Takeout import);
+watched-folder imports stay shared (`owner_id = NULL`). Admins and the loopback
+machine owner always see the whole library.
+
+```sql
+ALTER TABLE photos ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX idx_photos_owner ON photos(owner_id, is_trash, date_taken);
+```
+
+### shares.created_by (schema v9)
+Which account created a share link (`Migration version 9, shares_created_by`).
+`NULL` for links created before the column existed or by a credential without
+a user row (loopback, API key). `GET /api/v1/shares` uses it to list the
+caller's own links in per-user libraries; admins and loopback see every link.
+Indexed by `idx_shares_created_by(created_by, created_at)`.
+
+```sql
+ALTER TABLE shares ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX idx_shares_created_by ON shares(created_by, created_at);
+```
+
+### photos.content_sha256 and backup_restore_jobs (schema v10)
+`Migration version 10, backup_restore`. `photos.content_sha256` records the
+SHA-256 of a restored original so the one-click S3 / WebDAV restore can skip
+files already in the library. `backup_restore_jobs` tracks progress for a
+long-running, resumable restore that the UI polls and can ask to cancel.
+
+```sql
+ALTER TABLE photos ADD COLUMN content_sha256 TEXT;
+CREATE INDEX idx_photos_content_sha256 ON photos(content_sha256);
+
+CREATE TABLE backup_restore_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    destination TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    total INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    bytes_restored INTEGER NOT NULL DEFAULT 0,
+    current_file TEXT,
+    last_error TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
 ### schema_migrations
 Ledger of applied migration steps. The `baseline` row records the version
 produced by `create_tables`; each later entry is one named step from
@@ -400,8 +519,10 @@ CREATE TABLE users (
 ```
 
 Created empty. The first client to `POST /api/v1/auth/setup` claims the administrator account;
-`PRISM_ADMIN_USERNAME`/`PRISM_ADMIN_PASSWORD` create it at boot instead. There is no default
-password.
+remote claimers must present the first-run setup code stored as `auth_setup_token` (cleared after
+the claim), while loopback clients with loopback trust on claim without one.
+`PRISM_ADMIN_USERNAME`/`PRISM_ADMIN_PASSWORD` create the account at boot instead. There is no
+default password.
 
 ### auth_sessions
 One row per signed-in device. The token itself is never stored — `token_hash` is
@@ -636,7 +757,7 @@ The schema lives inline in `backend_rust/src/db.rs`, which is the source of
 truth:
 
 - `create_tables` creates the baseline schema from scratch (`BASELINE_VERSION = 3`).
-- `CURRENT_SCHEMA_VERSION = 5` is the highest version this build understands.
+- `CURRENT_SCHEMA_VERSION = 10` is the highest version this build understands.
 - `MIGRATIONS` (an append-only array of named steps) plus `run_migrations` apply
   every later change, one transaction per step.
 - `schema_migrations` records each applied step (`version`, `name`, `applied_at`);
@@ -683,6 +804,26 @@ cp backup/prism_20240115.db backend_rust/prism.db
 
 The API backup/restore endpoints are `POST /api/v1/utilities/backup/export`,
 `POST /api/v1/utilities/backup/restore` and `GET /api/v1/utilities/backup/list`.
+
+### Offsite S3 / WebDAV restore
+```bash
+# Inspect what is restorable (grouped by content_sha256)
+curl http://127.0.0.1:8269/api/v1/backups/s3/restore/plan
+curl http://127.0.0.1:8269/api/v1/backups/webdav/restore/plan
+
+# Start a background, hash-verified restore into the current library
+curl -X POST http://127.0.0.1:8269/api/v1/backups/s3/restore \
+  -H 'Content-Type: application/json' -d '{}'
+
+# Poll progress (replace 1 with the returned job_id), optionally cancel
+curl http://127.0.0.1:8269/api/v1/backups/s3/restore/1
+curl -X POST http://127.0.0.1:8269/api/v1/backups/s3/restore/1/cancel
+```
+
+Parts are concatenated in `part_index` order into `uploads/.restore/<sha>.part`
+and hashed before the file is renamed into the library; a hash mismatch is
+discarded and never imported. Files with `photos.content_sha256` already
+present are skipped.
 
 ## Performance Tips
 

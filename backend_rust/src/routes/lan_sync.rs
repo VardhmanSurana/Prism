@@ -361,10 +361,17 @@ pub async fn get_photo_file(
 }
 
 /// GET /api/v1/lan/nearby — Return live nearby peers discovered via UDP beacon
+/// and mDNS (`_prism._tcp.local.`), deduplicated by peer id and address.
 pub async fn get_nearby_peers(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let peers = state.lan_beacon.get_nearby_peers().await;
+    let beacon = state.lan_beacon.get_nearby_peers().await;
+    let mdns = state
+        .mdns
+        .as_ref()
+        .map(|service| service.nearby_peers())
+        .unwrap_or_default();
+    let peers = crate::services::mdns::merge_with_beacon(beacon, mdns);
     let local_ip = state.lan_beacon.get_local_ip();
     let local_peer_id = get_or_create_local_peer_id(&state.db).await;
 

@@ -68,6 +68,9 @@ pub struct AppState {
     pub model_manager: Arc<ModelManager>,
     pub pack_manager: Arc<PackManager>,
     pub lan_beacon: Arc<LanBeaconService>,
+    /// Optional mDNS / DNS-SD advertiser and browser; `None` when the host
+    /// cannot open a multicast socket (the UDP beacon still works).
+    pub mdns: Option<Arc<crate::services::mdns::MdnsService>>,
     /// This install's device id, the key of its own version-vector entry.
     pub sync_device: crate::services::sync::SyncDevice,
 }
@@ -117,6 +120,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let advanced = services::app_config::load(&db_pool).await;
     services::app_config::apply_overrides(&advanced, &mut config);
+    services::embeddings::configure_preferred_model(config.embedding_model.clone());
+    crate::routes::utilities::configure_semantic_max_distance(config.semantic_max_distance);
+    services::subtitle_gen::configure_whisper_model(config.whisper_model.clone());
     services::video_proxy::load_transcode_settings_from_db(&db_pool).await;
 
     // Migrate any legacy plaintext api_key_value into the encrypted vault
@@ -203,6 +209,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db_pool.clone(),
         Arc::clone(&scheduler),
         Arc::clone(&registry),
+        config.worker_concurrency,
     );
 
     let mut model_manager_instance = ModelManager::new(config.models_dir.clone());
@@ -258,8 +265,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model_manager = Arc::new(model_manager_instance);
 
     let sync_device = crate::services::sync::SyncDevice(Arc::from(local_peer_id.as_str()));
-    let lan_beacon = Arc::new(LanBeaconService::new(local_peer_id, config.port));
+    let lan_beacon = Arc::new(LanBeaconService::new(local_peer_id.clone(), config.port));
     lan_beacon.start();
+
+    let local_ip = lan_beacon.get_local_ip();
+    let mdns = match crate::services::mdns::MdnsService::start(
+        &local_peer_id,
+        env!("CARGO_PKG_VERSION"),
+        config.port,
+        false,
+        &local_ip,
+    ) {
+        Ok(service) => Some(service),
+        Err(e) => {
+            tracing::warn!("mDNS discovery unavailable ({e}); UDP beacon remains active");
+            None
+        }
+    };
 
     let state = Arc::new(AppState {
         state_id: next_state_id(),
@@ -276,6 +298,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         model_manager,
         pack_manager,
         lan_beacon,
+        mdns,
         sync_device,
     });
 
@@ -298,9 +321,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     crate::services::backup::spawn_webdav_runner(Arc::clone(&state));
     // Opt-in S3-compatible backup queue: same idle-until-enabled contract.
     crate::services::backup::spawn_s3_runner(Arc::clone(&state));
-    // Opt-in relay tunnel: when PRISM_RELAY_URL/TOKEN are set, dial out so the
-    // library is reachable from anywhere without an inbound port.
-    if let Some(relay_config) = crate::services::relay_client::RelayConfig::from_env() {
+    // Opt-in relay tunnel: DB-backed settings (or PRISM_RELAY_URL/TOKEN in the
+    // environment) dial out so the library is reachable from anywhere.
+    let relay_config =
+        crate::services::relay_client::RelayConfig::from_db(&db_pool, &vault_key, config.port)
+            .await
+            .or_else(crate::services::relay_client::RelayConfig::from_env);
+    if let Some(relay_config) = relay_config {
         tokio::spawn(crate::services::relay_client::run(relay_config));
     }
     tokio::spawn(crate::services::thumbnail::repair_exif_orientations_once(
@@ -312,7 +339,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&state.worker),
     );
 
-    let app = routes::create_router(state);
+    let app = routes::create_router(Arc::clone(&state));
 
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -320,6 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ConnectInfo gives the credential gate the real peer address, which is how
     // loopback trust is decided. Without it every client looks local.
+    let shutdown_state = Arc::clone(&state);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -328,6 +356,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = tokio::signal::ctrl_c().await;
         info!("Shutting down; stopping llama-server if running");
         llm_server.stop().await;
+        if let Some(mdns) = &shutdown_state.mdns {
+            mdns.stop();
+        }
     })
     .await?;
 

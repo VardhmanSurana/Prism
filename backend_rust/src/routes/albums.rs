@@ -9,6 +9,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::models::{Album, Photo};
+use crate::routes::auth::OptPrincipal;
+use crate::services::library_scope::PhotoScope;
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -62,13 +64,47 @@ pub async fn find_album_by_id_or_uuid(
 /// list_albums - Lists user-created (non-smart) albums.
 pub async fn list_albums(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Vec<Album>>, (StatusCode, String)> {
-    let albums = sqlx::query_as::<_, Album>(
-        "SELECT * FROM albums WHERE COALESCE(is_smart, 0) = 0 ORDER BY name ASC",
-    )
-    .fetch_all(&state.db)
-    .await
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let mut albums = if let Some(uid) = scope.owner_filter {
+        // Keep an album visible when it is empty or holds at least one photo
+        // the caller may see.
+        sqlx::query_as::<_, Album>(
+            "SELECT a.* FROM albums a WHERE COALESCE(a.is_smart, 0) = 0 \
+             AND (NOT EXISTS (SELECT 1 FROM photo_albums pa WHERE pa.album_id = a.id) \
+                  OR EXISTS (SELECT 1 FROM photo_albums pa JOIN photos p ON p.id = pa.photo_id \
+                             WHERE pa.album_id = a.id AND p.is_trash = 0 \
+                               AND (p.owner_id IS NULL OR p.owner_id = ?))) \
+             ORDER BY a.name ASC",
+        )
+        .bind(uid)
+        .fetch_all(&state.db)
+        .await
+    } else {
+        sqlx::query_as::<_, Album>(
+            "SELECT * FROM albums WHERE COALESCE(is_smart, 0) = 0 ORDER BY name ASC",
+        )
+        .fetch_all(&state.db)
+        .await
+    }
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Report only the photos the caller can see in each album.
+    if let Some(uid) = scope.owner_filter {
+        for album in &mut albums {
+            album.photo_count = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM photo_albums pa JOIN photos p ON p.id = pa.photo_id \
+                 WHERE pa.album_id = ? AND p.is_trash = 0 \
+                   AND (p.owner_id IS NULL OR p.owner_id = ?)",
+            )
+            .bind(album.id)
+            .bind(uid)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
+        }
+    }
 
     Ok(Json(albums))
 }
@@ -163,30 +199,53 @@ fn photo_thumbnail_url(uuid: Option<&str>, id: i64) -> String {
 /// plus any user-defined smart albums stored in the database.
 pub async fn list_smart_albums(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
     let mut albums: Vec<Value> = Vec::new();
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
     for def in SYSTEM_SMART_ALBUMS.iter() {
-        let count: i64 = sqlx::query_scalar(&format!(
-            "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({})",
-            def.filter.replace("{like}", crate::db::like())
-        ))
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0);
+        let filter = def.filter.replace("{like}", crate::db::like());
+        let (count, cover): (i64, Option<(Option<String>, i64)>) =
+            if let Some(uid) = scope.owner_filter {
+                let count: i64 = sqlx::query_scalar(&format!(
+                    "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({filter}) \
+                     AND (owner_id IS NULL OR owner_id = ?)"
+                ))
+                .bind(uid)
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(0);
+                let cover: Option<(Option<String>, i64)> = sqlx::query_as(&format!(
+                    "SELECT uuid, id FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({filter}) \
+                     AND (owner_id IS NULL OR owner_id = ?) \
+                     ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT 1"
+                ))
+                .bind(uid)
+                .fetch_optional(&state.db)
+                .await
+                .unwrap_or(None);
+                (count, cover)
+            } else {
+                let count: i64 = sqlx::query_scalar(&format!(
+                    "SELECT COUNT(*) FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({filter})"
+                ))
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(0);
+                let cover: Option<(Option<String>, i64)> = sqlx::query_as(&format!(
+                    "SELECT uuid, id FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({filter}) \
+                     ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT 1"
+                ))
+                .fetch_optional(&state.db)
+                .await
+                .unwrap_or(None);
+                (count, cover)
+            };
 
         if count == 0 {
             continue;
         }
-
-        let cover: Option<(Option<String>, i64)> = sqlx::query_as(&format!(
-            "SELECT uuid, id FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({}) \
-             ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT 1",
-            def.filter.replace("{like}", crate::db::like())
-        ))
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None);
 
         albums.push(json!({
             "id": def.key,
@@ -214,6 +273,23 @@ pub async fn list_smart_albums(
         if SYSTEM_SMART_ALBUMS.iter().any(|def| def.key == key) {
             continue;
         }
+        let visible_count = if let Some(uid) = scope.owner_filter {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM photo_albums pa JOIN photos p ON p.id = pa.photo_id \
+                 WHERE pa.album_id = ? AND p.is_trash = 0 \
+                   AND (p.owner_id IS NULL OR p.owner_id = ?)",
+            )
+            .bind(album.id)
+            .bind(uid)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0)
+        } else {
+            album.photo_count
+        };
+        if scope.owner_filter.is_some() && album.photo_count > 0 && visible_count == 0 {
+            continue;
+        }
         albums.push(json!({
             "id": album.uuid.clone().unwrap_or(key.clone()),
             "uuid": album.uuid,
@@ -222,18 +298,18 @@ pub async fn list_smart_albums(
             "is_smart": true,
             "smart_type": key,
             "cover_url": album.cover_url,
-            "photo_count": album.photo_count,
+            "photo_count": visible_count,
         }));
     }
 
-    albums.extend(event_albums(&state.db).await);
+    albums.extend(event_albums(&state.db, &scope).await);
 
     Ok(Json(albums))
 }
 
 /// event_albums - Automatic trips & events as smart albums (`smart_type`
 /// `event-<id>`, `category` "event"), newest first.
-async fn event_albums(db: &sqlx::SqlitePool) -> Vec<Value> {
+async fn event_albums(db: &sqlx::SqlitePool, scope: &PhotoScope) -> Vec<Value> {
     // (id, title, event_type, start, end, photo count, cover uuid, cover id)
     type EventRow = (
         i64,
@@ -245,7 +321,23 @@ async fn event_albums(db: &sqlx::SqlitePool) -> Vec<Value> {
         Option<String>,
         Option<i64>,
     );
-    let rows: Vec<EventRow> =
+    let rows: Vec<EventRow> = if let Some(uid) = scope.owner_filter {
+        sqlx::query_as(
+            "SELECT e.id, e.title, e.event_type, CAST(e.start_date AS TEXT), CAST(e.end_date AS TEXT), \
+                    COUNT(p.id), \
+                    (SELECT c.uuid FROM photos c WHERE c.id = e.cover_photo_id \
+                       AND (c.owner_id IS NULL OR c.owner_id = ?)), e.cover_photo_id \
+             FROM events e JOIN photos p ON p.event_id = e.id \
+             WHERE p.is_trash = 0 AND COALESCE(p.is_locked, 0) = 0 \
+               AND (p.owner_id IS NULL OR p.owner_id = ?) \
+             GROUP BY e.id ORDER BY e.start_date DESC",
+        )
+        .bind(uid)
+        .bind(uid)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
+    } else {
         sqlx::query_as(
             "SELECT e.id, e.title, e.event_type, CAST(e.start_date AS TEXT), CAST(e.end_date AS TEXT), \
                     COUNT(p.id), \
@@ -256,7 +348,8 @@ async fn event_albums(db: &sqlx::SqlitePool) -> Vec<Value> {
         )
         .fetch_all(db)
         .await
-        .unwrap_or_default();
+        .unwrap_or_default()
+    };
 
     rows.into_iter()
         .map(|(id, title, kind, start, end, count, cover_uuid, cover_id)| {
@@ -290,15 +383,30 @@ pub async fn refresh_auto_albums(State(state): State<Arc<AppState>>) -> Json<Val
 pub async fn get_album_photos(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Vec<Photo>>, (StatusCode, String)> {
     let album = find_album_by_id_or_uuid(&state.db, &id).await?;
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
-    let mut photos = sqlx::query_as::<_, Photo>(
-        "SELECT p.* FROM photos p JOIN photo_albums pa ON p.id = pa.photo_id WHERE pa.album_id = ? AND p.is_trash = 0 ORDER BY p.date_taken DESC"
-    )
-    .bind(album.id)
-    .fetch_all(&state.db)
-    .await
+    let mut photos = if let Some(uid) = scope.owner_filter {
+        sqlx::query_as::<_, Photo>(
+            "SELECT p.* FROM photos p JOIN photo_albums pa ON p.id = pa.photo_id \
+             WHERE pa.album_id = ? AND p.is_trash = 0 \
+               AND (p.owner_id IS NULL OR p.owner_id = ?) \
+             ORDER BY p.date_taken DESC",
+        )
+        .bind(album.id)
+        .bind(uid)
+        .fetch_all(&state.db)
+        .await
+    } else {
+        sqlx::query_as::<_, Photo>(
+            "SELECT p.* FROM photos p JOIN photo_albums pa ON p.id = pa.photo_id WHERE pa.album_id = ? AND p.is_trash = 0 ORDER BY p.date_taken DESC"
+        )
+        .bind(album.id)
+        .fetch_all(&state.db)
+        .await
+    }
     .unwrap_or_default();
 
     for p in &mut photos {
@@ -314,12 +422,24 @@ pub async fn get_album_photos(
 /// get_memories_highlights - Retrieves get memories highlights.
 pub async fn get_memories_highlights(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
-    let mut photos = sqlx::query_as::<_, Photo>(
-        "SELECT * FROM photos WHERE is_trash = 0 ORDER BY date_taken DESC LIMIT 20",
-    )
-    .fetch_all(&state.db)
-    .await
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
+    let mut photos = if let Some(uid) = scope.owner_filter {
+        sqlx::query_as::<_, Photo>(
+            "SELECT * FROM photos WHERE is_trash = 0 AND (owner_id IS NULL OR owner_id = ?) \
+             ORDER BY date_taken DESC LIMIT 20",
+        )
+        .bind(uid)
+        .fetch_all(&state.db)
+        .await
+    } else {
+        sqlx::query_as::<_, Photo>(
+            "SELECT * FROM photos WHERE is_trash = 0 ORDER BY date_taken DESC LIMIT 20",
+        )
+        .fetch_all(&state.db)
+        .await
+    }
     .unwrap_or_default();
 
     for p in &mut photos {
@@ -421,9 +541,11 @@ pub async fn rename_album(
 pub async fn add_photos_to_album(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    OptPrincipal(principal): OptPrincipal,
     Json(payload): Json<AlbumPhotosRequest>,
 ) -> Result<Json<Album>, (StatusCode, String)> {
     let album = find_album_by_id_or_uuid(&state.db, &id).await?;
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
     for item in payload.photo_ids {
         let pid_opt = if let Some(n) = item.as_i64() {
@@ -439,6 +561,21 @@ pub async fn add_photos_to_album(
         };
 
         if let Some(pid) = pid_opt {
+            // A caller cannot pull another account's photo into their album.
+            if scope.is_filtered() {
+                let owner = match crate::services::library_scope::owner_of(
+                    &state.db,
+                    &pid.to_string(),
+                )
+                .await
+                {
+                    Ok(Some(owner)) => owner,
+                    _ => continue,
+                };
+                if !scope.allows(owner) {
+                    continue;
+                }
+            }
             sqlx::query(&crate::db::insert_ignore(
                 "INSERT OR IGNORE INTO photo_albums (photo_id, album_id) VALUES (?, ?)",
             ))
@@ -588,6 +725,7 @@ pub async fn delete_album(
 /// GET /api/v1/albums/smart/photos — Get photos in a smart album by album_id query param.
 pub async fn get_smart_album_photos_by_id(
     State(state): State<Arc<AppState>>,
+    OptPrincipal(principal): OptPrincipal,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
     let album_id = params
@@ -602,20 +740,39 @@ pub async fn get_smart_album_photos_by_id(
         .get("offset")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
-    let photos = sqlx::query_as::<_, crate::models::Photo>(
-        "SELECT p.* FROM photos p
-         JOIN photo_albums pa ON pa.photo_id = p.id
-         WHERE pa.album_id = ? AND p.is_trash = 0
-         ORDER BY p.date_taken DESC NULLS LAST
-         LIMIT ? OFFSET ?",
-    )
-    .bind(album_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let photos = if let Some(uid) = scope.owner_filter {
+        sqlx::query_as::<_, crate::models::Photo>(
+            "SELECT p.* FROM photos p
+             JOIN photo_albums pa ON pa.photo_id = p.id
+             WHERE pa.album_id = ? AND p.is_trash = 0
+               AND (p.owner_id IS NULL OR p.owner_id = ?)
+             ORDER BY p.date_taken DESC NULLS LAST
+             LIMIT ? OFFSET ?",
+        )
+        .bind(album_id)
+        .bind(uid)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    } else {
+        sqlx::query_as::<_, crate::models::Photo>(
+            "SELECT p.* FROM photos p
+             JOIN photo_albums pa ON pa.photo_id = p.id
+             WHERE pa.album_id = ? AND p.is_trash = 0
+             ORDER BY p.date_taken DESC NULLS LAST
+             LIMIT ? OFFSET ?",
+        )
+        .bind(album_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+    };
 
     Json(json!({
         "photos": photos.iter().map(|p| json!({
@@ -634,19 +791,47 @@ pub async fn get_smart_album_photos_by_id(
 pub async fn get_smart_album_photos(
     State(state): State<Arc<AppState>>,
     Path(smart_type): Path<String>,
+    OptPrincipal(principal): OptPrincipal,
 ) -> Json<Value> {
     let limit: i64 = 1000;
     let event_id = smart_type
         .strip_prefix("event-")
         .and_then(|id| id.parse::<i64>().ok());
+    let scope = PhotoScope::for_principal(&state.db, principal.as_ref()).await;
 
     let photos = if let Some(event_id) = event_id {
         // Trips read in the order they happened.
-        sqlx::query_as::<_, crate::models::Photo>(
-            "SELECT * FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND event_id = ? \
-             ORDER BY date_taken ASC, id ASC LIMIT ?",
-        )
-        .bind(event_id)
+        if let Some(uid) = scope.owner_filter {
+            sqlx::query_as::<_, crate::models::Photo>(
+                "SELECT * FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND event_id = ? \
+                 AND (owner_id IS NULL OR owner_id = ?) \
+                 ORDER BY date_taken ASC, id ASC LIMIT ?",
+            )
+            .bind(event_id)
+            .bind(uid)
+            .bind(limit)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default()
+        } else {
+            sqlx::query_as::<_, crate::models::Photo>(
+                "SELECT * FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND event_id = ? \
+                 ORDER BY date_taken ASC, id ASC LIMIT ?",
+            )
+            .bind(event_id)
+            .bind(limit)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default()
+        }
+    } else if let Some(uid) = scope.owner_filter {
+        sqlx::query_as::<_, crate::models::Photo>(&format!(
+            "SELECT * FROM photos WHERE is_trash = 0 AND COALESCE(is_locked, 0) = 0 AND ({}) \
+             AND (owner_id IS NULL OR owner_id = ?) \
+             ORDER BY date_taken DESC NULLS LAST, id DESC LIMIT ?",
+            smart_filter(&smart_type)
+        ))
+        .bind(uid)
         .bind(limit)
         .fetch_all(&state.db)
         .await

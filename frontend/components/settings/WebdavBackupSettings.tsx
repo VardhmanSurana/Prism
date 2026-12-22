@@ -8,6 +8,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { API_BASE } from '../../constants';
+import { RestoreBackupCard } from './RestoreBackupCard';
 
 interface BackupStatus {
   pending: number;
@@ -372,6 +373,8 @@ export const WebdavBackupSettings: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <RestoreBackupCard destination="webdav" />
 
       <div className="rounded-2xl border border-white/5 bg-[#211f1e] p-5">
         <h3 className="mb-2 font-serif text-lg text-[#f5f0ed]">Which URL do I use?</h3>

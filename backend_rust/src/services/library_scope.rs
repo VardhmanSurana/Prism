@@ -111,6 +111,18 @@ impl PhotoScope {
             .map(|_| " AND (owner_id IS NULL OR owner_id = ?)")
     }
 
+    /// Alias-aware variant for joined queries, e.g. `sql_filter_for("p")` →
+    /// `" AND (p.owner_id IS NULL OR p.owner_id = ?)"`. Bind `owner_filter` first.
+    pub fn sql_filter_for(&self, alias: &str) -> Option<String> {
+        self.owner_filter
+            .map(|_| format!(" AND ({alias}.owner_id IS NULL OR {alias}.owner_id = ?)"))
+    }
+
+    /// Whether this scope actually hides any photos.
+    pub fn is_filtered(&self) -> bool {
+        self.owner_filter.is_some()
+    }
+
     /// Whether a photo with this owner is visible.
     pub fn allows(&self, owner_id: Option<i64>) -> bool {
         match (self.owner_filter, owner_id) {

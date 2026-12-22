@@ -8,6 +8,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { API_BASE } from '../../constants';
+import { RestoreBackupCard } from './RestoreBackupCard';
 
 interface BackupStatus {
   pending: number;
@@ -419,6 +420,8 @@ export const S3BackupSettings: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <RestoreBackupCard destination="s3" />
 
       <div className="rounded-2xl border border-white/5 bg-[#211f1e] p-5">
         <h3 className="mb-2 font-serif text-lg text-[#f5f0ed]">Which endpoint do I use?</h3>

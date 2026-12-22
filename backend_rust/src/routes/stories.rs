@@ -8,7 +8,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 /// Story recap endpoints — LLM-generated summaries for events and photo clusters.
 ///
-/// TODO: Implement real story generation via local LLM. Currently returns stubs.
+/// Implemented via `services::stories`: builds a context from the photos' dates,
+/// locations, people, tags, captions and OCR, then calls the local LLM. The web
+/// UI's event album view calls `generate` and reads the stored summary back via
+/// `event/:event_id`; `photo_ids` remains available for API/CLI consumers.
 use std::sync::Arc;
 
 #[derive(Deserialize)]
@@ -64,7 +67,17 @@ pub async fn generate_story(
     let story =
         crate::services::stories::generate_story_for_context(&context, &state.ml_client.llm)
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|e| {
+                if e.contains("model not found") {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Story needs a local LLM model. Download the Agent model in Settings → Models."
+                            .to_string(),
+                    )
+                } else {
+                    (StatusCode::INTERNAL_SERVER_ERROR, e)
+                }
+            })?;
 
     if let Some(eid) = payload.event_id {
         sqlx::query("UPDATE events SET summary = ? WHERE id = ?")
