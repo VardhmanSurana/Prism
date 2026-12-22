@@ -39,7 +39,15 @@ The Rust backend serves the React build from `WEB_STATIC_DIR`. All routes not ma
 ./quickstart.sh
 ```
 
-It creates `.env` for you, starts everything, waits for it to be healthy, and prints the URL and setup code. Skip to [Updating](#updating) once it's running, or keep reading for what it's doing under the hood.
+It creates `.env` for you, asks once whether you want to configure anything (press Enter to skip
+and take every safe default, or type `y` to go through each setting — each one is its own
+"press Enter to skip this one, or type a value" prompt, so partial customization is as easy as
+full defaults), starts everything, waits for it to be healthy, and prints the URL and setup code.
+Windows: double-click `quickstart.bat` instead — same behavior, no terminal typing required to
+get there. Piped into `bash` non-interactively (`curl ... | bash`) or invoked by a script/agent,
+it skips every question automatically and just uses the defaults — it never blocks on input it
+can't get. Skip to [Updating](#updating) once it's running, or keep reading for what it's doing
+under the hood.
 
 ### 1. Configure
 

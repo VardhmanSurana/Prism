@@ -24,8 +24,13 @@ cd Prism/prism-server
 ./quickstart.sh
 ```
 
-That one script creates its own config, starts everything, waits for it to come up, and prints
-the URL to open and the code to claim it from another device. Nothing to edit by hand.
+(On Windows, double-click `quickstart.bat` in that folder instead of running a command.)
+
+That one script creates its own config and asks one question: configure anything, or just go
+with the safe defaults? Press Enter and it starts with nothing to edit by hand. Want to set a
+port, a password, or GPU mode instead? Type `y` and it walks through each setting one at a
+time — press Enter to skip any of them, or type a value. Either way nothing requires opening a
+text editor.
 
 ### "I want all of it — desktop AND phone AND it all stays in sync."
 **→ All three above, on their own schedule.** Install the desktop app or `prism-server` first
