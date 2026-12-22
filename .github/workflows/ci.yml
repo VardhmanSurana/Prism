@@ -34,6 +34,8 @@ jobs:
           workspaces: backend_rust -> target
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev ffmpeg
+      - name: Match the Linux linker/OpenSSL paths backend_rust/.cargo/config.toml expects
+        run: bash scripts/ci-match-linux-toolchain.sh
       - name: Run backend tests
         working-directory: backend_rust
         env:

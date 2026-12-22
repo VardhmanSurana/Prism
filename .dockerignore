@@ -1,0 +1,36 @@
+# Keeps the Docker build context small and the image free of host junk.
+# Without this file, `docker build` was sending 75+ GB of build artifacts
+# (backend_rust/target alone is ~45 GB) to the daemon on every build.
+
+# Rust build artifacts (regenerated inside the image by `cargo build --release`)
+**/target/
+
+# Node dependencies (regenerated inside the image by `pnpm install`)
+**/node_modules/
+frontend/dist/
+
+# Local data that must never end up baked into an image
+uploads/
+thumbnails/
+models/
+*.db
+*.db-wal
+*.db-shm
+setup-code.txt
+.env
+.env.*
+!.env.example
+
+# VCS / editor / agent tooling — irrelevant to the build, sometimes large
+.git/
+.github/
+.agent/
+.agents/
+.commandcode/
+.perch/
+map/
+node_modules/.cache/
+
+# Misc
+*.log
+.DS_Store
