@@ -100,3 +100,37 @@ The tag push triggers `release.yml`. It creates a published GitHub Release conta
 - [ ] Check the Docker image still builds (`cd prism-server && docker compose build`) and the
       setup-code flow works on a fresh volume.
 - [ ] Close the milestone / announce the release.
+- [ ] Confirm the `docker-publish` job pushed `ghcr.io/vardhmansurana/prism-server:<version>` and
+      `:latest`, and that `docker compose pull && docker compose up -d` on a clean volume picks up
+      the new tag.
+
+## Rolling back
+
+Every surface's rollback path, if an update causes a problem:
+
+### Desktop (Tauri)
+
+The auto-updater has no built-in downgrade. To roll back:
+1. Uninstall the current version.
+2. Download the previous version's installer from the [Releases page](https://github.com/VardhmanSurana/Prism/releases) (every past release's assets stay published).
+3. Install it. The SQLite database and `uploads/`/`thumbnails/` directories are untouched by
+   install/uninstall, so your library is preserved — unless the version you're rolling back from
+   ran a forward-only schema migration (see below).
+
+### Docker / self-hosted server
+
+1. **Back up first.** Before any upgrade, snapshot the volumes:
+   `docker compose exec prism-server tar -C /data -czf - . > prism-backup-$(date +%F).tar.gz`
+   (or use `POST /api/v1/utilities/backup/export` for just the database).
+2. To roll back: `PRISM_VERSION=<previous-version> docker compose pull && docker compose up -d`
+   (set `PRISM_VERSION` in `.env` to persist it). This only works if no migration past that
+   version has run against your data — see the schema note below.
+3. If a migration already ran, restore from the backup taken in step 1 before downgrading the
+   image; `backend_rust` does not run migrations backwards.
+
+### Schema migrations are forward-only
+
+Prism's SQLite schema (currently v10, see [DATABASE.md](DATABASE.md)) has no down-migrations.
+Treat any version bump that changes the schema version as one-way: always take a backup
+(`/api/v1/utilities/backup/export` or a volume snapshot) immediately before upgrading, so a
+rollback can restore data rather than relying on the old binary reading a newer schema.

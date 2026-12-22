@@ -54,6 +54,19 @@ lives in `prism-mobile` and currently requires a dev build.
 ## [Unreleased]
 
 ### Added
+- `docker-publish` release job: pushes `ghcr.io/vardhmansurana/prism-server:<version>` and
+  `:latest` on every tagged release. `prism-server/docker-compose.yml` now pulls that image by
+  default (`docker compose pull && docker compose up -d` is the upgrade path); building from
+  source moved to `prism-server/docker-compose.build.yml`.
+- `GET /api/v1/system/update-check`: explicit, user-triggered check against the GitHub Releases
+  API for a newer tagged release. Surfaced as a "Check for Updates" card in
+  Utilities → Diagnostics, and as a new `prism update` CLI command. Cached in memory for 6 hours;
+  never polled automatically.
+- Rollback guidance for desktop, Docker and the forward-only schema migrations
+  (`docs/RELEASE_CHECKLIST.md#rolling-back`).
+- New Tauri updater signing keypair generated and registered as `TAURI_SIGNING_PRIVATE_KEY` /
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets; `tauri.conf.json`'s updater `pubkey`
+  updated to match.
 - Watcher status & manual rescan: `GET /api/v1/settings/watcher-status`
   (scanning flag, last-scan summary, lifetime import total) and
   `POST /api/v1/settings/watcher/rescan` (immediate manual scan); settings UI

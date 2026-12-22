@@ -32,7 +32,7 @@ Pre-built installers are published on the [Releases page](https://github.com/Var
 
 - **Desktop** — Linux (`.deb`, `.rpm`, `.AppImage`), macOS (`.dmg`, Apple Silicon and Intel), Windows (`.msi`/`.exe`). Installed desktop builds auto-update from the release's `latest.json`.
 - **Android (Tauri shell)** — `prism-<version>-android.apk`, listed in `android-latest.json` on each release.
-- **Docker** — build from this repository with `cd prism-server && docker compose up -d --build` (see [`prism-server/README.md`](prism-server/README.md)).
+- **Docker** — pull the published image with `cd prism-server && docker compose up -d` (upgrade any time with `docker compose pull && docker compose up -d`); building from source is also supported (see [`prism-server/README.md`](prism-server/README.md)).
 - **Mobile (Expo app)** — lives in the separate `prism-mobile` repository; its Android APK is built on tagged releases via EAS and attached to the `Prism-Mobile` release (see [CONNECT.md](../prism-mobile/docs/CONNECT.md) for the feature checklist and [DEV-BUILD.md](../prism-mobile/docs/DEV-BUILD.md) for local dev builds). Not yet part of the desktop release pipeline.
 
 Release notes live in [CHANGELOG.md](CHANGELOG.md); the release procedure is in [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).

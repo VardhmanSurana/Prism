@@ -266,6 +266,17 @@ GET /api/v1/system/hardware
 ```
 Detected CPU/GPU/RAM/VRAM and the active compute backend.
 
+### Update Check
+```http
+GET /api/v1/system/update-check
+```
+Explicit, user-triggered check against the GitHub Releases API for a newer tagged Prism release
+than the one currently running. Never called automatically — only when a user clicks "Check for
+Updates" in Utilities → Diagnostics or runs `prism update` in the CLI. Cached in memory for 6
+hours to stay well under GitHub's unauthenticated rate limit. Returns `{checked, current_version,
+latest_version, update_available, release_url, published_at, release_notes}` on success, or
+`{checked: false, current_version, error}` if the check itself failed (e.g. offline).
+
 ### Sample Images
 ```http
 GET /api/v1/sample-images/:filename

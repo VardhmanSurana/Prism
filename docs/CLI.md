@@ -305,6 +305,22 @@ prism diagnostics
 └──────────────────────┴───────────────┘
 ```
 
+### update
+Explicit, user-triggered check for a newer Prism release (never automatic — the CLI makes no
+network request to GitHub except when you run this command).
+
+```bash
+prism update
+```
+
+**Output:**
+```
+A newer Prism release is available: 0.1.0 → 0.2.0
+Download it from: https://github.com/VardhmanSurana/Prism/releases/tag/v0.2.0
+Docker/self-hosted server: `docker compose pull && docker compose up -d`
+Desktop app: the built-in auto-updater will offer this release on next launch.
+```
+
 ## JSON Output
 
 All commands support `--json` flag for machine-readable output:

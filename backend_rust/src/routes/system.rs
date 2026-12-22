@@ -1,6 +1,8 @@
 use axum::{extract::State, response::Json};
 use serde_json::{json, Value};
 
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use crate::models::{HealthStatus, PhotoStatsResponse};
@@ -116,4 +118,94 @@ pub async fn get_photo_stats(
         locked_count,
         storage_used_bytes,
     })
+}
+
+// ─── Update check ──────────────────────────────────────────────────────────
+
+/// How long a successful or failed check is cached before the next explicit
+/// request is allowed to hit GitHub again. This is a user-initiated check,
+/// never a background poll — consistent with Prism's "contact external
+/// registries only upon explicit user request" privacy stance (see
+/// docs/SECURITY.md).
+const UPDATE_CHECK_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const GITHUB_LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/VardhmanSurana/Prism/releases/latest";
+
+static UPDATE_CHECK_CACHE: OnceLock<tokio::sync::Mutex<Option<(Instant, Value)>>> =
+    OnceLock::new();
+
+/// GET /api/v1/system/update-check
+///
+/// Explicit, user-triggered check against the GitHub Releases API for a
+/// newer tagged Prism release than the one currently running. Never called
+/// automatically/on a timer by the backend itself — the frontend/CLI call it
+/// only when a user clicks "Check for updates" or runs `prism update`.
+/// Results are cached in memory for `UPDATE_CHECK_CACHE_TTL` so repeated
+/// clicks don't hammer GitHub's unauthenticated rate limit.
+pub async fn check_for_updates() -> Json<Value> {
+    let current_version = env!("CARGO_PKG_VERSION");
+    let cache = UPDATE_CHECK_CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+
+    {
+        let guard = cache.lock().await;
+        if let Some((checked_at, cached)) = guard.as_ref() {
+            if checked_at.elapsed() < UPDATE_CHECK_CACHE_TTL {
+                return Json(cached.clone());
+            }
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .user_agent(concat!("prism-backend-rust/", env!("CARGO_PKG_VERSION")))
+        .build();
+
+    let payload = match client {
+        Err(e) => json!({
+            "checked": false,
+            "current_version": current_version,
+            "error": format!("could not build HTTP client: {e}"),
+        }),
+        Ok(client) => match client.get(GITHUB_LATEST_RELEASE_URL).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(body) => {
+                    let latest_version = body
+                        .get("tag_name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim_start_matches('v').to_string())
+                        .unwrap_or_default();
+                    let update_available =
+                        !latest_version.is_empty() && latest_version != current_version;
+                    json!({
+                        "checked": true,
+                        "current_version": current_version,
+                        "latest_version": latest_version,
+                        "update_available": update_available,
+                        "release_url": body.get("html_url").and_then(|v| v.as_str()).unwrap_or(""),
+                        "published_at": body.get("published_at").and_then(|v| v.as_str()).unwrap_or(""),
+                        "release_notes": body.get("body").and_then(|v| v.as_str()).unwrap_or(""),
+                    })
+                }
+                Err(e) => json!({
+                    "checked": false,
+                    "current_version": current_version,
+                    "error": format!("could not parse GitHub response: {e}"),
+                }),
+            },
+            Ok(resp) => json!({
+                "checked": false,
+                "current_version": current_version,
+                "error": format!("GitHub responded with HTTP {}", resp.status()),
+            }),
+            Err(e) => json!({
+                "checked": false,
+                "current_version": current_version,
+                "error": format!("request to GitHub failed: {e}"),
+            }),
+        },
+    };
+
+    let mut guard = cache.lock().await;
+    *guard = Some((Instant::now(), payload.clone()));
+    Json(payload)
 }

@@ -1088,6 +1088,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
     let api_routes = Router::new()
         .route("/photos/stats", get(system::get_photo_stats))
         .route("/system/hardware", get(system::get_hardware_profile))
+        .route("/system/update-check", get(system::check_for_updates))
         .route("/photos/upload", post(photos::upload_photo))
         .route("/photos/upload/", post(photos::upload_photo))
         // Resumable uploads: init → chunks → complete (see upload_session.rs).

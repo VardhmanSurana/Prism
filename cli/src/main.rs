@@ -108,6 +108,8 @@ enum Command {
         /// File path of media to preview
         path: String,
     },
+    /// Check for a newer Prism release (explicit, never automatic)
+    Update,
 }
 
 // ─── Response shapes (mirror the Rust backend models) ────────────────────────
@@ -333,6 +335,7 @@ async fn main() -> Result<()> {
         Command::PurgeTrash => cmd_purge_trash(&client, cli.json).await,
         Command::Diagnostics => cmd_diagnostics(&client, cli.json).await,
         Command::View { path } => cmd_view(path).await,
+        Command::Update => cmd_update(&client, cli.json).await,
     }
 }
 
@@ -828,6 +831,46 @@ async fn cmd_diagnostics(c: &PrismClient, json: bool) -> Result<()> {
         println!("{t}");
     } else {
         println!("{}", diag);
+    }
+    Ok(())
+}
+
+/// cmd_update - Checks the backend's `/system/update-check` endpoint for a
+/// newer tagged Prism release than the one currently running. This is the
+/// only code path that makes this request: it only runs when the user types
+/// `prism update`, never on a timer or on every CLI invocation.
+async fn cmd_update(c: &PrismClient, json: bool) -> Result<()> {
+    let info: serde_json::Value = c.get_json("/api/v1/system/update-check").await?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&info)?);
+        return Ok(());
+    }
+
+    let checked = info.get("checked").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !checked {
+        let err = info
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown error");
+        println!("Could not check for updates: {err}");
+        return Ok(());
+    }
+
+    let current = info.get("current_version").and_then(|v| v.as_str()).unwrap_or("?");
+    let latest = info.get("latest_version").and_then(|v| v.as_str()).unwrap_or("?");
+    let available = info.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    if available {
+        let url = info.get("release_url").and_then(|v| v.as_str()).unwrap_or("");
+        println!("A newer Prism release is available: {current} → {latest}");
+        if !url.is_empty() {
+            println!("Download it from: {url}");
+        }
+        println!("Docker/self-hosted server: `docker compose pull && docker compose up -d`");
+        println!("Desktop app: the built-in auto-updater will offer this release on next launch.");
+    } else {
+        println!("You're on the latest version ({current}).");
     }
     Ok(())
 }

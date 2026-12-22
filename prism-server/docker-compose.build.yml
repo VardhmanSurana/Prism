@@ -1,0 +1,16 @@
+# Local-build override for docker-compose.yml.
+#
+# Use this when you want to build the image from source instead of pulling
+# the published ghcr.io image (e.g. you're developing, or you don't trust a
+# prebuilt binary). Combine it with the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# Everything else (ports, env, volumes, healthcheck) is inherited unchanged
+# from docker-compose.yml.
+services:
+  prism-server:
+    build:
+      context: ..
+      dockerfile: prism-server/Dockerfile
+    image: prism-server:local

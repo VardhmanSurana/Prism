@@ -52,8 +52,10 @@ plaintext; only the secrets sealed with it are AES-256-GCM ciphertext). Two sett
 ### 2. Build and start
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
+
+This pulls the published `ghcr.io/vardhmansurana/prism-server` image. Building from source instead? See [Building from source](#building-from-source-instead-of-pulling) below.
 
 ### 3. Open
 
@@ -88,11 +90,40 @@ docker exec prism-server curl -X POST http://127.0.0.1:8269/api/v1/auth/recover-
 
 ---
 
+## Updating
+
+Prism Server images are published to GHCR on every tagged release. To upgrade in place:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Your data (database, uploads, thumbnails, models) lives in named volumes and is untouched by a
+pull — only the application image changes. Check the running version against the latest release
+before and after:
+
+```bash
+curl -s http://localhost:8269/health | grep -o '"version":"[^"]*"'
+```
+
+To pin a specific version instead of always tracking `latest`, set `PRISM_VERSION=0.2.0` in `.env`
+before `docker compose pull && docker compose up -d`. See [Rolling back](../docs/RELEASE_CHECKLIST.md#rolling-back)
+if an upgrade causes a problem.
+
+### Building from source instead of pulling
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+---
+
 ## Common Commands
 
 ```bash
-# Start (detached, rebuild image if source changed)
-docker compose up -d --build
+# Pull the latest published image and restart
+docker compose pull && docker compose up -d
 
 # Start without rebuilding
 docker compose up -d

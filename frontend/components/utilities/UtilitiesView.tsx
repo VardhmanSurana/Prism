@@ -101,6 +101,15 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
   const [engineSaveError, setEngineSaveError] = useState<string | null>(null);
   const [maintenanceAction, setMaintenanceAction] = useState<'vacuum' | 'purge' | null>(null);
   const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<null | {
+    checked: boolean;
+    current_version?: string;
+    latest_version?: string;
+    update_available?: boolean;
+    release_url?: string;
+    error?: string;
+  }>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -178,6 +187,24 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
       setMaintenanceError(err instanceof Error ? err.message : 'Database vacuum failed');
     } finally {
       setMaintenanceAction(null);
+    }
+  };
+
+  /**
+   * Explicit, user-initiated check for a newer Prism release. Only runs when
+   * the user clicks the button below — never automatically — matching
+   * Prism's "contact external registries only on explicit request" stance.
+   */
+  const handleCheckForUpdates = async () => {
+    setIsCheckingUpdate(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/system/update-check`);
+      const data = await res.json();
+      setUpdateCheck(data);
+    } catch (err) {
+      setUpdateCheck({ checked: false, error: err instanceof Error ? err.message : 'Update check failed' });
+    } finally {
+      setIsCheckingUpdate(false);
     }
   };
 
@@ -538,6 +565,65 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({ onResetSuccess, in
               {activeTab === 'diagnostics' && (
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <DiagnosticsLogs />
+
+                  {/* Check for Updates — explicit, user-triggered only */}
+                  <div className="p-5 rounded-2xl bg-[#211f1e] border border-white/5">
+                    <div className="flex items-center justify-between gap-4 flex-wrap">
+                      <div>
+                        <div className="flex items-center gap-2 mb-1">
+                          <RefreshCw size={15} className="text-amber-400" />
+                          <h3 className="font-serif text-lg text-[#f5f0ed]">Software Updates</h3>
+                        </div>
+                        <p className="text-xs text-[#a8a29e]">
+                          Checks the GitHub Releases page for a newer version. Only runs when you click — Prism never checks on its own.
+                        </p>
+                      </div>
+                      <button
+                        onClick={handleCheckForUpdates}
+                        disabled={isCheckingUpdate}
+                        className="shrink-0 flex items-center gap-2 px-4 py-2 rounded-full bg-[#2c2928] hover:bg-[#373433] text-xs font-mono text-[#f5f0ed] border border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <RefreshCw size={14} className={isCheckingUpdate ? 'animate-spin' : ''} />
+                        <span>{isCheckingUpdate ? 'Checking…' : 'Check for Updates'}</span>
+                      </button>
+                    </div>
+
+                    {updateCheck && (
+                      <div className="mt-4 pt-4 border-t border-white/5 text-sm">
+                        {!updateCheck.checked ? (
+                          <div className="flex items-center gap-2 text-amber-400">
+                            <AlertTriangle size={14} />
+                            <span>Could not check for updates{updateCheck.error ? `: ${updateCheck.error}` : '.'}</span>
+                          </div>
+                        ) : updateCheck.update_available ? (
+                          <div className="flex flex-col gap-1.5 text-[#f5f0ed]">
+                            <div className="flex items-center gap-2 text-amber-400">
+                              <AlertTriangle size={14} />
+                              <span>Update available: {updateCheck.current_version} → {updateCheck.latest_version}</span>
+                            </div>
+                            {updateCheck.release_url && (
+                              <a
+                                href={updateCheck.release_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-xs text-blue-400 hover:underline"
+                              >
+                                View release notes &amp; download
+                              </a>
+                            )}
+                            <p className="text-xs text-[#a8a29e]">
+                              Docker/self-hosted: <code>docker compose pull &amp;&amp; docker compose up -d</code>. Desktop app: the built-in updater offers this release on next launch.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 text-emerald-400">
+                            <CheckCircle2 size={14} />
+                            <span>You're on the latest version ({updateCheck.current_version}).</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
