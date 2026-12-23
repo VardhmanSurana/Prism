@@ -13,6 +13,7 @@ import {
   Upload
 } from 'lucide-react';
 import { getApiBase, setApiBase } from '@/constants';
+import RemoteAccessModal from './RemoteAccessModal';
 import { clearCredentials } from '@/services/authTokens';
 import { getOrCreatePeerId, useMobileStore } from '@/store/mobileStore';
 import { openWebFileObjectsDialog } from '@/platform';
@@ -44,6 +45,7 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
   const [nearbyPeers, setNearbyPeers] = useState<DiscoveredPeer[]>([]);
   const [isScanning, setIsScanning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [relayModalOpen, setRelayModalOpen] = useState(false);
 
   /** Human-readable name for this device in the server's peer list. */
   const deviceHostname = () => {
@@ -180,6 +182,7 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
   if (!isOpen) return null;
 
   return (
+    <>
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         {/* Backdrop */}
@@ -379,6 +382,21 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
                 </div>
               </div>
 
+              {/* Encrypted WAN relay */}
+              <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-3">
+                <div className="text-[11px] text-gray-400 leading-relaxed">
+                  Off your LAN? Connect through an end-to-end encrypted Prism relay with a pairing
+                  link from the home server.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRelayModalOpen(true)}
+                  className="shrink-0 px-3 py-2 rounded-xl bg-[#e5a93c]/20 text-[#e5a93c] text-xs font-medium hover:bg-[#e5a93c]/30"
+                >
+                  Relay
+                </button>
+              </div>
+
               {/* Data sovereignty hint */}
               <div className="text-[11px] text-gray-400 leading-relaxed">
                 When connected to a remote Prism, your local browser directly accesses the NAS/server
@@ -481,6 +499,8 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({ is
         </motion.div>
       </div>
     </AnimatePresence>
+    <RemoteAccessModal open={relayModalOpen} onClose={() => setRelayModalOpen(false)} />
+    </>
   );
 };
 

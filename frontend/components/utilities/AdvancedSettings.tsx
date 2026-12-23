@@ -20,6 +20,7 @@ import {
 import { API_BASE } from '../../constants';
 import { settingsRegistry, type ResolvedSetting } from '@/services/settingsRegistry';
 import { Dropdown } from '../ui/Dropdown';
+import { RelayPairingModal } from '../network/RelayPairingModal';
 
 interface AdvancedConfig {
   upload_dir?: string | null;
@@ -78,6 +79,7 @@ export const AdvancedSettings: React.FC = () => {
   const [relaySecretInput, setRelaySecretInput] = useState('');
   const [testingRelay, setTestingRelay] = useState(false);
   const [relayTestResult, setRelayTestResult] = useState<string | null>(null);
+  const [relayPairingOpen, setRelayPairingOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ type: 'ok' | 'error' | 'info'; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -256,6 +258,21 @@ export const AdvancedSettings: React.FC = () => {
       setRelayTestResult(`Relay test failed: ${String(e)}`);
     } finally {
       setTestingRelay(false);
+    }
+  };
+
+  const copyRelayPairingLink = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/settings/relay/pairing-link`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.link) {
+        setRelayTestResult(data?.error || `Could not create pairing link (HTTP ${res.status}).`);
+        return;
+      }
+      await navigator.clipboard.writeText(data.link);
+      setRelayTestResult('Pairing link copied. Paste it on your phone or remote browser.');
+    } catch (e) {
+      setRelayTestResult(`Could not copy pairing link: ${String(e)}`);
     }
   };
 
@@ -775,6 +792,26 @@ export const AdvancedSettings: React.FC = () => {
           </p>
         </label>
 
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void copyRelayPairingLink()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(255,255,255,0.06)] bg-[#171615] px-3 py-1.5 text-xs font-mono text-[#f5f0ed] hover:border-[#e5a93c] transition"
+          >
+            Copy pairing link
+          </button>
+          <button
+            type="button"
+            onClick={() => setRelayPairingOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(255,255,255,0.06)] bg-[#171615] px-3 py-1.5 text-xs font-mono text-[#f5f0ed] hover:border-[#e5a93c] transition"
+          >
+            Show QR code
+          </button>
+          <span className="text-[11px] text-[#78716c]">
+            Scan on a phone or paste on a remote browser to connect through the encrypted relay.
+          </span>
+        </div>
+
         {relayTestResult && (
           <div className="rounded-lg bg-[#171615] border border-[rgba(255,255,255,0.06)] px-3 py-2 text-xs font-mono text-[#a8a29e]">
             {relayTestResult}
@@ -959,6 +996,7 @@ export const AdvancedSettings: React.FC = () => {
           />
         </label>
       </div>
+      <RelayPairingModal open={relayPairingOpen} onClose={() => setRelayPairingOpen(false)} />
     </div>
   );
 };

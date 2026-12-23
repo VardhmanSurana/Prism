@@ -6,6 +6,8 @@ import { BrowserRouter } from 'react-router-dom';
 import { applyStoredAccent } from './lib/accent';
 import { hydrateFromStorage } from './services/authTokens';
 import { installAuthFetch } from './services/apiFetch';
+import { loadRelayClientConfig } from './services/relayClient';
+import { syncRelayServiceWorker } from './services/relayServiceWorker';
 import { startMemoryReminders } from '@/services/memoryReminders';
 import { AuthGate } from './components/auth/AuthGate';
 
@@ -18,6 +20,8 @@ applyStoredAccent();
 // Before the first component renders, so no request goes out unqualified.
 hydrateFromStorage();
 installAuthFetch();
+// Re-sync the service worker with an active relay config on every page load.
+void syncRelayServiceWorker(loadRelayClientConfig());
 
 const root = ReactDOM.createRoot(rootElement);
 root.render(

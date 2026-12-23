@@ -1420,6 +1420,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             post(settings::test_relay_connection),
         )
         .route(
+            "/settings/relay/pairing-link",
+            get(settings::get_relay_pairing_link),
+        )
+        .route(
             "/settings/profile",
             get(settings::get_settings_profile).post(settings::import_settings_profile),
         )

@@ -168,6 +168,68 @@ pub async fn test_relay_connection(
     }
 }
 
+/// GET /api/v1/settings/relay/pairing-link — one-time pairing URI for a remote
+/// browser or phone. Contains the relay URL, relay token and E2E secret so a
+/// user can paste it on another device instead of typing four secrets by hand.
+/// Treat the returned URI like a password; only an authenticated admin can
+/// request it.
+pub async fn get_relay_pairing_link(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let cfg = crate::services::app_config::load(&state.db).await;
+    let url = cfg
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or((StatusCode::BAD_REQUEST, "Relay URL is not configured".to_string()))?;
+    let master_key = *state.vault_key.read();
+    let token = crate::services::secrets::get_secret(&state.db, &master_key, "relay_token")
+        .await
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or((StatusCode::BAD_REQUEST, "Relay token is not configured".to_string()))?;
+    let secret = crate::services::secrets::get_secret(&state.db, &master_key, "relay_secret")
+        .await
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or((StatusCode::BAD_REQUEST, "Relay E2E secret is not configured".to_string()))?;
+    let device = cfg
+        .relay_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or("prism")
+        .to_string();
+    let home = format!("http://127.0.0.1:{}", state.config.port);
+    let pct = |value: &str| -> String {
+        let mut out = String::with_capacity(value.len());
+        for byte in value.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    out.push(byte as char)
+                }
+                _ => out.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        out
+    };
+    let link = format!(
+        "prism-relay://connect?url={}&token={}&secret={}&device={}&home={}",
+        pct(url),
+        pct(&token),
+        pct(&secret),
+        pct(&device),
+        pct(&home)
+    );
+    Ok(Json(json!({
+        "link": link,
+        "device": device,
+        "relay_url": url,
+        "warning": "Keep this link private: it contains the relay token and E2E secret."
+    })))
+}
+
 /// get_settings_profile - Portable settings profile (`.prismprofile`) export.
 ///
 /// GET /api/v1/settings/profile

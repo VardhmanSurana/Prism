@@ -12,6 +12,7 @@ import {
   mediaTokenParam,
   shouldAttachCredentials,
 } from './authTokens';
+import { loadRelayClientConfig, relayFetch } from './relayClient';
 
 export type UnauthorizedListener = (reason: string) => void;
 
@@ -126,6 +127,17 @@ export const installAuthFetch = (): void => {
     if (!isOwnServer(url)) return nativeFetch(input as RequestInfo, init);
 
     // Never retry, never redirect, never throw: the caller owns the flow.
+    const relay = loadRelayClientConfig();
+    if (relay) {
+      const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
+      withCredentials(headers);
+      const options: RequestInit = {
+        ...(input instanceof Request ? { method: input.method } : init),
+        headers,
+        body: input instanceof Request ? await input.clone().arrayBuffer() : init?.body,
+      };
+      return record(await relayFetch(url, options, relay, nativeFetch), url);
+    }
     if (input instanceof Request) {
       const headers = new Headers(input.headers);
       withCredentials(headers);
