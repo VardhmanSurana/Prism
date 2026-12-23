@@ -31,7 +31,9 @@
 //!
 //! Client -> relay:
 //!   POST /relay/<device> with `x-prism-relay-token`, `x-prism-relay-auth`
-//!   and body = nonce || ciphertext of the request envelope.
+//!   and `x-prism-relay-request-id` (the client's own request id, which is
+//!   part of every frame's AAD and therefore has to survive the relay).
+//!   body = nonce || ciphertext of the request envelope.
 //! Relay -> client:
 //!   200 application/octet-stream, body = a sequence of length-prefixed
 //!   (u32 big-endian) `nonce || ciphertext` frames: one `response_start`
@@ -305,7 +307,25 @@ async fn forward(
         return (StatusCode::PAYLOAD_TOO_LARGE, "invalid encrypted request size").into_response();
     }
 
-    let id = uuid::Uuid::new_v4().to_string();
+    // The client's request id is part of the AAD of every frame it sends
+    // and of every frame the home server sends back, so the relay has to
+    // carry the client's id into the tunnel instead of inventing one. A
+    // client that omits the header still works: the relay falls back to
+    // its own id, but then the home server's answer cannot be decrypted
+    // by that client, so every real client sends it.
+    let id = match headers
+        .get("x-prism-relay-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(value) if uuid::Uuid::parse_str(value).is_ok() => value.to_string(),
+        _ => uuid::Uuid::new_v4().to_string(),
+    };
+    if state.pending.read().await.contains_key(&id) {
+        return (StatusCode::CONFLICT, "request id already in flight").into_response();
+    }
+
     let frame = RequestFrame {
         kind: "request",
         id: id.clone(),
@@ -352,6 +372,9 @@ async fn forward(
         .body(axum::body::Body::from_stream(stream))
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "bad response").into_response())
 }
+
+#[cfg(test)]
+mod encrypted_tests;
 
 #[cfg(test)]
 mod tests {

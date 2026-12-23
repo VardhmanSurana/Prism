@@ -269,6 +269,33 @@ and `PRISM_RELAY_SECRET` are present. `PRISM_RELAY_SECRET` must be a strong rand
 string (e.g. `openssl rand -hex 32`); it is never sent to the relay. See
 [ECOSYSTEM.md](ECOSYSTEM.md) Pillar 10 for the encrypted framing protocol.
 
+### Running your own relay
+
+The relay is a separate crate with its own image:
+
+```bash
+cd relay
+openssl rand -hex 32 > relay-token.txt          # the relay token
+docker build -t prism-relay .
+docker run -d --name prism-relay \
+  -e PRISM_RELAY_TOKEN="$(cat relay-token.txt)" \
+  -p 127.0.0.1:8270:8270 prism-relay
+```
+
+Put a TLS terminator in front of it (Caddy, nginx, a cloud load balancer) and point
+`PRISM_RELAY_URL` at `wss://relay.example.com`. The relay stores nothing and opens
+no port on your home network: the server dials out to it. See
+[relay/README.md](../relay/README.md) for the full protocol and the guards.
+
+### Pairing a phone or browser
+
+With the relay running, set the relay URL, token and E2E secret in **Settings →
+Advanced**, then press **Show QR code**. The code contains a
+`prism-relay://connect?…` pairing link with the relay URL, the relay token and the
+E2E secret. Scan it in the Prism app (Server tab → *Scan QR*) or paste it into the
+browser's *Remote access* dialog. The E2E secret stays on the paired device; the
+relay never receives it.
+
 | Where to change it | Variables |
 |---|---|
 | Environment only (bootstrap) | `HOST`, `PORT`, `DATABASE_URL`, `WEB_STATIC_DIR`, `HOME`, `LD_LIBRARY_PATH`, `RUST_LOG` |

@@ -20,6 +20,7 @@ bytes = "1"
 http-body-util = "0.1"
 
 [dev-dependencies]
+aes-gcm = "0.10"
 hex = "0.4"
 tokio-tungstenite = "0.30.0"
 futures-util = "0.3"

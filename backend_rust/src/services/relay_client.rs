@@ -528,4 +528,50 @@ mod tests {
             .await
             .is_none());
     }
+
+    /// Shared wire-format vector. The browser and mobile clients assert the
+    /// same numbers, so a change on either side that breaks the format
+    /// fails here too. Source: docs/relay-test-vectors.json.
+    #[test]
+    fn matches_the_shared_relay_test_vectors() {
+        let cfg = RelayConfig {
+            url: "wss://relay.example.com/".to_string(),
+            token: "test-token".to_string(),
+            secret: "prism-relay-test-secret".to_string(),
+            device: "prism".to_string(),
+            local_port: 8269,
+        };
+        let id = "11111111-2222-4333-8444-555555555555";
+
+        assert_eq!(
+            cfg.client_auth(),
+            "0be9d7b80b6895d410b650fd6e09c74dde5003a10672fb4815c2edebe47d9bb9"
+        );
+        assert_eq!(
+            hex::encode(cfg.e2e_key()),
+            "2535a5ca4747bd8dfc87480fc123ccaacdfe8ffb6caee4f92fa7c183c1ce4e0a"
+        );
+        assert_eq!(
+            cfg.aad(id, 0),
+            "prism-relay-v2|prism|11111111-2222-4333-8444-555555555555|0"
+        );
+
+        let sealed = hex::decode(
+            "000102030405060708090a0b20f5ec1a3371cc7018e6b53e49afe96dc0ae211bdeb\
+             c823879447d477df5025c00a9cf44b438990a7d1a7f765d628d7635f6478a212a7fb\
+             066207ecb732b6e049b549cbcf7e12fa971ba82877d341e2c1d24813436121673b12\
+             12b0d37553fd3352be8e6e5cfc664cb02b51d6b5f7e80e845df0f",
+        )
+        .expect("hex");
+        let plain = decrypt(&cfg.e2e_key(), &cfg.aad(id, 0), &sealed).expect("decrypts");
+        assert_eq!(
+            String::from_utf8(plain).expect("utf8"),
+            r#"{"method":"GET","path":"/api/v1/photos?limit=1","headers":{"authorization":"Bearer test"},"body":""}"#
+        );
+
+        // The AAD binds the frame to its device and sequence, so a frame
+        // replayed under a different id or seq must not authenticate.
+        assert!(decrypt(&cfg.e2e_key(), &cfg.aad(id, 1), &sealed).is_err());
+        assert!(decrypt(&cfg.e2e_key(), &cfg.aad("other-id", 0), &sealed).is_err());
+    }
 }

@@ -1,0 +1,13 @@
+{
+  "description": "Fixed vectors for the Prism relay v2 wire format. The Rust backend, the browser client and the mobile client must all produce these exact values.",
+  "secret": "prism-relay-test-secret",
+  "device": "prism",
+  "id": "11111111-2222-4333-8444-555555555555",
+  "seq": 0,
+  "aad": "prism-relay-v2|prism|11111111-2222-4333-8444-555555555555|0",
+  "key_hex": "2535a5ca4747bd8dfc87480fc123ccaacdfe8ffb6caee4f92fa7c183c1ce4e0a",
+  "client_auth": "0be9d7b80b6895d410b650fd6e09c74dde5003a10672fb4815c2edebe47d9bb9",
+  "nonce_hex": "000102030405060708090a0b",
+  "plaintext_utf8": "{\"method\":\"GET\",\"path\":\"/api/v1/photos?limit=1\",\"headers\":{\"authorization\":\"Bearer test\"},\"body\":\"\"}",
+  "sealed_hex": "000102030405060708090a0b20f5ec1a3371cc7018e6b53e49afe96dc0ae211bdebc823879447d477df5025c00a9cf44b438990a7d1a7f765d628d7635f6478a212a7fb066207ecb732b6e049b549cbcf7e12fa971ba82877d341e2c1d24813436121673b1212b0d37553fd3352be8e6e5cfc664cb02b51d6b5f7e80e845df0f"
+}

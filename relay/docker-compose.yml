@@ -1,0 +1,36 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Prism Relay — docker compose
+#
+#   1. Put this file next to a Caddyfile (or any TLS terminator) and
+#      generate a token:
+#        openssl rand -hex 32
+#   2. Put the token in a .env file next to this compose file:
+#        PRISM_RELAY_TOKEN=<the value above>
+#   3. docker compose up -d
+#
+# The relay stores nothing. Removing the container loses nothing but the
+# live tunnels, which reconnect on their own.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  relay:
+    build: .
+    image: prism-relay:0.1.0
+    container_name: prism-relay
+    restart: unless-stopped
+    environment:
+      # Shared with the home server and with every remote client. The relay
+      # checks it in constant time; it never sees the E2E secret.
+      PRISM_RELAY_TOKEN: ${PRISM_RELAY_TOKEN:?set PRISM_RELAY_TOKEN in .env}
+      PRISM_RELAY_PORT: "8270"
+      RUST_LOG: prism_relay=info
+    ports:
+      # Only the TLS terminator needs to reach this. Behind Caddy you can
+      # publish it on loopback only: "127.0.0.1:8270:8270".
+      - "127.0.0.1:8270:8270"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8270/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

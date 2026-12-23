@@ -224,6 +224,10 @@ export async function relayFetch(
       'content-type': 'application/octet-stream',
       'x-prism-relay-token': config.token,
       'x-prism-relay-auth': clientAuth,
+      // The request id is bound into every frame's AAD, so the relay has
+      // to carry it into the tunnel for the home server's answer to be
+      // decryptable on this side.
+      'x-prism-relay-request-id': id,
     },
     body: sealed as unknown as BodyInit,
   });
