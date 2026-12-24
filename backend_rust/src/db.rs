@@ -55,7 +55,7 @@ pub async fn begin_write(pool: &DbPool) -> Result<sqlx::Transaction<'static, Sql
 
 /// Highest schema version this build understands. Bump it only by appending
 /// an entry to `MIGRATIONS`.
-const CURRENT_SCHEMA_VERSION: i32 = 10;
+const CURRENT_SCHEMA_VERSION: i32 = 12;
 
 /// Version that `create_tables` produces from scratch. Everything up to and
 /// including this number is the historical baseline; every later change must
@@ -279,6 +279,57 @@ const MIGRATIONS: &[Migration] = &[
                     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \
                     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\
                  )",
+            ),
+        ],
+    },
+    Migration {
+        version: 11,
+        name: "sync_peer_address",
+        // A paired peer needs an address, otherwise "Sync now" would ask
+        // the user to retype the peer's IP every time. The address is a
+        // LAN address by construction: `is_lan_address` rejects anything
+        // else when a peer is paired.
+        steps: &[
+            MigrationStep::AddColumn {
+                table: "sync_peers",
+                column: "host",
+                definition: "TEXT",
+            },
+            MigrationStep::AddColumn {
+                table: "sync_peers",
+                column: "port",
+                definition: "INTEGER",
+            },
+            MigrationStep::AddColumn {
+                table: "sync_peers",
+                column: "last_sync_at",
+                definition: "DATETIME",
+            },
+            MigrationStep::AddColumn {
+                table: "sync_peers",
+                column: "last_sync_summary",
+                definition: "TEXT",
+            },
+        ],
+    },
+    Migration {
+        version: 12,
+        name: "photos_updated_at",
+        // Databases already at >= BASELINE_VERSION skipped `create_tables`,
+        // where `photos.updated_at` was originally added. Ensure the column,
+        // backfill, and index exist on upgraded DBs as well.
+        steps: &[
+            MigrationStep::AddColumn {
+                table: "photos",
+                column: "updated_at",
+                definition: "DATETIME",
+            },
+            MigrationStep::Sql(
+                "UPDATE photos SET updated_at = COALESCE(date_taken, date, upload_date) \
+                 WHERE updated_at IS NULL AND COALESCE(date_taken, date, upload_date) IS NOT NULL",
+            ),
+            MigrationStep::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_photos_updated_at ON photos(updated_at)",
             ),
         ],
     },
@@ -729,7 +780,11 @@ async fn create_tables(pool: &DbPool) -> Result<(), Error> {
             hostname TEXT,
             device_type TEXT,
             paired_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            status TEXT DEFAULT 'paired'
+            status TEXT DEFAULT 'paired',
+            host TEXT,
+            port INTEGER,
+            last_sync_at DATETIME,
+            last_sync_summary TEXT
         );
 
         -- Multi-master sync state (same shape as migration v6). Fresh installs

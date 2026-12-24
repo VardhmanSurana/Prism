@@ -103,6 +103,67 @@ pub async fn save_advanced_settings(
     })))
 }
 
+/// GET /api/v1/settings/lan-pin — the pairing PIN shared with other Prism
+/// instances on the same network.
+///
+/// The PIN only grants access to `/api/v1/lan/*`, so it can never be used
+/// to browse the library.
+pub async fn get_lan_pin(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let pin: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'lan_sync_pin'")
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+    let trimmed = pin.as_deref().map(str::trim).unwrap_or("");
+    Ok(Json(json!({
+        "pin_set": !trimmed.is_empty(),
+        "pin_masked": crate::services::secrets::mask(trimmed),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct LanPinPayload {
+    /// The new PIN. An empty string clears it.
+    pub pin: String,
+}
+
+/// POST /api/v1/settings/lan-pin — set or clear the LAN pairing PIN.
+pub async fn save_lan_pin(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<LanPinPayload>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let pin = payload.pin.trim().to_string();
+    if !pin.is_empty() && pin.len() < 6 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "The pairing PIN must be at least 6 characters.".to_string(),
+        ));
+    }
+    if pin.is_empty() {
+        sqlx::query("DELETE FROM settings WHERE key = 'lan_sync_pin'")
+            .execute(&state.db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    } else {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('lan_sync_pin', ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(&pin)
+        .execute(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "pin_set": !pin.is_empty(),
+        "pin_masked": crate::services::secrets::mask(&pin),
+    })))
+}
+
 /// POST /settings/relay/test — checks whether the configured relay URL is reachable.
 pub async fn test_relay_connection(
     State(state): State<Arc<AppState>>,

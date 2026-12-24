@@ -1424,6 +1424,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             get(settings::get_relay_pairing_link),
         )
         .route(
+            "/settings/lan-pin",
+            get(settings::get_lan_pin).post(settings::save_lan_pin),
+        )
+        .route(
             "/settings/profile",
             get(settings::get_settings_profile).post(settings::import_settings_profile),
         )
@@ -1695,7 +1699,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/quicklook/stream", get(quicklook::quicklook_stream))
         .route("/quicklook/open-in-prism", post(quicklook::open_in_prism))
         .route("/lan/discover", get(lan_sync::discover_peers))
+        .route("/lan/peers", get(lan_sync::list_peers).post(lan_sync::add_peer))
         .route("/lan/peers/:peer_id/pair", post(lan_sync::pair_with_peer))
+        .route("/lan/peers/:peer_id", delete(lan_sync::remove_peer))
         .route("/lan/pair/request", post(lan_sync::handle_pair_request))
         .route("/lan/peers/:peer_id/sync", post(lan_sync::initiate_sync))
         .route("/lan/sync/status", get(lan_sync::sync_status))

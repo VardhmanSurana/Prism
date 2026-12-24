@@ -1824,9 +1824,39 @@ Content-Type: application/json
 GET /api/v1/lan/discover
 ```
 
+### List Paired Devices
+```http
+GET /api/v1/lan/peers
+```
+
+Returns `{ peers, local_peer_id }`. Each peer carries `peer_id`, `hostname`,
+`device_type`, `status`, `host`, `port`, `last_sync_at` and
+`last_sync_summary`.
+
 ### Pair With Peer
 ```http
 POST /api/v1/lan/peers/:peer_id/pair
+Content-Type: application/json
+```
+
+Body: `{ "pin"?: "…", "hostname"?: "Studio laptop", "device_type"?: "desktop",
+"host"?: "192.168.1.42", "port"?: 8269 }`. The address is validated as a
+private or loopback address and stored, so later syncs do not need it.
+
+### Add Peer By Address
+```http
+POST /api/v1/lan/peers
+Content-Type: application/json
+```
+
+Body: `{ "host": "192.168.1.42", "port"?: 8269, "hostname"?: "Studio laptop" }`.
+The server probes the peer, learns its peer id and stores the address. The
+pairing PIN stays on the server: the browser never handles it. Returns
+`{ success, peer_id, hostname, host, port, status }`.
+
+### Forget Peer
+```http
+DELETE /api/v1/lan/peers/:peer_id
 ```
 
 ### Handle Pair Request
@@ -1840,13 +1870,24 @@ same `lan_sync_pin` in `settings` on both machines and send it in
 endpoints only). Target `peer_ip` values must be private or loopback addresses.
 Files are deduplicated by `content_sha256` and downloaded/uploads are verified.
 
+### Pairing PIN
+```http
+GET /api/v1/settings/lan-pin
+POST /api/v1/settings/lan-pin
+```
+
+`GET` returns `{ pin_set, pin_masked }`. `POST` takes `{ "pin": "…" }`; an
+empty string clears the PIN, and a PIN shorter than 6 characters is rejected.
+The PIN grants access to `/api/v1/lan/*` only.
+
 ### Initiate Sync
 ```http
 POST /api/v1/lan/peers/:peer_id/sync
 Content-Type: application/json
 ```
 Body: `{ "peer_ip": "192.168.1.42", "peer_port": 8269, "photo_ids"?: [1, 2] }`
-(`photo_ids` limits the pull; omitted means all missing photos). Returns
+(`photo_ids` limits the pull; omitted means all missing photos). When
+`peer_ip` is omitted the address stored at pairing time is used. Returns
 `{ success, peer_id, status, imported, pushed, skipped, errors }`.
 
 ### Sync Status

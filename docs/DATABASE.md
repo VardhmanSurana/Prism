@@ -289,6 +289,10 @@ CREATE TABLE sync_peers (
 );
 ```
 
+`host` and `port` are added by schema v11 and hold the peer's LAN address, so
+a sync does not need the address typed in again. `last_sync_at` and
+`last_sync_summary` record what the last sync moved.
+
 ### shares
 Public share links for a photo, album or other resource. `share_token` is the
 unguessable URL segment; `password_hash`, `expires_at` and `max_downloads` gate
@@ -487,6 +491,18 @@ CREATE TABLE backup_restore_jobs (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+```
+
+### sync_peers address columns (schema v11)
+`Migration version 11, sync_peer_address`. A paired peer keeps its LAN address
+and the result of the last sync, so "Sync now" needs no input and the devices
+panel can show when it last ran.
+
+```sql
+ALTER TABLE sync_peers ADD COLUMN host TEXT;
+ALTER TABLE sync_peers ADD COLUMN port INTEGER;
+ALTER TABLE sync_peers ADD COLUMN last_sync_at DATETIME;
+ALTER TABLE sync_peers ADD COLUMN last_sync_summary TEXT;
 ```
 
 ### schema_migrations

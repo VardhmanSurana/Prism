@@ -248,8 +248,8 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
 
     let insert_result = sqlx::query(
         r#"
-        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size, latitude, longitude)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, updated_at, file_type, mime_type, file_size, latitude, longitude)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&new_uuid)
@@ -264,6 +264,7 @@ pub async fn import_file(state: &AppState, target_path: &Path) -> Result<(Photo,
     .bind(&exif.focal_length)
     .bind(effective_date)
     .bind(effective_date)
+    .bind(&now_str)
     .bind(&now_str)
     .bind(if is_video { "video" } else { "image" })
     .bind(&mime)

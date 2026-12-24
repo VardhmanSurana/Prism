@@ -72,7 +72,7 @@ pub fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-fn headers(pin: Option<&str>) -> reqwest::header::HeaderMap {
+pub fn headers(pin: Option<&str>) -> reqwest::header::HeaderMap {
     let mut map = reqwest::header::HeaderMap::new();
     if let Some(pin) = pin.filter(|p| !p.is_empty()) {
         if let Ok(value) = reqwest::header::HeaderValue::from_str(pin) {

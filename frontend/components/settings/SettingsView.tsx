@@ -15,6 +15,7 @@ import {
   Film,
   CalendarHeart,
   Send,
+  Link2,
 } from 'lucide-react';
 import { API_BASE } from '../../constants';
 import { useUtilities } from '../../hooks/utilities';
@@ -35,9 +36,20 @@ import { WebdavBackupSettings } from './WebdavBackupSettings';
 import { S3BackupSettings } from './S3BackupSettings';
 import { PackSettingsCard } from './PackSettingsCard';
 import { EmbeddingEngineCard } from './EmbeddingEngineCard';
+import { DevicesPanel } from '../network/DevicesPanel';
 import { Dropdown } from '../ui/Dropdown';
 
-export type SettingsTabId = 'appearance' | 'memories' | 'backup' | 'people' | 'video' | 'engine' | 'models' | 'security' | 'advanced';
+export type SettingsTabId =
+  | 'appearance'
+  | 'memories'
+  | 'backup'
+  | 'people'
+  | 'video'
+  | 'engine'
+  | 'models'
+  | 'devices'
+  | 'security'
+  | 'advanced';
 
 interface SettingsViewProps {
   initialTab?: SettingsTabId;
@@ -116,6 +128,15 @@ const TABS: TabDef[] = [
     description: 'Who may open this library: signed-in devices, passwords, API key, and local-machine trust.',
     icon: Lock,
     tag: 'Credentials',
+  },
+  {
+    id: 'devices',
+    label: 'Devices',
+    displayLabel: 'Connected Devices',
+    description:
+      'Pair other Prism instances on your network and move photos between them, two ways.',
+    icon: Link2,
+    tag: 'Mesh',
   },
   {
     id: 'advanced',
@@ -581,6 +602,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab = 'appear
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <EmbeddingEngineCard />
                   <ModelManager />
+                </div>
+              )}
+
+              {activeTab === 'devices' && (
+                <div className="space-y-6 animate-in fade-in duration-200">
+                  <DevicesPanel />
                 </div>
               )}
 

@@ -516,8 +516,8 @@ pub async fn upload_blob(
 
     let id_result = sqlx::query(
         r#"
-        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'image/jpeg', ?)
+        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, updated_at, file_type, mime_type, file_size)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'image/jpeg', ?)
         "#
     )
     .bind(&new_uuid)
@@ -530,6 +530,7 @@ pub async fn upload_blob(
     .bind(&exif.model)
     .bind(&exif.iso)
     .bind(&exif.focal_length)
+    .bind(&now_str)
     .bind(&now_str)
     .bind(&now_str)
     .bind(&now_str)
@@ -849,8 +850,8 @@ pub async fn import_from_url(
 
     let id_result = sqlx::query(
         r#"
-        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, file_type, mime_type, file_size, latitude, longitude)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO photos (uuid, filename, path, width, height, aspect_ratio, exif_make, exif_model, exif_iso, exif_focal_length, date_taken, date, upload_date, updated_at, file_type, mime_type, file_size, latitude, longitude)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#
     )
     .bind(&uuid_str)
@@ -865,6 +866,7 @@ pub async fn import_from_url(
     .bind(&exif.focal_length)
     .bind(exif.date_taken.as_deref().unwrap_or(&now_str))
     .bind(exif.date_taken.as_deref().unwrap_or(&now_str))
+    .bind(&now_str)
     .bind(&now_str)
     .bind(if is_video { "video" } else { "image" })
     .bind(&mime)

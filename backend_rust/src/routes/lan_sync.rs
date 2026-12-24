@@ -1,10 +1,10 @@
 /// LAN Sync endpoints — peer discovery, pairing, and photo sync between Prism instances.
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::StatusCode,
     response::{Json, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -61,6 +61,31 @@ pub struct PairWithPeerPayload {
     pub pin: Option<String>,
     pub hostname: Option<String>,
     pub device_type: Option<String>,
+    /// The peer's LAN address, so "Sync now" works without retyping it.
+    pub host: Option<String>,
+    pub port: Option<u16>,
+}
+
+/// Validates a peer address and returns it in its canonical form. Only
+/// private and loopback addresses are accepted: a peer is always on the
+/// same LAN.
+fn validated_peer_address(
+    host: Option<&str>,
+    port: Option<u16>,
+) -> Result<Option<(String, Option<i64>)>, (StatusCode, String)> {
+    let Some(host) = host.map(str::trim).filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
+    let ip: std::net::IpAddr = host
+        .parse()
+        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid peer host".to_string()))?;
+    if !crate::services::lan_media_sync::is_lan_address(ip) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "peer host must be a private or loopback address".to_string(),
+        ));
+    }
+    Ok(Some((ip.to_string(), port.map(|p| p as i64))))
 }
 
 /// POST /api/v1/lan/peers/:peer_id/pair — Pair with a discovered Prism peer.
@@ -82,6 +107,10 @@ pub async fn pair_with_peer(
         .as_ref()
         .and_then(|p| p.device_type.clone())
         .unwrap_or_else(|| "desktop".to_string());
+    let address = validated_peer_address(
+        payload_data.as_ref().and_then(|p| p.host.as_deref()),
+        payload_data.as_ref().and_then(|p| p.port),
+    )?;
 
     // Validate PIN if set in local settings
     if let Ok(Some(expected_pin)) =
@@ -98,19 +127,23 @@ pub async fn pair_with_peer(
 
     sqlx::query(&format!(
         r#"
-        INSERT INTO sync_peers (peer_id, hostname, device_type, paired_at, status)
-        VALUES (?, ?, ?, {now}, 'paired')
+        INSERT INTO sync_peers (peer_id, hostname, device_type, paired_at, status, host, port)
+        VALUES (?, ?, ?, {now}, 'paired', ?, ?)
         ON CONFLICT(peer_id) DO UPDATE SET
             hostname = excluded.hostname,
             device_type = excluded.device_type,
             paired_at = {now},
-            status = 'paired'
+            status = 'paired',
+            host = COALESCE(excluded.host, sync_peers.host),
+            port = COALESCE(excluded.port, sync_peers.port)
         "#,
         now = crate::db::now()
     ))
     .bind(&peer_id)
     .bind(&hostname)
     .bind(&device_type)
+    .bind(address.as_ref().map(|(h, _)| h.clone()))
+    .bind(address.as_ref().and_then(|(_, p)| *p))
     .execute(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -119,8 +152,155 @@ pub async fn pair_with_peer(
         "success": true,
         "peer_id": peer_id,
         "hostname": hostname,
-        "status": "paired"
+        "status": "paired",
+        "host": address.as_ref().map(|(h, _)| h.clone()),
+        "port": address.as_ref().and_then(|(_, p)| *p),
     })))
+}
+
+/// GET /api/v1/lan/peers — The peers this machine is paired with, with the
+/// address and the result of the last sync.
+pub async fn list_peers(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let peers = sqlx::query_as::<_, PeerRow>(
+        "SELECT peer_id, hostname, device_type, paired_at, status, host, port, \
+                last_sync_at, last_sync_summary \
+         FROM sync_peers ORDER BY hostname COLLATE NOCASE, peer_id",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let local_peer_id = get_or_create_local_peer_id(&state.db).await;
+    Ok(Json(json!({
+        "peers": peers,
+        "local_peer_id": local_peer_id,
+    })))
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct PeerRow {
+    peer_id: String,
+    hostname: Option<String>,
+    device_type: Option<String>,
+    paired_at: Option<chrono::DateTime<chrono::Utc>>,
+    status: Option<String>,
+    host: Option<String>,
+    port: Option<i64>,
+    last_sync_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_sync_summary: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AddPeerPayload {
+    /// The peer's LAN address.
+    pub host: String,
+    pub port: Option<u16>,
+    /// A name for it. Defaults to the address.
+    pub hostname: Option<String>,
+}
+
+/// POST /api/v1/lan/peers — Pair with a peer by its LAN address.
+///
+/// The server probes the peer, learns its peer id and stores the address,
+/// so the user only has to type an IP address. The pairing PIN stays on
+/// the server: the browser never handles it.
+pub async fn add_peer(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<AddPeerPayload>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let base = peer_base(&PeerSyncPayload {
+        peer_ip: Some(payload.host.clone()),
+        peer_port: payload.port,
+        photo_ids: None,
+    })?;
+    let pin = local_pin(&state).await;
+    let client = crate::services::lan_media_sync::http_client()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let discovered: serde_json::Value = client
+        .get(format!("{base}/api/v1/lan/discover"))
+        .headers(crate::services::lan_media_sync::headers(Some(&pin)))
+        .send()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Could not reach {base}: {e}"),
+            )
+        })?
+        .json()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("{base} did not answer like a Prism server: {e}"),
+            )
+        })?;
+
+    let peer_id = discovered
+        .get("local_peer_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("{base} did not report a peer id"),
+            )
+        })?
+        .to_string();
+
+    let hostname = payload
+        .hostname
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| payload.host.clone());
+    let port = payload.port.unwrap_or(8269) as i64;
+
+    sqlx::query(&format!(
+        r#"
+        INSERT INTO sync_peers (peer_id, hostname, device_type, paired_at, status, host, port)
+        VALUES (?, ?, 'desktop', {now}, 'paired', ?, ?)
+        ON CONFLICT(peer_id) DO UPDATE SET
+            hostname = excluded.hostname,
+            paired_at = {now},
+            status = 'paired',
+            host = excluded.host,
+            port = excluded.port
+        "#,
+        now = crate::db::now()
+    ))
+    .bind(&peer_id)
+    .bind(&hostname)
+    .bind(&payload.host)
+    .bind(port)
+    .execute(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(json!({
+        "success": true,
+        "peer_id": peer_id,
+        "hostname": hostname,
+        "host": payload.host,
+        "port": port,
+        "status": "paired",
+    })))
+}
+
+/// DELETE /api/v1/lan/peers/:peer_id — Forget a peer.
+pub async fn remove_peer(
+    State(state): State<Arc<AppState>>,
+    Path(peer_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    sqlx::query("DELETE FROM sync_peers WHERE peer_id = ?")
+        .bind(&peer_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "success": true, "peer_id": peer_id })))
 }
 
 #[derive(Deserialize)]
@@ -137,6 +317,7 @@ pub struct PairIncomingRequest {
 /// POST /api/v1/lan/pair/request — Handle an incoming pairing request from another Prism instance.
 pub async fn handle_pair_request(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     Json(payload): Json<PairIncomingRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     // Validate PIN if set in settings
@@ -163,21 +344,30 @@ pub async fn handle_pair_request(
         payload.device_type.clone()
     };
 
+    // The requester reached us over the LAN, so its address is the one
+    // the socket came from. Remember it: "Sync now" needs it later.
+    let host = peer.ip().to_string();
+    let port = peer.port() as i64;
+
     sqlx::query(&format!(
         r#"
-        INSERT INTO sync_peers (peer_id, hostname, device_type, paired_at, status)
-        VALUES (?, ?, ?, {now}, 'paired')
+        INSERT INTO sync_peers (peer_id, hostname, device_type, paired_at, status, host, port)
+        VALUES (?, ?, ?, {now}, 'paired', ?, ?)
         ON CONFLICT(peer_id) DO UPDATE SET
             hostname = excluded.hostname,
             device_type = excluded.device_type,
             paired_at = {now},
-            status = 'paired'
+            status = 'paired',
+            host = excluded.host,
+            port = excluded.port
         "#,
         now = crate::db::now()
     ))
     .bind(&payload.peer_id)
     .bind(&payload.hostname)
     .bind(&device_type)
+    .bind(&host)
+    .bind(port)
     .execute(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -186,6 +376,8 @@ pub async fn handle_pair_request(
         "accepted": true,
         "peer_id": payload.peer_id,
         "hostname": payload.hostname,
+        "host": host,
+        "port": port,
         "status": "paired"
     })))
 }
@@ -198,6 +390,8 @@ pub struct PeerSyncPayload {
     pub photo_ids: Option<Vec<i64>>,
 }
 
+/// Builds the peer's base URL from an explicit address, rejecting anything
+/// that is not a private or loopback address.
 fn peer_base(payload: &PeerSyncPayload) -> Result<String, (StatusCode, String)> {
     let ip: std::net::IpAddr = payload
         .peer_ip
@@ -213,6 +407,54 @@ fn peer_base(payload: &PeerSyncPayload) -> Result<String, (StatusCode, String)> 
     }
     let port = payload.peer_port.unwrap_or(8269);
     Ok(format!("http://{ip}:{port}"))
+}
+
+/// Resolves the peer's base URL: the request body wins, otherwise the
+/// address stored when the peer was paired. Falling back to the stored
+/// address is what lets "Sync now" work without retyping the peer's IP.
+async fn resolve_peer_base(
+    state: &AppState,
+    peer_id: &str,
+    payload: &PeerSyncPayload,
+) -> Result<String, (StatusCode, String)> {
+    if payload.peer_ip.is_some() {
+        return peer_base(payload);
+    }
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT host FROM sync_peers WHERE peer_id = ? AND host IS NOT NULL AND host <> ''",
+    )
+    .bind(peer_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    let stored_port: Option<i64> = sqlx::query_scalar(
+        "SELECT port FROM sync_peers WHERE peer_id = ? AND port IS NOT NULL",
+    )
+    .bind(peer_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+
+    match stored {
+        Some(host) => {
+            let port = payload
+                .peer_port
+                .or_else(|| stored_port.map(|p| p as u16))
+                .unwrap_or(8269);
+            let fallback = PeerSyncPayload {
+                peer_ip: Some(host),
+                peer_port: Some(port),
+                photo_ids: None,
+            };
+            peer_base(&fallback)
+        }
+        None => Err((
+            StatusCode::BAD_REQUEST,
+            "This peer has no known address. Pair it again with its IP address.".to_string(),
+        )),
+    }
 }
 
 async fn local_pin(state: &AppState) -> String {
@@ -233,14 +475,14 @@ pub async fn initiate_sync(
     payload: Option<Json<PeerSyncPayload>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let payload = payload.map(|p| p.0).unwrap_or_default();
-    let base = peer_base(&payload)?;
+    let base = resolve_peer_base(&state, &peer_id, &payload).await?;
     let pin = local_pin(&state).await;
     let client = crate::services::lan_media_sync::http_client()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let manifest = crate::services::lan_media_sync::fetch_manifest(&client, &base, Some(&pin))
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-    let mut pull = crate::services::lan_media_sync::pull_from_peer(
+    let pull_stats = crate::services::lan_media_sync::pull_from_peer(
         &state,
         &client,
         &base,
@@ -248,7 +490,7 @@ pub async fn initiate_sync(
         payload.photo_ids.as_deref(),
     )
     .await;
-    let push = crate::services::lan_media_sync::push_missing_to_peer(
+    let push_stats = crate::services::lan_media_sync::push_missing_to_peer(
         &state,
         &client,
         &base,
@@ -256,18 +498,33 @@ pub async fn initiate_sync(
         &manifest,
     )
     .await;
-    pull.imported += push.imported;
-    pull.pushed = push.pushed;
-    pull.skipped += push.skipped;
-    pull.errors.extend(push.errors);
+
+    let imported = pull_stats.imported;
+    let pushed = push_stats.pushed;
+    let skipped = pull_stats.skipped + push_stats.skipped;
+    let mut errors = pull_stats.errors;
+    errors.extend(push_stats.errors);
+
+    // Remember when the peer was last synced and what moved, so the
+    // devices panel can show it without keeping its own history.
+    let summary = format!("{imported} pulled, {pushed} pushed, {skipped} already in sync");
+    let _ = sqlx::query(
+        "UPDATE sync_peers SET last_sync_at = ?, last_sync_summary = ? WHERE peer_id = ?",
+    )
+    .bind(crate::db::now())
+    .bind(&summary)
+    .bind(&peer_id)
+    .execute(&state.db)
+    .await;
+
     Ok(Json(json!({
-        "success": pull.errors.is_empty(),
+        "success": errors.is_empty(),
         "peer_id": peer_id,
         "status": "completed",
-        "imported": pull.imported,
-        "pushed": pull.pushed,
-        "skipped": pull.skipped,
-        "errors": pull.errors
+        "imported": imported,
+        "pushed": pushed,
+        "skipped": skipped,
+        "errors": errors
     })))
 }
 
@@ -296,7 +553,7 @@ pub async fn import_from_peer(
     Path(peer_id): Path<String>,
     Json(payload): Json<PeerSyncPayload>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let base = peer_base(&payload)?;
+    let base = resolve_peer_base(&state, &peer_id, &payload).await?;
     let pin = local_pin(&state).await;
     let client = crate::services::lan_media_sync::http_client()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
