@@ -437,10 +437,29 @@ pub async fn caption_photo(
     let photo = crate::routes::photos::find_photo_by_id_or_uuid(&state.db, &id_str).await?;
 
     let task = florence2::Florence2Task::from_str(&payload.task);
-    match florence2::Florence2Engine::get()
+    // On <= 4.5 GB VRAM GPUs, resident SigLIP2 can starve Florence-2 of cuBLAS workspace.
+    let hw = crate::services::hardware::detect(&state.config.gpu_mode);
+    if hw.vram_mb > 0 && hw.vram_mb <= 4608 && crate::services::embeddings::is_loaded() {
+        let _ = crate::services::embeddings::unload();
+    }
+    let mut result = florence2::Florence2Engine::get()
         .caption_async(&photo.path, task)
-        .await
-    {
+        .await;
+    if let Err(ref e) = result {
+        let lower = e.to_lowercase();
+        if lower.contains("cublas")
+            || lower.contains("resource allocation")
+            || lower.contains("out of memory")
+        {
+            let _ = crate::services::embeddings::unload();
+            let _ = crate::services::face_engine::unload();
+            let _ = crate::services::ocr_engine::unload();
+            result = florence2::Florence2Engine::get()
+                .caption_async(&photo.path, florence2::Florence2Task::from_str(&payload.task))
+                .await;
+        }
+    }
+    match result {
         Ok(val) => {
             // Store caption in DB if non-empty
             if let Some(caption) = val.get("caption").and_then(|c| c.as_str()) {
