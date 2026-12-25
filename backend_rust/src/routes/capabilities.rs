@@ -119,8 +119,10 @@ pub async fn get_capabilities(
         "ready"
     };
 
-    // 5. OCR (PP-OCRv4)
-    let ocr_installed = is_model_downloaded("ocr_paddle");
+    // 5. OCR (PP-OCRv4) — check the on-disk pipeline directly as well, since
+    // bundled PP-OCRv4 files live under models/ocr/ rather than model_manager.
+    let ocr_installed =
+        is_model_downloaded("ocr_paddle") || crate::services::ocr_engine::is_available();
     let ocr_enabled = is_feature_enabled(&state, "ocr").await;
     let ocr_ram = crate::services::ocr_engine::is_loaded();
     let ocr_state = if !ocr_enabled {

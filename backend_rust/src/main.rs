@@ -352,6 +352,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("Prism Rust Backend listening on http://{}", addr);
 
+    // Explicit opt-in only: render a terminal pairing QR when requested via
+    // `--print-pairing-qr` or `PRISM_PRINT_PAIRING_QR=1` so secrets never hit
+    // normal server logs.
+    let print_qr = std::env::args().any(|a| a == "--print-pairing-qr")
+        || matches!(
+            std::env::var("PRISM_PRINT_PAIRING_QR").as_deref(),
+            Ok("1") | Ok("true") | Ok("yes")
+        );
+    if print_qr {
+        let lan_ip = state.lan_beacon.get_local_ip();
+        let pair_url = format!("http://{}:{}", lan_ip, state.config.port);
+        let key = crate::services::secrets::get_secret(&state.db, &vault_key, "api_key")
+            .await
+            .or_else(|| state.config.api_key.clone())
+            .unwrap_or_default();
+        let payload = if key.is_empty() {
+            format!("prism://pair?url={}", pair_url)
+        } else {
+            format!("prism://pair?url={}&api_key={}", pair_url, key)
+        };
+        if let Ok(code) = qrcode::QrCode::new(payload.as_bytes()) {
+            let rendered = code
+                .render::<qrcode::render::unicode::Dense1x2>()
+                .dark_color(qrcode::render::unicode::Dense1x2::Light)
+                .light_color(qrcode::render::unicode::Dense1x2::Dark)
+                .build();
+            println!("\nScan in Prism mobile (Server → Scan QR):\n{}\n{}\n", rendered, pair_url);
+        }
+    }
+
     // ConnectInfo gives the credential gate the real peer address, which is how
     // loopback trust is decided. Without it every client looks local.
     let shutdown_state = Arc::clone(&state);
