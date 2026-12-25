@@ -176,27 +176,6 @@ pub struct Transition {
     pub duration: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct KeyerBackground {
-    #[serde(rename = "type")]
-    pub bg_type: String,
-    pub color: Option<String>,
-    pub image_path: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ClipKeyer {
-    pub enabled: bool,
-    pub matte_path: String,
-    pub foreground_path: Option<String>,
-    pub has_audio: bool,
-    pub screen_color: String,
-    pub despill: f32,
-    pub despeckle: bool,
-    pub background: Option<KeyerBackground>,
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,7 +198,6 @@ pub struct SpineClip {
     pub transform: ClipTransform,
     pub eq: Option<ClipAudioEQ>,
     pub transition: Option<Transition>,
-    pub keyer: Option<ClipKeyer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -349,15 +327,6 @@ fn parse_transition(raw: Option<&Value>) -> Option<Transition> {
     Some(t)
 }
 
-fn parse_keyer(raw: Option<&Value>) -> Option<ClipKeyer> {
-    let val = raw?;
-    let keyer = serde_json::from_value::<ClipKeyer>(val.clone()).ok()?;
-    if !keyer.enabled || keyer.matte_path.trim().is_empty() {
-        return None;
-    }
-    Some(keyer)
-}
-
 fn clamp_spine_speed(speed: f64) -> f64 {
     if !speed.is_finite() {
         return 1.0;
@@ -459,7 +428,6 @@ fn normalize_spine_clip(raw: &Value, fps: u32, idx: usize) -> Option<SpineClip> 
         transform: parse_transform(obj.get("transform"), fallback_opacity),
         eq: parse_eq(obj.get("eq")),
         transition: parse_transition(obj.get("transition")),
-        keyer: parse_keyer(obj.get("keyer")),
     })
 }
 
@@ -1209,25 +1177,8 @@ pub fn build_ffmpeg_command_plan(
 
         let grading = build_color_grading_filters(&clip.effects);
 
-        // Determine whether CorridorKey is active on this clip
-        let active_keyer = clip
-            .keyer
-            .as_ref()
-            .filter(|k| k.enabled && !k.matte_path.trim().is_empty());
-
-        let (primary_video_path, primary_seek) = if let Some(keyer) = active_keyer {
-            if let Some(ref fg_path) = keyer.foreground_path {
-                if !fg_path.trim().is_empty() {
-                    (fg_path.as_str(), 0.0_f64)
-                } else {
-                    (clip.source_path.as_str(), in_point)
-                }
-            } else {
-                (clip.source_path.as_str(), in_point)
-            }
-        } else {
-            (clip.source_path.as_str(), in_point)
-        };
+        let primary_video_path = clip.source_path.as_str();
+        let primary_seek = in_point;
 
         // Add primary media input
         let main_idx = if is_image {
@@ -1271,213 +1222,43 @@ pub fn build_ffmpeg_command_plan(
         let sa_pad = format!("sa{i}");
 
         // Build video filter for clip i
-        if let Some(keyer) = active_keyer {
-            // Matte input is always trimmed starting at 0 by CorridorKey
-            let matte_idx = if is_freeze {
-                push_input(
-                    &mut args,
-                    &mut input_idx,
-                    &["-t".to_string(), "1.0".to_string()],
-                    &keyer.matte_path,
-                )
-            } else {
-                push_input(
-                    &mut args,
-                    &mut input_idx,
-                    &["-t".to_string(), format!("{raw_dur:.6}")],
-                    &keyer.matte_path,
-                )
-            };
+        // Build video filter for clip i
 
-            let mut fg_chain = Vec::new();
-            let mut mat_chain = Vec::new();
+        // Standard non-keyed video / image / freeze frame clip
+        let mut v_chain = Vec::new();
+        if is_freeze {
+            v_chain.push(format!(
+                "trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={clip_dur:.6},trim=duration={clip_dur:.6},setpts=PTS-STARTPTS,fps={fps}"
+            ));
+        } else if !is_image && (speed - 1.0).abs() > 1e-4 {
+            v_chain.push(format!("setpts=PTS/{speed:.6},fps={fps}"));
+        } else {
+            v_chain.push(format!("fps={fps}"));
+        }
+        v_chain.push(build_fit_fill_filters(w, h, clip.fit_mode, false));
+        v_chain.extend(grading);
 
-            if is_freeze {
-                let freeze_expr = format!(
-                    "trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={clip_dur:.6},trim=duration={clip_dur:.6},setpts=PTS-STARTPTS,fps={fps}"
-                );
-                fg_chain.push(freeze_expr.clone());
-                mat_chain.push(freeze_expr);
-            } else if !is_image && (speed - 1.0).abs() > 1e-4 {
-                let pts = format!("setpts=PTS/{speed:.6},fps={fps}");
-                fg_chain.push(pts.clone());
-                mat_chain.push(pts);
-            } else {
-                fg_chain.push(format!("fps={fps}"));
-                mat_chain.push(format!("fps={fps}"));
-            }
-
-            let bg_type = keyer
-                .background
-                .as_ref()
-                .map(|b| b.bg_type.to_ascii_lowercase())
-                .unwrap_or_else(|| "black".to_string());
-            let need_split_blur = bg_type == "blur"
-                && keyer
-                    .foreground_path
-                    .as_deref()
-                    .map(|p| p.trim().is_empty())
-                    .unwrap_or(true);
-
-            let fg_source_pad = if need_split_blur {
-                let s_fg = format!("ksrc_fg_{i}");
-                let s_bg = format!("ksrc_bg_{i}");
-                filters.push(format!("[{main_idx}:v]split=2[{s_fg}][{s_bg}]"));
-                s_fg
-            } else {
-                format!("{main_idx}:v")
-            };
-
-            fg_chain.push(build_fit_fill_filters(w, h, clip.fit_mode, true));
-            fg_chain.extend(grading.clone());
-            fg_chain.push("format=rgba".to_string());
-
-            mat_chain.push(build_fit_fill_filters(w, h, clip.fit_mode, false));
-            mat_chain.push("format=gray".to_string());
-
-            let fg_pre = format!("kfg_pre_{i}");
-            let mat_pre = format!("kmat_pre_{i}");
-            let keyed_rgba = format!("keyed_rgba_{i}");
-            filters.push(format!("[{fg_source_pad}]{}[{fg_pre}]", fg_chain.join(",")));
-            filters.push(format!("[{matte_idx}:v]{}[{mat_pre}]", mat_chain.join(",")));
-            filters.push(format!("[{fg_pre}][{mat_pre}]alphamerge[{keyed_rgba}]"));
-
-            // Apply optional transform on the keyed RGBA foreground before compositing over backdrop
-            let fg_final = if clip.transform.is_identity() {
-                keyed_rgba
-            } else {
-                let xf_pad = format!("keyed_xf_{i}");
-                apply_transform_to_rgba(&keyed_rgba, &clip.transform, w, h, &xf_pad, &mut filters);
-                xf_pad
-            };
-
-            // Build backdrop canvas
-            let bg_pad = format!("kbg_{i}");
-            match bg_type.as_str() {
-                "color" => {
-                    let color_val = keyer
-                        .background
-                        .as_ref()
-                        .and_then(|b| b.color.as_deref())
-                        .and_then(|c| format_ffmpeg_color(c, 1.0))
-                        .unwrap_or_else(|| "black".to_string());
-                    filters.push(format!(
-                        "color=c={color_val}:s={w}x{h}:r={fps}:d={clip_dur:.6}[{bg_pad}]"
-                    ));
-                }
-                "blur" => {
-                    let blur_src_pad = if need_split_blur {
-                        format!("ksrc_bg_{i}")
-                    } else {
-                        let mut pre = Vec::new();
-                        if in_point > 0.0 {
-                            pre.push("-ss".to_string());
-                            pre.push(format!("{in_point:.6}"));
-                        }
-                        if is_freeze {
-                            pre.push("-t".to_string());
-                            pre.push("1.0".to_string());
-                        } else {
-                            pre.push("-t".to_string());
-                            pre.push(format!("{raw_dur:.6}"));
-                        }
-                        let blur_idx =
-                            push_input(&mut args, &mut input_idx, &pre, &clip.source_path);
-                        format!("{blur_idx}:v")
-                    };
-                    let mut blur_chain = Vec::new();
-                    if is_freeze {
-                        blur_chain.push(format!(
-                            "trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={clip_dur:.6},trim=duration={clip_dur:.6},setpts=PTS-STARTPTS,fps={fps}"
-                        ));
-                    } else if (speed - 1.0).abs() > 1e-4 {
-                        blur_chain.push(format!("setpts=PTS/{speed:.6},fps={fps}"));
-                    } else {
-                        blur_chain.push(format!("fps={fps}"));
-                    }
-                    blur_chain.push(build_fit_fill_filters(w, h, FitMode::Fill, false));
-                    blur_chain.push("gblur=sigma=24".to_string());
-                    filters.push(format!(
-                        "[{blur_src_pad}]{}[{bg_pad}]",
-                        blur_chain.join(",")
-                    ));
-                }
-                "image" => {
-                    if let Some(img_path) = keyer
-                        .background
-                        .as_ref()
-                        .and_then(|b| b.image_path.as_deref())
-                        .filter(|p| !p.trim().is_empty())
-                    {
-                        let img_idx = push_input(
-                            &mut args,
-                            &mut input_idx,
-                            &[
-                                "-loop".to_string(),
-                                "1".to_string(),
-                                "-t".to_string(),
-                                format!("{clip_dur:.6}"),
-                            ],
-                            img_path,
-                        );
-                        filters.push(format!(
-                            "[{img_idx}:v]{},fps={fps}[{bg_pad}]",
-                            build_fit_fill_filters(w, h, FitMode::Fill, false)
-                        ));
-                    } else {
-                        filters.push(format!(
-                            "color=c=black:s={w}x{h}:r={fps}:d={clip_dur:.6}[{bg_pad}]"
-                        ));
-                    }
-                }
-                _ => {
-                    filters.push(format!(
-                        "color=c=black:s={w}x{h}:r={fps}:d={clip_dur:.6}[{bg_pad}]"
-                    ));
-                }
-            }
-
+        if clip.transform.is_identity() {
+            v_chain.push(format!(
+                "fps={fps},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p"
+            ));
+            filters.push(format!("[{main_idx}:v]{}[{sv_pad}]", v_chain.join(",")));
+        } else {
+            let graded_pad = format!("vgraded_{i}");
+            let xf_pad = format!("vxf_{i}");
+            let bg_pad = format!("vbg_{i}");
+            filters.push(format!("[{main_idx}:v]{}[{graded_pad}]", v_chain.join(",")));
+            apply_transform_to_rgba(&graded_pad, &clip.transform, w, h, &xf_pad, &mut filters);
+            filters.push(format!(
+                "color=c=black:s={w}x{h}:r={fps}:d={clip_dur:.6}[{bg_pad}]"
+            ));
             let dx = signed_offset(clip.transform.x);
             let dy = signed_offset(clip.transform.y);
             filters.push(format!(
-                "[{bg_pad}][{fg_final}]overlay=x=(W-w)/2{dx}:y=(H-h)/2{dy}:shortest=1,fps={fps},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[{sv_pad}]"
+                "[{bg_pad}][{xf_pad}]overlay=x=(W-w)/2{dx}:y=(H-h)/2{dy}:shortest=1,fps={fps},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[{sv_pad}]"
             ));
-        } else {
-            // Standard non-keyed video / image / freeze frame clip
-            let mut v_chain = Vec::new();
-            if is_freeze {
-                v_chain.push(format!(
-                    "trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={clip_dur:.6},trim=duration={clip_dur:.6},setpts=PTS-STARTPTS,fps={fps}"
-                ));
-            } else if !is_image && (speed - 1.0).abs() > 1e-4 {
-                v_chain.push(format!("setpts=PTS/{speed:.6},fps={fps}"));
-            } else {
-                v_chain.push(format!("fps={fps}"));
-            }
-            v_chain.push(build_fit_fill_filters(w, h, clip.fit_mode, false));
-            v_chain.extend(grading);
-
-            if clip.transform.is_identity() {
-                v_chain.push(format!(
-                    "fps={fps},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p"
-                ));
-                filters.push(format!("[{main_idx}:v]{}[{sv_pad}]", v_chain.join(",")));
-            } else {
-                let graded_pad = format!("vgraded_{i}");
-                let xf_pad = format!("vxf_{i}");
-                let bg_pad = format!("vbg_{i}");
-                filters.push(format!("[{main_idx}:v]{}[{graded_pad}]", v_chain.join(",")));
-                apply_transform_to_rgba(&graded_pad, &clip.transform, w, h, &xf_pad, &mut filters);
-                filters.push(format!(
-                    "color=c=black:s={w}x{h}:r={fps}:d={clip_dur:.6}[{bg_pad}]"
-                ));
-                let dx = signed_offset(clip.transform.x);
-                let dy = signed_offset(clip.transform.y);
-                filters.push(format!(
-                    "[{bg_pad}][{xf_pad}]overlay=x=(W-w)/2{dx}:y=(H-h)/2{dy}:shortest=1,fps={fps},settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[{sv_pad}]"
-                ));
-            }
         }
+        
         spine_v_pads.push(sv_pad);
 
         // Build audio filter for clip i (probed `has_audio` prevents `:a` crashes)
@@ -2159,25 +1940,6 @@ async fn validate_timeline_paths(
 ) -> Result<(), (StatusCode, String)> {
     for clip in &mut timeline.spine {
         clip.source_path = validate_and_canonicalize_path(&clip.source_path, state).await?;
-        if let Some(ref mut keyer) = clip.keyer {
-            if keyer.enabled {
-                keyer.matte_path = validate_and_canonicalize_path(&keyer.matte_path, state).await?;
-                if let Some(ref mut fg) = keyer.foreground_path {
-                    if !fg.trim().is_empty() {
-                        *fg = validate_and_canonicalize_path(fg, state).await?;
-                    }
-                }
-                if let Some(ref mut bg) = keyer.background {
-                    if bg.bg_type.eq_ignore_ascii_case("image") {
-                        if let Some(ref mut img) = bg.image_path {
-                            if !img.trim().is_empty() {
-                                *img = validate_and_canonicalize_path(img, state).await?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     for ac in &mut timeline.audio {
@@ -2219,16 +1981,6 @@ async fn probe_timeline_audio(timeline: &LinearTimeline) -> HashMap<String, bool
     let mut paths_to_probe: HashSet<String> = HashSet::new();
     for clip in &timeline.spine {
         if clip.media_type == MediaType::Video && clip.speed > 0.0 {
-            if let Some(ref keyer) = clip.keyer {
-                if keyer.enabled {
-                    if let Some(ref fg) = keyer.foreground_path {
-                        if !fg.trim().is_empty() {
-                            paths_to_probe.insert(fg.clone());
-                            continue;
-                        }
-                    }
-                }
-            }
             paths_to_probe.insert(clip.source_path.clone());
         }
     }
@@ -2842,7 +2594,6 @@ mod tests {
                         transition_type: "zoom-in".into(),
                         duration: 0.5,
                     }),
-                    keyer: None,
                 },
                 SpineClip {
                     id: "c1".into(),
@@ -2863,7 +2614,6 @@ mod tests {
                     transform: ClipTransform::default(),
                     eq: None,
                     transition: None, // hard cut to c2
-                    keyer: None,
                 },
                 SpineClip {
                     id: "c2".into(),
@@ -2884,7 +2634,6 @@ mod tests {
                     transform: ClipTransform::default(),
                     eq: None,
                     transition: None,
-                    keyer: None,
                 },
             ],
             overlays: vec![],
@@ -2932,7 +2681,7 @@ mod tests {
     }
 
     #[test]
-    fn build_plan_corridorkey_overlays_and_audio_ducking() {
+    fn build_plan_overlays_and_audio_ducking() {
         let tl = LinearTimeline {
             width: 1280,
             height: 720,
@@ -2962,20 +2711,6 @@ mod tests {
                     ducking: false,
                 }),
                 transition: None,
-                keyer: Some(ClipKeyer {
-                    enabled: true,
-                    matte_path: "/tmp/prism_keyer/abc/matte.mp4".into(),
-                    foreground_path: Some("/tmp/prism_keyer/abc/fg.mp4".into()),
-                    has_audio: true,
-                    screen_color: "green".into(),
-                    despill: 0.8,
-                    despeckle: true,
-                    background: Some(KeyerBackground {
-                        bg_type: "blur".into(),
-                        color: None,
-                        image_path: None,
-                    }),
-                }),
             }],
             overlays: vec![
                 OverlayItem {
@@ -3035,7 +2770,7 @@ mod tests {
         };
 
         let mut has_audio = HashMap::new();
-        has_audio.insert("/tmp/prism_keyer/abc/fg.mp4".into(), true);
+        has_audio.insert("/media/green_screen.mp4".into(), true);
         has_audio.insert("/media/bgm.mp3".into(), true);
 
         let plan = build_ffmpeg_command_plan(
@@ -3049,9 +2784,7 @@ mod tests {
         )
         .unwrap();
 
-        // Foreground starts at 0 (no -ss before fg.mp4), while sourcePath for blur starts at inPoint (2.0)
-        assert!(plan.filter_complex.contains("alphamerge"));
-        assert!(plan.filter_complex.contains("gblur=sigma=24"));
+        // The clip input is seeked to its inPoint (2.0)
         assert!(plan
             .args
             .windows(2)

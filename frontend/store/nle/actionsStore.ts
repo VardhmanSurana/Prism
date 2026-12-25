@@ -4,8 +4,6 @@ import {
   DEFAULT_EFFECTS,
   DEFAULT_TRANSFORM,
   type AudioClip,
-  type ClipKeyer,
-  type KeyerBackground,
   type OverlayItem,
   type SelectedItem,
   type SpineClip,
@@ -27,9 +25,6 @@ import {
 export interface ActionsSlice {
   addMediaFromLibrary: (photo: MediaLibraryInput, targetLane?: 'spine' | 'audio') => Promise<void>;
   setClipProxyPath: (clipId: string, proxyPath: string) => void;
-  setClipKeyer: (clipId: string, keyer: ClipKeyer | null) => void;
-  setClipKeyerEnabled: (clipId: string, enabled: boolean) => void;
-  setClipKeyerBackground: (clipId: string, background: KeyerBackground | undefined) => void;
   generateSubtitles: (sourcePath: string, photoId?: number | string) => Promise<void>;
   selectItem: (item: SelectedItem | null) => void;
   getSelectedSpineClip: () => SpineClip | null;
@@ -147,43 +142,6 @@ export const createActionsSlice: StateCreator<NLEStore, [], [], ActionsSlice> = 
     set((s) => ({
       spine: s.spine.map((c) => (c.id === clipId ? { ...c, proxyPath } : c)),
       audio: s.audio.map((c) => (c.id === clipId ? { ...c, proxyPath } : c)),
-    }));
-  },
-
-  setClipKeyer: (clipId, keyer) => {
-    set((s) => ({
-      spine: s.spine.map((c) => {
-        if (c.id !== clipId) return c;
-        if (!keyer) {
-          const { keyer: _removed, ...rest } = c;
-          return rest;
-        }
-        return { ...c, keyer };
-      }),
-      isDirty: true,
-    }));
-  },
-
-  setClipKeyerEnabled: (clipId, enabled) => {
-    set((s) => ({
-      spine: s.spine.map((c) =>
-        c.id === clipId && c.keyer ? { ...c, keyer: { ...c.keyer, enabled } } : c,
-      ),
-      isDirty: true,
-    }));
-  },
-
-  setClipKeyerBackground: (clipId, background) => {
-    set((s) => ({
-      spine: s.spine.map((c) => {
-        if (c.id !== clipId || !c.keyer) return c;
-        if (!background) {
-          const { background: _removed, ...keyerRest } = c.keyer;
-          return { ...c, keyer: keyerRest };
-        }
-        return { ...c, keyer: { ...c.keyer, background } };
-      }),
-      isDirty: true,
     }));
   },
 

@@ -330,7 +330,6 @@ export const createTimelineSlice: StateCreator<NLEStore, [], [], TimelineSlice> 
         fadeOut: 0,
         effects: { ...clip.effects },
         transform: { ...clip.transform },
-        ...(clip.keyer ? { keyer: { ...clip.keyer } } : {}),
       };
 
       const clip2: SpineClip =

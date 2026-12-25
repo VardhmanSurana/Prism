@@ -9,10 +9,9 @@ import {
   Palette,
   Shuffle,
   Settings,
-  KeyRound,
 } from 'lucide-react';
 
-export type EditorPanel = 'assets' | 'text' | 'looks' | 'transitions' | 'key' | 'settings';
+export type EditorPanel = 'assets' | 'text' | 'looks' | 'transitions' | 'settings';
 
 interface LeftSidebarProps {
   activePanel: EditorPanel;
@@ -39,11 +38,6 @@ const SIDEBAR_ITEMS: { panel: EditorPanel; icon: React.ReactNode; label: string 
     panel: 'transitions',
     label: 'Transitions',
     icon: <Shuffle size={18} strokeWidth={1.75} />,
-  },
-  {
-    panel: 'key',
-    label: 'Neural Key',
-    icon: <KeyRound size={18} strokeWidth={1.75} />,
   },
   {
     panel: 'settings',

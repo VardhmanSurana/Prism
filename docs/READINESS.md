@@ -30,7 +30,7 @@ manual setup, and a few features that exist in the API but not yet in a UI.
 | One-click restore from S3 / WebDAV | **Works** | Hash-verified, resumable, dedupes by `photos.content_sha256`; import into the current library (not a separate restore point). |
 | Per-user libraries | **Partial** | Read/write routes scope by `photos.owner_id` in per-user mode; face clustering/merge, memory rescan and library-wide admin ops remain library-wide. Shared mode is the default. |
 | Sharing links | **Works** | Server-side list/revoke and `created_by` scoping; mobile share UI in dev builds. |
-| Stories (LLM) | **Partial** | Endpoints and desktop UI exist, wired to a local LLM; requires downloading the Agent model in Settings → Models, otherwise HTTP 503 with instructions. |
+| Stories (LLM) | **Removed** | The LLM story generator and its endpoints were cut; the local LLM stack stays for editor/NLE AI features. |
 | Advanced runtime settings | **Partial** | Relay, worker concurrency, CORS origins, Whisper/embedding models and semantic distance are DB-backed; server/network fields apply on restart. |
 | First-run onboarding | **Works** | Wizard recommends model downloads, shows LAN QR/URL for the phone, tracked via `shouldShowOnboarding`. |
 | LAN discovery | **Works** | mDNS (`_prism._tcp.local.`) plus UDP beacon (8272) plus `/24` probe fallback; iOS shows a local-network permission prompt, Android holds a multicast lock while browsing. |
@@ -47,7 +47,7 @@ manual setup, and a few features that exist in the API but not yet in a UI.
 
 1. **Single-node storage.** The library is SQLite + files on one machine. There
    is no multi-server replication; relay is a tunnel to your own server.
-2. **Heavy optional AI models.** Semantic search, OCR, captions, stories and
+2. **Heavy optional AI models.** Semantic search, OCR, captions and
    face recognition download models on demand and need significant RAM/disk.
    GPU acceleration depends on the host and is not guaranteed.
 3. **Security perimeter.** Loopback trust is a convenience for the desktop

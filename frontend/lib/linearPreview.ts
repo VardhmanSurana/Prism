@@ -92,11 +92,9 @@ export function getActiveAudioClips(
   return audio.filter((c) => frame >= c.startFrame && frame < c.startFrame + c.durationFrames);
 }
 
-/** clipMediaPath - Playback path for a spine clip (keyed plate wins). */
+/** clipMediaPath - Playback path for a spine clip. */
 export function clipMediaPath(clip: SpineClip): string {
-  return clip.keyer?.enabled && clip.keyer.foregroundPath
-    ? clip.keyer.foregroundPath
-    : clip.proxyPath || clip.sourcePath;
+  return clip.proxyPath || clip.sourcePath;
 }
 
 /**
@@ -110,10 +108,10 @@ export function spineSourceTime(clip: SpineClip, playheadSec: number, fps: numbe
   return clip.inPoint + relative * clip.speed;
 }
 
-/** mediaTimeForSpineClip - Element currentTime (keyed streams exclude inPoint). */
+/** mediaTimeForSpineClip - Element currentTime for a spine clip. */
 export function mediaTimeForSpineClip(clip: SpineClip, playheadSec: number, fps: number): number {
   const sourceTime = spineSourceTime(clip, playheadSec, fps);
-  return clip.keyer?.enabled ? Math.max(0, sourceTime - clip.inPoint) : Math.max(0, sourceTime);
+  return Math.max(0, sourceTime);
 }
 
 /** audioSourceTime - Source seconds for an audio-lane clip at the playhead. */

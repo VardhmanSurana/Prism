@@ -1,203 +1,119 @@
-# Video Editor (NLE)
+# Video Editor (Linear)
 
-Prism includes a full non-linear editing (NLE) system for video editing. The editor supports multi-track timelines, keyframe animation, color grading, transitions, and export to MP4.
+Prism ships a linear video editor built for quick, everyday edits: trim and
+reorder a single video spine, drop in text and stickers, add music, apply
+transitions and color, and export an MP4. It is deliberately *not* a
+multi-track NLE — there is no add-track, no layer stacking beyond the fixed
+lanes below, and no keyframe animation. Heavier editing belongs in a dedicated
+video suite; this editor covers the daily loop.
 
 ## Overview
 
-The video editor is accessible from the photo lightbox when viewing a video file. It features an OpenCut-inspired layout with:
-- **Left Sidebar** — Tool panels (Assets, Text, Effects, etc.)
-- **Center Preview** — Video playback area
-- **Right Inspector** — Clip properties and effects
-- **Bottom Timeline** — Multi-track editing interface
+The video editor opens from the photo lightbox when viewing a video file. The
+layout is a linear-editor classic:
 
-### Interface Layout
-
-<p align="center">
-  <img src="diagrams/video-editor-architecture.svg" alt="Prism Video Editor (NLE) Architecture" width="100%" />
-</p>
+- **Top bar** — project name, undo/redo, save, compare mode, export.
+- **Far-left icon rail** — tool panels (Assets, Text & Stickers, Looks,
+  Transitions, Settings).
+- **Center preview** — WebGL playback of the timeline at project resolution.
+- **Right inspector** — properties for the selected clip (transform, speed,
+  color, EQ, transitions).
+- **Bottom timeline** — the fixed 3-lane timeline.
 
 ## Timeline
 
-### Tracks
-- **Video Tracks** — Multiple video layers with opacity control
-- **Audio Tracks** — Multi-track audio with volume and pan
-- **Text Tracks** — Text overlay elements
+The timeline has exactly three lanes, top to bottom:
+
+| Lane | Contents | Behavior |
+|---|---|---|
+| **Overlays** | Text elements and vector stickers | Free positioning over the video |
+| **Spine** | The main video sequence (video, photos, freeze frames) | Magnetic and gapless: clips snap together, no gaps, no layering |
+| **Audio** | Music, voiceover, detached audio | Free positioning along the timeline |
 
 ### Clip Operations
-- **Add Clip** — Drag from assets panel or split existing clip
-- **Split Clip** — Cut at playhead position (`S` key)
-- **Delete Clip** — Remove selected clip (`Del` key)
-- **Copy/Paste** — Duplicate clips (`Ctrl+C`/`Ctrl+V`)
-- **Trim** — Drag clip edges to adjust in/out points
-- **Move** — Drag clips along timeline
-- **Reorder Tracks** — Drag tracks to reorder layers
+
+- **Add clip** — drag from the assets panel or split an existing clip.
+- **Split** — cut the clip at the playhead (`S`).
+- **Trim** — drag clip edges to adjust in/out points.
+- **Move** — drag clips within their lane; spine clips repack magnetically.
+- **Copy/paste** — duplicate clips (`Ctrl+C` / `Ctrl+V`).
+- **Delete** — remove the selected clip (`Del`).
+- **Freeze frame** — a video clip with speed 0 holds one frame for its duration.
+- **Detach audio** — pull a clip's audio onto the audio lane.
 
 ### Timeline Controls
-- **Zoom** — Scroll wheel or slider to zoom in/out
-- **Playhead** — Click to seek, drag to scrub
-- **Bookmarks** — Add markers for reference points
-- **Snap** — Toggle snapping to clip edges
+
+- **Zoom** — scroll wheel or slider.
+- **Playhead** — click to seek, drag to scrub.
+- **Bookmarks** — colored markers on the ruler.
+- **Snap** — toggle snapping to clip edges.
 
 ## Clip Properties
 
 ### Transform
-- **Position** — X/Y coordinates
-- **Scale** — Uniform or per-axis scaling
-- **Rotation** — Degree rotation
-- **Anchor Point** — Transform origin
 
-### Opacity
-- **Global Opacity** — 0-100% clip opacity
-- **Keyframeable** — Animate opacity over time
+Position (`x`, `y`), scale, rotation, and opacity per clip, with fit/fill
+framing modes.
 
 ### Speed
-- **Constant Speed** — Fixed playback rate (0.25x - 4x)
-- **Speed Ramping** — Variable speed with keyframes
-- **Reverse** — Play clip backwards
+
+Per-clip speed from 0.1x to 8x (0 renders a freeze frame). Audio time-stretches
+with chained `atempo` filters so speech stays intelligible at extreme speeds.
 
 ### Color Grading
-Per-clip color adjustments:
-- **Exposure** — Brightness control
-- **Contrast** — Tone separation
-- **Saturation** — Color intensity
-- **Temperature** — Warm/cool shift
-- **Highlights/Shadows** — Tone-specific adjustments
 
-## Keyframe Animation
+Per-clip light and color adjustments — exposure, contrast, temperature, tint,
+saturation, vignette, sharpening, and noise reduction — plus saved looks from
+the Looks panel.
 
-### Keyframe System
-- **Per-property Keyframes** — Animate any clip property
-- **Bezier Curves** — Smooth interpolation between keyframes
-- **Visual Editor** — Graph editor for precise curve control
+### Audio
 
-### Keyframeable Properties
-- Position (X, Y)
-- Scale
-- Rotation
-- Opacity
-- Speed
-- Color adjustments
-- Effects parameters
-
-### Keyframe Controls
-- **Add Keyframe** — Click diamond icon or use `K` key
-- **Delete Keyframe** — Select and press `Delete`
-- **Edit Curves** — Open graph editor for bezier handle adjustment
-- **Copy/Paste** — Duplicate keyframes between properties
+Per-clip volume, mute, fade in/out, and a 3-band EQ (bass/voice/treble) with
+auto-ducking so background music dips under spine-clip speech.
 
 ## Effects & Transitions
 
-### Video Effects
-- **Color Grading** — Per-clip color adjustments
-- **Blur** — Gaussian blur with adjustable radius
-- **Sharpen** — Edge enhancement
-- **Vignette** — Corner darkening
-- **Grain** — Film grain simulation
+- **Video effects** — per-clip grading stack (see above) applied in export.
+- **Transitions** — crossfade, dissolve, dip to black/white, zoom, slide, and
+  wipe transitions placed on the seam between spine clips.
 
-### Transitions
-Browse and apply transitions between clips:
-- **Dissolve** — Cross-fade between clips
-- **Wipe** — Directional wipe transitions
-- **Push** — Slide transitions
-- **Zoom** — Zoom in/out transitions
-- **Custom** — Animated preview thumbnails
+## Text & Stickers
 
-## Text Overlays
-
-### Text Elements
-- **Title Text** — Large text for titles
-- **Subtitle Text** — Smaller text for captions
-- **Custom Text** — Any text content
-
-### Text Properties
-- **Font** — Choose from system fonts
-- **Size** — Adjustable text size
-- **Color** — Text color picker
-- **Position** — Drag to position on canvas
-- **Duration** — Set text display duration
-- **Animation** — Fade in/out options
-
-## Audio
-
-### Audio Controls
-- **Volume** — Per-track volume control
-- **Pan** — Left/right audio panning
-- **Mute** — Silence individual tracks
-- **Solo** — Listen to single track
-
-### Audio Mixer
-- **Multi-track Mixing** — Balance multiple audio sources
-- **Fade In/Out** — Smooth audio transitions
-- **Audio Levels** — Visual level meters
+The overlay lane carries text elements (font, size, color, background) and
+vector stickers (shapes such as sparkle, heart, star), each with position,
+scale, rotation, and opacity.
 
 ## Proxy System
 
-### Automatic Proxy Generation
-- **Low-res Proxies** — Automatic low-resolution copies
-- **Smooth Playback** — Edit with proxies for performance
-- **Original on Export** — Full-resolution used for export
-
-### Proxy Benefits
-- Smooth editing on lower-end hardware
-- Reduced memory usage
-- Faster timeline scrubbing
+Long or high-resolution sources are transcoded in the background to an
+H.264 proxy the browser can decode smoothly (`/nle/clips/proxy`). The timeline
+edits against the proxy; export always renders from the original files.
 
 ## Export
 
-### Export Options
-- **Format** — MP4 (H.264 video, hardware-accelerated via VideoToolbox / NVENC / VAAPI where available, `libx264` otherwise)
-- **Resolution** — 720p, 1080p, 4K, vertical 1080×1920, square 1080×1080, or custom
-- **Frame Rate** — 24, 30, or 60 fps (clamped to 15–60)
-- **Quality** — Low, Medium, or High, mapped to CRF 28 / 23 / 18 (or a matching target bitrate on the VideoToolbox encoder); there is no user-set fixed bitrate
-- **Audio** — Always AAC at 192 kbps
-
-### Export Process
-
-<p align="center">
-  <img src="diagrams/video-render-pipeline.svg" alt="Video Export and Audio Muxing Pipeline" width="100%" />
-</p>
-
-### Export Status
-- **Progress Bar** — Real-time export progress
-- **Preview** — See frames being rendered
-- **Cancel** — Stop export at any time
-- **Download** — Download completed export
+- **Formats** — MP4 (H.264 via libx264 or the hardware encoder where
+  available).
+- **Quality** — quality presets that map to CRF/bitrate settings.
+- **Process** — export runs as a background job with progress polling; the
+  finished file is downloadable from the job status endpoint.
+- **Pipeline** — a single ffmpeg filter graph renders the spine (grading,
+  transforms, transitions, EQ/ducking, amix) plus burn-in subtitles and
+  overlay text.
 
 ## Project Management
 
-### Save/Load
-- **Auto-save** — Automatic project state saving
-- **Manual Save** — Explicit save to database
-- **Project List** — Browse saved projects
-- **Restore** — Resume editing from saved state
-
-### Project Properties
-- **Name** — Custom project name
-- **Resolution** — Output resolution settings
-- **Frame Rate** — Project frame rate
-- **Duration** — Total timeline duration
+- **Save/load** — projects persist as a linear document (schema version 2:
+  `spine`, `overlays`, `audio`, canvas size, fps) in the SQLite `nle_projects`
+  table and reopen with their proxies re-attached.
+- **Missing media** — a relink flow re-binds moved source files.
 
 ## Keyboard Shortcuts
 
-| Shortcut | Action |
-|----------|--------|
-| `Space` | Play/Pause |
+| Key | Action |
+|---|---|
 | `S` | Split clip at playhead |
 | `Del` | Delete selected clip |
-| `Ctrl+C` | Copy clip |
-| `Ctrl+V` | Paste clip |
-| `Ctrl+Z` | Undo |
-| `Ctrl+Shift+Z` | Redo |
-| `K` | Add keyframe |
-| `J` | Play backward |
-| `L` | Play forward |
-| `I` | Set in point |
-| `O` | Set out point |
-
-## Performance Tips
-
-1. **Use Proxy Videos** — Enable for smooth playback on lower-end hardware
-2. **Reduce Preview Quality** — Lower quality for faster editing
-3. **Close Unused Panels** — Free up screen space and resources
-4. **Save Frequently** — Auto-save is enabled, but manual save ensures state
-5. **Export in Background** — Continue editing while exporting
+| `Ctrl+C` / `Ctrl+V` | Copy / paste clip |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+| `Space` | Play / pause |
+| `←` / `→` | Step one frame |

@@ -680,7 +680,7 @@ describe('Linear NLE Store & Timeline Math', () => {
     assertGapless(migratedLegacy.spine);
   });
 
-  it('supports detachAudio, subtitles, overlays, audio lane actions, keyer, and selection helpers', async () => {
+  it('supports detachAudio, subtitles, overlays, audio lane actions, and selection helpers', async () => {
     const store = useNLEStore.getState();
     store.addSpineClip(
       makeSpineClip({ id: 'sp1', inPoint: 0, outPoint: 3, durationFrames: 90, volume: 0.8 }),
@@ -736,25 +736,6 @@ describe('Linear NLE Store & Timeline Math', () => {
     useNLEStore.getState().trimOverlayItem(overlayId, 'in', 45);
     expect(useNLEStore.getState().overlays[0].startFrame).toBe(45);
     expect(useNLEStore.getState().overlays[0].durationFrames).toBe(30);
-
-    // Keyer & background
-    useNLEStore.getState().setClipKeyer('sp1', {
-      enabled: true,
-      mattePath: '/tmp/matte.mp4',
-      hasAudio: true,
-      screenColor: 'green',
-      despill: 0.8,
-      despeckle: true,
-      generatedAt: '2026-01-01T00:00:00Z',
-      sourceHash: 'abc',
-    });
-    useNLEStore.getState().setClipKeyerBackground('sp1', {
-      type: 'color',
-      color: '#112233',
-    });
-    expect(useNLEStore.getState().spine[0].keyer?.background?.color).toBe('#112233');
-    useNLEStore.getState().setClipKeyerEnabled('sp1', false);
-    expect(useNLEStore.getState().spine[0].keyer?.enabled).toBe(false);
 
     // Pure helpers
     expect(

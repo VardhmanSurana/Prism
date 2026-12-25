@@ -12,7 +12,7 @@ This document serves as the overarching guide to how the distinct components of 
   <img src="diagrams/ecosystem-vision-philosophy.svg" alt="Prism Ecosystem Vision & Philosophy" width="100%" />
 </p>
 
-1. **Local-First & Sovereign**: Core media processing, computer vision inference, and storage require zero cloud services and run completely offline. No external analytics or telemetry phoning home. Optional neural model downloads, software updates, and plugin installations contact external registries only upon explicit user request.
+1. **Local-First & Sovereign**: Core media processing, computer vision inference, and storage require zero cloud services and run completely offline. No external analytics or telemetry phoning home. Optional neural model downloads and software updates contact external registries only upon explicit user request.
 2. **Poly-Surface Experience**: One unified Rust backend powers native desktop shells (Tauri v2), desktop and mobile browser clients (React 18 + Vite), a native mobile companion app (Expo/React Native, `prism-mobile`), headless command-line automation (Rust CLI), and standalone mobile-scannable web portals (`/share/:token`).
 3. **Decentralized LAN Collaboration**: Devices discover each other over local Wi-Fi/Ethernet using mDNS/Bonjour (`_prism._tcp`) and UDP beacons (port `8272`), enabling instant AirDrop-style media transfers (EasyShare) and PIN-authenticated differential library synchronization without internet access. Note: Discovery identifies potential peers on the subnet; direct pushes and pairing require user authorization.
 4. **Reachable Beyond the LAN, On Your Terms**: A home server is not confined to its subnet. The WAN relay (`relay/`) lets a server dial out to a tunnel endpoint so phones and browsers off-network can still reach it without an open inbound port — the relay forwards opaque, authenticated frames and never sees decrypted media or vault contents.
@@ -36,7 +36,7 @@ Prism's ecosystem is designed so each of the following is a complete, self-suffi
 
 | Topology | What runs | What you get |
 |---|---|---|
-| **Desktop-only** | The Tauri shell + bundled Rust backend + SQLite, on one machine. No server, no phone. | The full gallery, editor, NLE, AI search/face/OCR, maps and memories — entirely offline, zero network dependency. |
+| **Desktop-only** | The Tauri shell + bundled Rust backend + SQLite, on one machine. No server, no phone. | The full gallery, editors, AI search/face/OCR, maps and memories — entirely offline, zero network dependency. |
 | **Mobile-only** | `prism-mobile` (Expo app) on a phone, with its own SQLite index, importer, editor, vault, and on-device AI. | A complete gallery without ever pairing to a server — "Local-first. Everything works offline; the server is an optional bridge, never a requirement" (`prism-mobile/README.md`). |
 | **Server-only (headless)** | `prism-server` (Docker) on a NAS/home server/VPS, reached from any browser — no app install on the client. | A self-hosted library any device on the network (or, via the relay, off it) can browse and upload to from a plain browser tab. |
 | **Fully connected** | Desktop (or server) as the hub; mobile and other browsers pair to it over LAN discovery, WAN relay, or a QR code. | Two-way sync of albums/favorites/tags with per-field conflict resolution, phone-to-server backup/restore, AI offload in either direction, and EasyShare transfers between any two LAN peers. |
@@ -105,22 +105,22 @@ Each topology is backed by a real, separate pillar below (desktop shell, mobile 
   - Non-destructive 32-bit floating point adjustment pipeline (Light, Color, RGB Curves, HSL, Presets, Selective Masking).
   - RAW camera format development engine (DNG, ARW, CR2, NEF) with Planckian Kelvin white balance and highlight recovery.
   - C2PA provenance and cryptographic edit history tracking.
-- **Non-Linear Video Editor (NLE)**:
-  - Multi-track audio, video, and title timeline with keyframe velocity easing.
+- **Linear Video Editor**:
+  - Fixed 3-lane timeline: magnetic video spine, text/sticker overlays, and a music/voiceover lane with auto-ducking.
   - Background proxy video transcoding for 4K/60fps playback.
   - In-browser WebCodecs hardware rendering with MP4-Muxer output.
 
-### Pillar 7: Extensibility, Plugins & Model Packs
-- **Directory**: `frontend/components/plugins/` (plugin UI), `backend_rust/src/services/packs.rs`
-- **Plugin Architecture**:
-  - Self-contained packages with `plugin.json` manifests declaring capabilities, UI components, static assets, and custom ONNX weights.
-  - Dynamic UI injection into the Image Editor and Gallery without requiring application recompilation.
-  - Granular sub-feature toggles enabling users to activate individual features while preserving system RAM.
+### Pillar 7: AI Model Packs
+- **Directory**: `backend_rust/src/services/packs.rs`, `backend_rust/src/routes/packs.rs`
+- **Model Packs** (there is no third-party plugin system; the editor's capability panels are first-party code):
+  - Schema-driven pack settings (`GET/PUT /api/v1/packs/:id/settings`) expose per-pack options such as background-removal quality.
+  - License acknowledgement and model verification (`/packs/acknowledge-license`, `/packs/verify/:id`) gate non-commercial weights like `isnet-general-use`.
+  - The image editor's AI panels (background removal, magic eraser, depth) and the color/LUT and metadata toolkits are built-in first-party modules, not dynamically injected plugins.
 
 ### Pillar 8: Automation CLI & Headless Deployment
 - **Directory**: `cli/`, `prism-server/docker-compose.yml`
 - **Native Rust CLI (`cli/src/main.rs`)**:
-  - Direct terminal client for querying libraries, checking server health, managing plugins, running batch imports, and checking for a newer release (`prism update`).
+  - Direct terminal client for querying libraries, checking server health, running batch imports, and checking for a newer release (`prism update`).
   - Formatted terminal table outputs and machine-readable `--json` flags for pipeline scripting.
 - **Dockerized Server (`prism-server`)**:
   - Headless container image bundling the Rust backend and static frontend build for deployment on home servers, Unraid, and NAS hardware, published to `ghcr.io/vardhmansurana/prism-server` on every tagged release.
@@ -223,7 +223,7 @@ Prism/
 | **Headless terminal usage, automation, and batch commands** | **[CLI.md](CLI.md)** |
 | **In-process ONNX models, face clustering, and local LLMs** | **[AI_FEATURES.md](AI_FEATURES.md)** |
 | **The 19 image editing tools, RAW development, and curves** | **[IMAGE_EDITOR.md](IMAGE_EDITOR.md)** |
-| **Non-linear multi-track video timeline and WebCodecs export** | **[VIDEO_EDITOR.md](VIDEO_EDITOR.md)** |
+| **Linear 3-lane video timeline and WebCodecs export** | **[VIDEO_EDITOR.md](VIDEO_EDITOR.md)** |
 | **Database schemas, SQLite WAL, FTS5, and migrations** | **[DATABASE.md](DATABASE.md)** |
 | **Argon2id locked vault, API auth, and privacy redaction** | **[SECURITY.md](SECURITY.md)** |
 | **Installing dependencies, building, and running tests** | **[SETUP.md](SETUP.md)** |

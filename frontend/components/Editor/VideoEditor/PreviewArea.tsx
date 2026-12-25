@@ -1,11 +1,11 @@
 /**
  * PreviewArea — Linear preview for the 3-lane editor.
  *
- * One magnetic spine clip under the playhead is rendered through WebGL
- * (with CorridorKey matte + optional backdrop), a seam transition may blend
- * in the next spine clip, text/sticker overlays are drawn on a 2D canvas
- * layered above, and spine + audio-lane media elements are driven through
- * the WebAudio mixer. Past the end of the spine the preview is black.
+ * One magnetic spine clip under the playhead is rendered through WebGL,
+ * a seam transition may blend in the next spine clip, text/sticker overlays
+ * are drawn on a 2D canvas layered above, and spine + audio-lane media
+ * elements are driven through the WebAudio mixer. Past the end of the spine
+ * the preview is black.
  */
 import React, { useRef, useCallback, useState, useEffect, useLayoutEffect, useMemo } from 'react';
 import type { SpineClip } from '@/types/nle';
@@ -73,12 +73,8 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
-  const matteRef = useRef<HTMLVideoElement>(null);
-  const backdropRef = useRef<HTMLImageElement>(null);
   const transVideoRef = useRef<HTMLVideoElement>(null);
   const transImageRef = useRef<HTMLImageElement>(null);
-  const transMatteRef = useRef<HTMLVideoElement>(null);
-  const transBackdropRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<WebGLVideoRenderer | null>(null);
@@ -104,14 +100,10 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
     [overlays, playheadPosition, projectFps],
   );
 
-  const mainKeyer =
-    activeClip?.keyer?.enabled && activeClip.mediaType === 'video' ? activeClip.keyer : undefined;
   const mainPath = activeClip ? clipMediaPath(activeClip) : '';
   const mainIsImage = activeClip?.mediaType === 'image';
 
   const nextClip = transition?.nextClip ?? null;
-  const nextKeyer =
-    nextClip?.keyer?.enabled && nextClip.mediaType === 'video' ? nextClip.keyer : undefined;
   const nextIsImage = nextClip?.mediaType === 'image';
 
   useAudioMixer(mediaElementsRef.current, spine, audio, isPlaying, playheadPosition, projectFps);
@@ -159,7 +151,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
       });
       return;
     }
-    if (!activeClip || activeClip.mediaType === 'image' || mainKeyer) {
+    if (!activeClip || activeClip.mediaType === 'image') {
       setDecodedFrame((prev) => {
         prev?.close();
         return null;
@@ -187,7 +179,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
     isPlaying,
     playheadPosition,
     activeClip?.id,
-    mainKeyer ? activeClip?.id : null,
     projectFps,
     getDecoder,
   ]);
@@ -239,58 +230,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
 
     const gl = canvas.getContext('webgl');
 
-    const renderBackdrop = (
-      clip: SpineClip,
-      selfSource: TexSource,
-      backdropImg: HTMLImageElement | null,
-    ) => {
-      const bg = clip.keyer?.background;
-      if (!bg || bg.type === 'black') return;
-      if (bg.type === 'color') {
-        renderer.render(
-          solidCanvas(bg.color || '#000000'),
-          DEFAULT_EFFECTS,
-          DEFAULT_TRANSFORM,
-          projectWidth,
-          projectHeight,
-          undefined,
-          false,
-          null,
-          'fill',
-        );
-      } else if (bg.type === 'image') {
-        if (backdropImg) {
-          renderer.render(
-            backdropImg,
-            DEFAULT_EFFECTS,
-            DEFAULT_TRANSFORM,
-            projectWidth,
-            projectHeight,
-            undefined,
-            false,
-            null,
-            'fill',
-          );
-        }
-      } else if (bg.type === 'blur') {
-        // Preview approximation (export applies a gaussian blur): the
-        // foreground plate itself, cover-filled behind the subject.
-        if (selfSource) {
-          renderer.render(
-            selfSource,
-            DEFAULT_EFFECTS,
-            DEFAULT_TRANSFORM,
-            projectWidth,
-            projectHeight,
-            undefined,
-            false,
-            null,
-            'fill',
-          );
-        }
-      }
-    };
-
     const modTransform = (
       clip: SpineClip,
       opts: {
@@ -311,17 +250,15 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
 
     const mainSource: TexSource = mainIsImage
       ? imageRef.current
-      : decodedFrame && !mainKeyer
+      : decodedFrame
         ? decodedFrame
         : videoRef.current;
-    const mainMatte = mainKeyer ? matteRef.current : null;
     const hasEffects = !isDefaultEffects(activeClip.effects);
 
     if (transition && nextClip) {
       const p = transition.progress;
       const t = transition.type;
       const transSource: TexSource = nextIsImage ? transImageRef.current : transVideoRef.current;
-      const transMatte = nextKeyer ? transMatteRef.current : null;
 
       let outOpts: Parameters<typeof modTransform>[1] = {};
       let inOpts: Parameters<typeof modTransform>[1] = {};
@@ -361,7 +298,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
           break;
       }
 
-      if (mainKeyer) renderBackdrop(activeClip, mainSource, backdropRef.current);
       renderer.render(
         mainSource as never,
         activeClip.effects || DEFAULT_EFFECTS,
@@ -370,7 +306,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         projectHeight,
         undefined,
         false,
-        mainMatte,
+        null,
         activeClip.fitMode,
       );
 
@@ -392,7 +328,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
       }
 
       if (transSource) {
-        if (nextKeyer) renderBackdrop(nextClip, transSource, transBackdropRef.current);
         if (wipe && gl) {
           gl.enable(gl.SCISSOR_TEST);
           if (wipe === 'left') {
@@ -410,14 +345,13 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
           projectHeight,
           undefined,
           false,
-          transMatte,
+          null,
           nextClip.fitMode,
         );
         if (wipe && gl) gl.disable(gl.SCISSOR_TEST);
       }
     } else if (compareMode && hasEffects && gl) {
       const splitX = Math.round(compareRatio * projectWidth);
-      if (mainKeyer) renderBackdrop(activeClip, mainSource, backdropRef.current);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(0, 0, splitX, projectHeight);
       renderer.render(
@@ -428,7 +362,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         projectHeight,
         undefined,
         false,
-        mainMatte,
+        null,
         activeClip.fitMode,
       );
       gl.scissor(splitX, 0, projectWidth - splitX, projectHeight);
@@ -440,12 +374,11 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         projectHeight,
         undefined,
         true,
-        mainMatte,
+        null,
         activeClip.fitMode,
       );
       gl.disable(gl.SCISSOR_TEST);
     } else {
-      if (mainKeyer) renderBackdrop(activeClip, mainSource, backdropRef.current);
       renderer.render(
         mainSource as never,
         activeClip.effects || DEFAULT_EFFECTS,
@@ -454,7 +387,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
         projectHeight,
         undefined,
         false,
-        mainMatte,
+        null,
         activeClip.fitMode,
       );
     }
@@ -463,10 +396,8 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
     transition,
     nextClip,
     mainIsImage,
-    mainKeyer,
     decodedFrame,
     nextIsImage,
-    nextKeyer,
     compareMode,
     compareRatio,
     projectWidth,
@@ -500,7 +431,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
     if (activeClip && activeClip.mediaType === 'video') {
       const mediaTime = mediaTimeForSpineClip(activeClip, playheadPosition, projectFps);
       syncMedia(videoRef.current, mediaTime);
-      if (mainKeyer) syncMedia(matteRef.current, mediaTime);
     }
     if (transition && nextClip && nextClip.mediaType === 'video') {
       // Incoming frames start at its inPoint when the transition window opens.
@@ -508,9 +438,7 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
       const rel = Math.max(0, playheadPosition - windowStart);
       const speed = nextClip.speed === 0 ? 0 : nextClip.speed;
       const sourceTime = nextClip.inPoint + rel * speed;
-      const mediaTime = nextKeyer ? Math.max(0, sourceTime - nextClip.inPoint) : sourceTime;
-      syncMedia(transVideoRef.current, mediaTime);
-      if (nextKeyer) syncMedia(transMatteRef.current, mediaTime);
+      syncMedia(transVideoRef.current, sourceTime);
     }
     for (const clip of audio) {
       const el = mediaElementsRef.current.get(clip.id);
@@ -536,20 +464,16 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
     if (isPlaying) {
       if (activeClip && activeClip.mediaType === 'video' && activeClip.speed !== 0) {
         playEl(videoRef.current);
-        if (mainKeyer) playEl(matteRef.current);
       }
       if (transition && nextClip && nextClip.mediaType === 'video') {
         playEl(transVideoRef.current);
-        if (nextKeyer) playEl(transMatteRef.current);
       }
       for (const clip of getActiveAudioClips(audio, playheadPosition, projectFps)) {
         playEl(mediaElementsRef.current.get(clip.id) ?? null);
       }
     } else {
       pauseEl(videoRef.current);
-      pauseEl(matteRef.current);
       pauseEl(transVideoRef.current);
-      pauseEl(transMatteRef.current);
       for (const clip of audio) {
         pauseEl(mediaElementsRef.current.get(clip.id) ?? null);
       }
@@ -668,9 +592,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
     else mediaElementsRef.current.delete(id);
   };
 
-  const backdropFor = (clip: SpineClip | null) =>
-    clip?.keyer?.background?.type === 'image' ? clip.keyer.background.imagePath : undefined;
-
   return (
     <div className="relative w-full h-full flex flex-col bg-[#151312]">
       <div
@@ -759,33 +680,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
           onError={(e) => console.error('[PreviewArea:video] Error loading video:', mainPath, e)}
         />
       )}
-      {mainKeyer && (
-        <video
-          key={`matte:${mainKeyer.mattePath}`}
-          ref={matteRef}
-          src={streamUrl(mainKeyer.mattePath)}
-          preload="auto"
-          crossOrigin="anonymous"
-          playsInline
-          muted
-          className="hidden"
-          onSeeked={(e) => flushPendingSeek(e.currentTarget)}
-          onLoadedData={() => {
-            if (!isPlaying) renderWebGL();
-          }}
-        />
-      )}
-      {backdropFor(activeClip) && (
-        <img
-          key={`bg:${backdropFor(activeClip)}`}
-          ref={backdropRef}
-          src={streamUrl(backdropFor(activeClip) as string)}
-          crossOrigin="anonymous"
-          className="hidden"
-          onLoad={() => renderWebGL()}
-        />
-      )}
-
       {/* Incoming transition media */}
       {nextClip && nextIsImage && (
         <img
@@ -815,30 +709,6 @@ export const PreviewArea: React.FC<PreviewAreaProps> = ({
           }}
         />
       )}
-      {nextKeyer && (
-        <video
-          key={`trans-matte:${nextKeyer.mattePath}`}
-          ref={transMatteRef}
-          src={streamUrl(nextKeyer.mattePath)}
-          preload="auto"
-          crossOrigin="anonymous"
-          playsInline
-          muted
-          className="hidden"
-          onSeeked={(e) => flushPendingSeek(e.currentTarget)}
-        />
-      )}
-      {backdropFor(nextClip) && (
-        <img
-          key={`trans-bg:${backdropFor(nextClip)}`}
-          ref={transBackdropRef}
-          src={streamUrl(backdropFor(nextClip) as string)}
-          crossOrigin="anonymous"
-          className="hidden"
-          onLoad={() => renderWebGL()}
-        />
-      )}
-
       {/* Audio lane */}
       {audio.map((clip) => (
         <audio

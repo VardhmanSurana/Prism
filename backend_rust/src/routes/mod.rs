@@ -26,7 +26,6 @@ pub mod privacy;
 pub mod quicklook;
 pub mod settings;
 pub mod shares;
-pub mod stories;
 pub mod sync;
 pub mod system;
 pub mod telemetry_api;
@@ -1369,11 +1368,6 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/nle/projects/:id/package", post(nle::package_project))
         .route("/nle/clips/proxy", post(nle::generate_proxy_video))
         .route("/nle/clips/proxy/:job_id", get(nle::get_proxy_status))
-        .route("/nle/keyer/runtime", get(nle::keyer_runtime))
-        .route("/nle/keyer/install", post(nle::keyer_install))
-        .route("/nle/keyer/jobs/:job_id", get(nle::keyer_job))
-        .route("/nle/clips/key", post(nle::key_clip))
-        .route("/nle/clips/key/:job_id", delete(nle::cancel_key_job))
         .route("/nle/clips/probe", post(nle::probe_video))
         .route("/nle/clips/analyze", post(nle::analyze_video_clip))
         .route("/nle/clips/thumbnail-strip", post(nle::thumbnail_strip))
@@ -1728,8 +1722,6 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         )
         .route("/sync/conflicts", get(sync::get_conflicts))
         .route("/sync/conflicts/resolve", post(sync::resolve_conflict))
-        .route("/stories/generate", post(stories::generate_story))
-        .route("/stories/event/:event_id", get(stories::get_event_story))
         .route("/video/subtitles/generate", post(video::generate_subtitles))
         .route(
             "/shares",
