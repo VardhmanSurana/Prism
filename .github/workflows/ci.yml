@@ -24,6 +24,9 @@ jobs:
       - name: Check documentation drift
         run: node scripts/check-docs.mjs
 
+  # Fast feedback for every PR: compile-check the crate and all test targets
+  # without linking the test binary. Full tests run in `backend-test` on the
+  # merge to main (and via workflow_dispatch on any branch).
   backend:
     runs-on: ubuntu-latest
     steps:
@@ -34,6 +37,27 @@ jobs:
           workspaces: backend_rust -> target
           # Keep the compile cache warm even when the job fails; otherwise a
           # red main means every later run cold-builds the workspace (~30 min).
+          cache-on-failure: true
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - name: Match the Linux linker/OpenSSL paths backend_rust/.cargo/config.toml expects
+        run: bash scripts/ci-match-linux-toolchain.sh
+      - name: Check the crate and test targets compile
+        working-directory: backend_rust
+        run: cargo check --locked --all-targets
+
+  # Full backend test suite. Runs when main moves (every PR merge lands here)
+  # or on demand from any branch via workflow_dispatch, so a PR never pays the
+  # ~5-minute build-plus-link cost of the 289-test suite.
+  backend-test:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend_rust -> target
           cache-on-failure: true
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev ffmpeg
