@@ -99,28 +99,6 @@ describe('source time math', () => {
     expect(spineSourceTime(clip, 2, 30)).toBe(1.5);
   });
 
-  it('keyed media time excludes inPoint', () => {
-    const clip = spineClip({
-      startFrame: 0,
-      inPoint: 2,
-      speed: 1,
-      keyer: {
-        enabled: true,
-        mattePath: '/tmp/matte.mp4',
-        foregroundPath: '/tmp/fg.mp4',
-        hasAudio: true,
-        screenColor: 'auto',
-        despill: 1,
-        despeckle: true,
-        generatedAt: '2026-01-01T00:00:00Z',
-        sourceHash: 'x',
-      },
-    });
-    // 1s into clip -> source 3s, keyed media time 1s
-    expect(mediaTimeForSpineClip(clip, 1, 30)).toBe(1);
-    expect(clipMediaPath(clip)).toBe('/tmp/fg.mp4');
-  });
-
   it('audio source time offsets by inPoint', () => {
     const clip: AudioClip = {
       id: 'a1',

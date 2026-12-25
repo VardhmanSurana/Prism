@@ -20,7 +20,6 @@ import { TextStickersPanel } from './TextStickersPanel';
 import { TransitionsPanel } from './TransitionsPanel';
 import { LooksPanel } from './LooksPanel';
 import { SettingsPanel } from './SettingsPanel';
-import { KeyPanel } from '@plugins/corridorkey/KeyPanel';
 import { PreviewArea } from './PreviewArea';
 import { recoverMissingProxies } from './editorUtils';
 import {
@@ -421,7 +420,6 @@ export const VideoEditorMode: React.FC<VideoEditorModeProps> = ({ photo, onClose
         {activePanel === 'text' && <TextStickersPanel />}
         {activePanel === 'looks' && <LooksPanel />}
         {activePanel === 'transitions' && <TransitionsPanel />}
-        {activePanel === 'key' && <KeyPanel />}
         {activePanel === 'settings' && <SettingsPanel />}
 
         <div className="flex-1 flex items-center justify-center bg-black min-w-0">

@@ -9,8 +9,13 @@ import type { Annotation } from '@plugins/retouch-metadata/AnnotationsPanel/type
 describe('FramesPanel and History Integration', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    // useEditingHistory kicks off two metadata fetches on mount that fail in
+    // tests; their console.error would otherwise land during worker teardown
+    // and fail the run with an EnvironmentTeardownError, so keep them pending.
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
   });
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 

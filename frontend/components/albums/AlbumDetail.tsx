@@ -1,9 +1,8 @@
-import React, { useRef, useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, CheckSquare, Share2, Sparkles, Loader2 } from 'lucide-react';
+import React, { useRef, useCallback } from 'react';
+import { ArrowLeft, CheckSquare, Share2 } from 'lucide-react';
 import { Album, SmartAlbum, Photo } from '../../types';
 import { PhotoGrid } from '../PhotoGrid';
 import { useTelemetry } from '../../hooks/useTelemetry';
-import { fetchEventStory, generateEventStory } from '../../services/stories';
 
 interface AlbumDetailProps {
   album: Album | SmartAlbum;
@@ -33,48 +32,6 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({
 }) => {
   const { logAction } = useTelemetry();
   const albumScrollRef = useRef<HTMLDivElement>(null);
-  const eventId = album.type === 'smart' ? (album as SmartAlbum).event_id : undefined;
-  const [story, setStory] = useState<string | null>(null);
-  const [storyLoading, setStoryLoading] = useState(false);
-  const [storyError, setStoryError] = useState<string | null>(null);
-
-  // Load a previously generated recap when the event album opens.
-  useEffect(() => {
-    setStory(null);
-    setStoryError(null);
-    if (eventId == null) return;
-    let cancelled = false;
-    fetchEventStory(eventId)
-      .then((res) => {
-        if (!cancelled && res?.story) setStory(res.story);
-      })
-      .catch(() => {
-        // No recap yet, or the server could not be reached — the button still works.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [eventId]);
-
-  const handleGenerateStory = useCallback(async () => {
-    if (eventId == null) return;
-    logAction('AlbumDetail', 'generate_story', { albumId: album.id, eventId });
-    setStoryLoading(true);
-    setStoryError(null);
-    try {
-      const res = await generateEventStory(eventId);
-      setStory(res.story);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : 'Could not generate a story.';
-      setStoryError(
-        message.toLowerCase().includes('llm model')
-          ? message
-          : `Could not generate a story: ${message}`
-      );
-    } finally {
-      setStoryLoading(false);
-    }
-  }, [album.id, eventId, logAction]);
 
   /**
    * allSelected - Performs all selected.
@@ -127,17 +84,6 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({
             {locationLabel ? ` · ${locationLabel}` : ''}
           </p>
         </div>
-        {eventId != null && (
-          <button
-            onClick={() => void handleGenerateStory()}
-            disabled={storyLoading}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#1d1b1a] text-[#e7e1df] hover:text-white hover:bg-[#2c2928] border border-white/[0.08] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
-            title="Write a short recap of this event with the local LLM"
-          >
-            {storyLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-            <span>{storyLoading ? 'Writing…' : story ? 'Regenerate story' : 'Generate story'}</span>
-          </button>
-        )}
         {onShareAlbum && (
           <button
             onClick={() => {
@@ -167,25 +113,6 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({
         )}
       </div>
       <div ref={albumScrollRef} className="flex-1 overflow-y-auto px-4 sm:px-8 pb-8">
-        {(story || storyError) && (
-          <div
-            className={`mt-5 mb-5 rounded-2xl border px-5 py-4 ${
-              storyError
-                ? 'border-amber-400/25 bg-amber-500/[0.08] text-amber-100'
-                : 'border-white/[0.08] bg-[#1d1b1a] text-[#e7e1df]'
-            }`}
-            role="status"
-            aria-live="polite"
-          >
-            <div className="flex items-center gap-1.5 mb-1.5 font-mono text-[10px] uppercase tracking-widest text-[#a8a29e]">
-              <Sparkles size={11} />
-              <span>Story</span>
-            </div>
-            <p className="font-serif text-base leading-relaxed">
-              {storyError ?? story}
-            </p>
-          </div>
-        )}
         {isLoading ? (
           <div className="flex items-center justify-center h-64">
             <div className="w-8 h-8 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />

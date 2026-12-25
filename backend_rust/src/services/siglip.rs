@@ -9,6 +9,30 @@ pub struct SiglipEngine {
     vision_session: std::sync::Mutex<Session>,
     text_session: std::sync::Mutex<Session>,
     tokenizer: Tokenizer,
+    /// Name of the 768-dim image embedding output on the vision session:
+    /// `image_features` on the bundled custom export, `pooler_output` on the
+    /// standard HuggingFace `vision_model.onnx` export.
+    vision_output: String,
+    /// Same for the text session: `text_features` or `pooler_output`.
+    text_output: String,
+}
+
+/// Pick the embedding output name for a SigLIP session. Prefer the custom
+/// export's projected-output names, fall back to the standard export's
+/// `pooler_output` (the pooled joint-space embedding), and fail loudly when
+/// neither exists instead of panicking on a missing key at inference time.
+fn resolve_embedding_output(session: &Session, preferred: &str) -> Result<String, String> {
+    for name in [preferred, "pooler_output"] {
+        if session.outputs().iter().any(|o| o.name() == name) {
+            return Ok(name.to_string());
+        }
+    }
+    let available: Vec<&str> = session.outputs().iter().map(|o| o.name()).collect();
+    Err(format!(
+        "SigLIP session has no usable embedding output (expected '{preferred}' or \
+         'pooler_output'; found: {})",
+        available.join(", ")
+    ))
 }
 
 static ENGINE: OnceLock<Mutex<Option<Arc<SiglipEngine>>>> = OnceLock::new();
@@ -80,10 +104,19 @@ pub fn get_engine() -> Result<Arc<SiglipEngine>, String> {
     let tokenizer = Tokenizer::from_file(&tokenizer_path)
         .map_err(|e| format!("Failed to load tokenizer: {}", e))?;
 
+    let vision_output_name = resolve_embedding_output(&vision_session, "image_features")?;
+    let text_output_name = resolve_embedding_output(&text_session, "text_features")?;
+    info!(
+        "[SiglipEngine] embedding outputs: vision='{}', text='{}'",
+        vision_output_name, text_output_name
+    );
+
     let engine = Arc::new(SiglipEngine {
         vision_session: std::sync::Mutex::new(vision_session),
         text_session: std::sync::Mutex::new(text_session),
         tokenizer,
+        vision_output: vision_output_name,
+        text_output: text_output_name,
     });
 
     info!("[SiglipEngine] Siglip analyzer ready");
@@ -177,7 +210,7 @@ impl SiglipEngine {
             .run(inputs)
             .map_err(|e| format!("Vision ONNX batch inference failed: {}", e))?;
 
-        let output = outputs["image_features"]
+        let output = outputs[self.vision_output.as_str()]
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("Failed to extract tensor: {}", e))?;
 
@@ -232,7 +265,7 @@ impl SiglipEngine {
             .run(inputs)
             .map_err(|e| format!("Text ONNX inference failed: {}", e))?;
 
-        let output = outputs["text_features"]
+        let output = outputs[self.text_output.as_str()]
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("Failed to extract tensor: {}", e))?;
 

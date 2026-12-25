@@ -34,7 +34,6 @@ pub mod onnx_helper;
 pub mod sam;
 pub mod segmentation;
 pub mod siglip;
-pub mod stories;
 pub mod subtitle_gen;
 pub mod sync;
 pub mod telemetry;
@@ -50,7 +49,6 @@ pub mod xmp;
 
 pub mod app_config;
 pub mod auth;
-pub mod corridorkey;
 pub mod face_clustering;
 pub mod importer;
 pub mod media_stream;

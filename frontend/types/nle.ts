@@ -21,34 +21,6 @@ export interface ProjectAsset {
 
 export type MediaFitMode = 'fit' | 'fill';
 
-export type KeyerScreenColor = 'auto' | 'green' | 'blue';
-
-export type KeyerBackgroundType = 'black' | 'color' | 'blur' | 'image';
-
-export interface KeyerBackground {
-  type: KeyerBackgroundType;
-  color?: string;
-  imagePath?: string;
-}
-
-/** Result of a neural keying pass, persisted with the project document. */
-export interface ClipKeyer {
-  enabled: boolean;
-  /** Grayscale H.264 matte streamed by the backend keyer cache. */
-  mattePath: string;
-  /** Despilled foreground plate with the source audio muxed back in. */
-  foregroundPath?: string;
-  hasAudio: boolean;
-  screenColor: KeyerScreenColor;
-  despill: number;
-  despeckle: boolean;
-  generatedAt: string;
-  /** Content hash of source + range + settings, used for cache reuse. */
-  sourceHash: string;
-  /** Backdrop composited behind the keyed foreground in single-layer mode. */
-  background?: KeyerBackground;
-}
-
 export interface ClipAudioEQ {
   lowGain: number;   // -12 to +12 dB (Bass, 320Hz)
   midGain: number;   // -12 to +12 dB (Voice / Mid, 1kHz)
@@ -180,8 +152,6 @@ export interface SpineClip {
   eq?: ClipAudioEQ;
   /** Transition between this clip and the next spine clip. */
   transition?: Transition;
-  /** Neural keying pass + single-layer backdrop. */
-  keyer?: ClipKeyer;
 }
 
 export interface OverlayItem {

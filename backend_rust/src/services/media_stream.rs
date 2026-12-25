@@ -169,12 +169,6 @@ pub async fn ensure_streamable_path(
         return Ok(());
     }
 
-    // CorridorKey renders mattes/foreground plates into its own scratch dir.
-    let keyer_root = std::env::temp_dir().join("prism_keyer");
-    if canonical.starts_with(&keyer_root) {
-        return Ok(());
-    }
-
     let allowed_roots = [
         state.config.upload_dir.clone(),
         state.config.thumbnails_dir.clone(),

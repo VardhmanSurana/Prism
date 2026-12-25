@@ -5420,49 +5420,6 @@ mod server_enhancement_tests {
             assert_eq!(body["thumb_quality"], "quality");
         }
 
-        #[tokio::test]
-        async fn test_stories_routes_validate_and_round_trip() {
-            let pool = init_db("sqlite::memory:").await.unwrap();
-            let server = Server::new(pool.clone()).await;
-            let (token, _) = server.claim_admin("warden", LOOPBACK).await;
-
-            // Neither event_id nor photo_ids → 400.
-            let res = server
-                .signed_post_from("/api/v1/stories/generate", &token, LOOPBACK, json!({}))
-                .await;
-            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-
-            // An event with no photos is a 400, not an LLM call.
-            let res = server
-                .signed_post_from(
-                    "/api/v1/stories/generate",
-                    &token,
-                    LOOPBACK,
-                    json!({ "event_id": 424242 }),
-                )
-                .await;
-            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-
-            // No stored summary → 404.
-            let res = server
-                .signed(Method::GET, "/api/v1/stories/event/424242", &token, LOOPBACK)
-                .await;
-            assert_eq!(res.status(), StatusCode::NOT_FOUND);
-
-            // A stored summary is served back.
-            sqlx::query("INSERT INTO events (id, title, event_type, start_date, end_date, summary) VALUES (7, 'Lisbon', 'trip', '2026-05-01', '2026-05-04', 'Four days of trams and pastries.')")
-                .execute(&pool)
-                .await
-                .unwrap();
-            let res = server
-                .signed(Method::GET, "/api/v1/stories/event/7", &token, LOOPBACK)
-                .await;
-            assert_eq!(res.status(), StatusCode::OK);
-            let body = body_json(res).await;
-            assert_eq!(body["story"], "Four days of trams and pastries.");
-            assert_eq!(body["event_id"], 7);
-        }
-
         // ── Per-user library scoping ──────────────────────────────────────
 
         /// Every route that reads photos must apply the caller's scope: a

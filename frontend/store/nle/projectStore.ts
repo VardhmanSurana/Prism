@@ -7,7 +7,6 @@ import {
   type Bookmark,
   type ClipAudioEQ,
   type ClipEffects,
-  type ClipKeyer,
   type ClipTransform,
   type LinearProjectState,
   type NLEProject,
@@ -116,9 +115,6 @@ function normalizeSpineClip(raw: Record<string, unknown>, fps: number): SpineCli
   }
   if (asRecord(raw.transition)) {
     clip.transition = raw.transition as unknown as Transition;
-  }
-  if (asRecord(raw.keyer)) {
-    clip.keyer = raw.keyer as unknown as ClipKeyer;
   }
 
   return clip;

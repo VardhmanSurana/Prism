@@ -714,11 +714,6 @@ export const Timeline: React.FC = () => {
                               `${clip.speed}x`,
                               'bg-yellow-950/80 text-yellow-300 border-yellow-800/40',
                             )}
-                          {clip.keyer?.enabled &&
-                            badge(
-                              'Key',
-                              'bg-emerald-950/80 text-emerald-300 border-emerald-800/40',
-                            )}
                           {clip.muted &&
                             clip.speed !== 0 &&
                             badge('Muted', 'bg-red-950/80 text-red-300 border-red-800/40')}

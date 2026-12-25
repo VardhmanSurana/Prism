@@ -3,9 +3,7 @@ import type {
   Bookmark,
   ClipAudioEQ,
   ClipEffects,
-  ClipKeyer,
   ClipTransform,
-  KeyerBackground,
   LinearProjectState,
   MediaFitMode,
   NLEProject,
@@ -145,12 +143,9 @@ export interface NLEStore {
   removeBookmark: (bookmarkId: string) => void;
   updateBookmark: (bookmarkId: string, updates: Partial<Bookmark>) => void;
 
-  // Library, Keyer, Subtitles, Selection
+  // Library, Subtitles, Selection
   addMediaFromLibrary: (photo: MediaLibraryInput, targetLane?: 'spine' | 'audio') => Promise<void>;
   setClipProxyPath: (clipId: string, proxyPath: string) => void;
-  setClipKeyer: (clipId: string, keyer: ClipKeyer | null) => void;
-  setClipKeyerEnabled: (clipId: string, enabled: boolean) => void;
-  setClipKeyerBackground: (clipId: string, background: KeyerBackground | undefined) => void;
   generateSubtitles: (sourcePath: string, photoId?: number | string) => Promise<void>;
   selectItem: (item: SelectedItem | null) => void;
   getSelectedSpineClip: () => SpineClip | null;

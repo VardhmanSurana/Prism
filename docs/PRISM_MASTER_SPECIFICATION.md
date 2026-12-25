@@ -248,7 +248,7 @@ The tables above cover the load-bearing surfaces; the router also mounts these g
 - **Albums & people**: `/albums` CRUD plus `/albums/:id/photos|rename|add-photos|remove-photos|set-cover`, smart albums (`/albums/smart/*`), and `/people/*` (clustering, merge, pending faces, naming, settings).
 - **Explore & memories**: `/explore` with insights, themes, on-this-day, timeline, seasons, activity, and `/memories/today|hide|hidden|restore`.
 - **System, models & capabilities**: `/system/hardware`, `/privacy/status`, `/models`, `/packs`, `/capabilities`, `/jobs` (pause-stage, prioritize-album), `/utilities/ai-captions`, `/telemetry/*`.
-- **Vault, Quick Look, stories & video**: `/vault/status|setup|unlock|recover|unlock-escrow|lock`, `/quicklook/info|stream|open-in-prism`, `/stories/generate`, `/stories/event/:event_id`, `/video/subtitles/generate` (video rendering is under `/nle/export`).
+- **Vault, Quick Look & video**: `/vault/status|setup|unlock|recover|unlock-escrow|lock`, `/quicklook/info|stream|open-in-prism`, `/video/subtitles/generate` (video rendering is under `/nle/export`).
 - **Backups**: `/backups/telegram` (configure, test, run, retry, status).
 - **API docs**: Swagger UI at `/swagger-ui` with the OpenAPI document at `/api-docs/openapi.json` [VERIFY: backend_rust/src/routes/mod.rs:1549].
 

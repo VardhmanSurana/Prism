@@ -10,7 +10,7 @@
 
 Privacy-first adaptive photo and video library application powered by Tauri v2, React, and a high-performance Rust backend.
 
-[Quick Start](#quick-start) | [Features](#desktop-features) | [Image Editor](#image-editor) | [Video Editor](#video-editor-nle) | [Ecosystem Guide](docs/ECOSYSTEM.md) | [Documentation](#documentation)
+[Quick Start](#quick-start) | [Features](#desktop-features) | [Image Editor](#image-editor) | [Video Editor](#video-editor-linear) | [Ecosystem Guide](docs/ECOSYSTEM.md) | [Documentation](#documentation)
 
 </div>
 
@@ -104,17 +104,16 @@ Non-destructive professional photo editor built directly into the desktop UI:
 | **Transform** | Crop, rotate, flip with aspect ratio locks |
 | **Export** | JPEG, PNG, WebP export with custom quality settings |
 
-### Video Editor (NLE)
+### Video Editor (Linear)
 
-Full non-linear multi-track video editing engine:
+A fast, single-spine video editor for everyday edits — not a multi-track NLE:
 
-- Multi-track timeline supporting video, audio, and text overlays
+- Fixed 3-lane timeline: magnetic video spine, text/sticker overlay lane, music/voiceover audio lane
 - Split, trim, copy, paste, and delete clip operations
-- Per-clip color grading and transitions
-- Audio track mixing
-- Per-clip speed control (0.25x-4x)
+- Per-clip color grading, speed (0.1x–8x and freeze frames), and seam transitions
+- Audio ducking, 3-band EQ, and subtitle generation
 - Background video proxy generation for smooth preview rendering
-- Multi-format MP4 export with configurable codecs and bitrates
+- MP4 export with configurable codecs and quality presets
 
 ### Interactive Map View
 
@@ -145,7 +144,7 @@ Full non-linear multi-track video editing engine:
 | [Architecture](docs/ARCHITECTURE.md) | Technical architecture, component layout, and data flow |
 | [CLI Reference](docs/CLI.md) | Command-line interface and scripting |
 | [Image Editor Guide](docs/IMAGE_EDITOR.md) | In-depth breakdown of the image editing tools |
-| [Video Editor Guide](docs/VIDEO_EDITOR.md) | NLE timeline features and video pipeline |
+| [Video Editor Guide](docs/VIDEO_EDITOR.md) | Linear 3-lane editor features and video pipeline |
 | [AI Features](docs/AI_FEATURES.md) | Local ONNX models and AI capability documentation |
 | [Setup Guide](docs/SETUP.md) | System dependency installation and troubleshooting |
 | [Security Model](docs/SECURITY.md) | Locked folder, encryption, and privacy details |

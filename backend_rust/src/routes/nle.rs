@@ -432,55 +432,6 @@ pub async fn get_proxy_status(
     }
 }
 
-// ---------------------------------------------------------------------------
-// CorridorKey neural keying
-// ---------------------------------------------------------------------------
-
-/// keyer_runtime - Reports whether the local CorridorKey engine is installed.
-pub async fn keyer_runtime(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let runtime = crate::services::corridorkey::runtime_status_async(state.config.clone()).await;
-    Json(serde_json::to_value(runtime).unwrap_or_else(|_| json!({})))
-}
-
-/// keyer_install - Starts (or short-circuits) a runtime engine install.
-pub async fn keyer_install(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let job = crate::services::corridorkey::start_install_job(&state).await?;
-    Ok(Json(
-        serde_json::to_value(job).unwrap_or_else(|_| json!({})),
-    ))
-}
-
-/// keyer_job - Polls an install or keying job.
-pub async fn keyer_job(Path(job_id): Path<String>) -> Result<Json<Value>, (StatusCode, String)> {
-    match crate::services::corridorkey::job_snapshot(&job_id) {
-        Some(job) => Ok(Json(
-            serde_json::to_value(job).unwrap_or_else(|_| json!({})),
-        )),
-        None => Err((StatusCode::NOT_FOUND, "Unknown keyer job".to_string())),
-    }
-}
-
-/// key_clip - Starts (or reuses) a neural keying pass for a clip range.
-pub async fn key_clip(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<crate::services::corridorkey::KeyClipRequest>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    let job = crate::services::corridorkey::start_key_job(&state, payload).await?;
-    Ok(Json(
-        serde_json::to_value(job).unwrap_or_else(|_| json!({})),
-    ))
-}
-
-/// cancel_key_job - Requests cancellation of a running keying job.
-pub async fn cancel_key_job(
-    Path(job_id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    crate::services::corridorkey::cancel_job(&job_id).map_err(|e| (StatusCode::CONFLICT, e))?;
-    Ok(Json(json!({ "status": "cancelling", "job_id": job_id })))
-}
-
 #[derive(Deserialize)]
 pub struct AnalyzeClipRequest {
     pub photo_id: Option<Value>,
