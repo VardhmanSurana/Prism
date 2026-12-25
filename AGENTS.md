@@ -18,5 +18,4 @@ Privacy-first local-first photo/video library. No shared JS workspace; **pnpm** 
 - Local AI in-process ONNX (`ort`); AI features flagged off by default; **models not in repo**, download to `backend_rust/models/`; `GPU_MODE`.
 - Frontend `@tauri-apps` Tauri v2; Tauri `pnpm tauri` loads `~/.tauri/prism.key`; releases tag `v*` + `scripts/setup-updates.sh`, `.github/workflows/release.yml`.
 - Conventional commits + scopes; no clippy warnings + `cargo fmt`; prettier/eslint frontend. `DESIGN.md` = design tokens, `PRODUCT.md` product notes.
-- **ICM system map** at `map/` (`map/AGENTS.md`): walkable graph of Prism nouns/verbs + change-impact; cites source, never moves/source-of-truth. Not to be confused with `.agents/skills/icm-architect`.
-- **Safe ICM overlay**: root `CONTEXT.md`,`_shared/`,`_templates/`,`_tools/`,`setup/`; **no app source moved; no secrets**.
+- **ICM overlay is local-only** (gitignored, not in the public repo): `map/`, `CONTEXT.md`, `_shared/`, `_templates/`, `_tools/`, `.agents/skills/icm-architect`, `setup/questionnaire.md`. Safe overlay; no app source moved; no secrets.

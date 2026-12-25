@@ -28,12 +28,18 @@ Privacy-first adaptive photo and video library application powered by Tauri v2, 
 
 ## Download
 
-Pre-built installers are published on the [Releases page](https://github.com/VardhmanSurana/Prism/releases/latest):
+> [!WARNING]
+> **Nothing is published yet.** No GitHub release, no registry image, no signed APK exists
+> as of `v0.1.0-rc.1`. The lines below describe where each artifact *will* appear the moment
+> its release ships — until then, use the source/Docker paths in [Quick Start](#quick-start)
+> and [docs/SETUP.md](docs/SETUP.md).
 
-- **Desktop** — Linux (`.deb`, `.rpm`, `.AppImage`), macOS (`.dmg`, Apple Silicon and Intel), Windows (`.msi`/`.exe`). Installed desktop builds auto-update from the release's `latest.json`.
+Planned install locations, once `v0.1.0` is tagged:
+
+- **Desktop** — Linux (`.deb`, `.rpm`, `.AppImage`), macOS (`.dmg`, Apple Silicon and Intel), Windows (`.msi`/`.exe`) on the [Releases page](https://github.com/VardhmanSurana/Prism/releases/latest). Installed desktop builds will auto-update from the release's `latest.json`.
 - **Android (Tauri shell)** — `prism-<version>-android.apk`, listed in `android-latest.json` on each release.
-- **Docker** — one command, nothing to configure: `cd prism-server && ./quickstart.sh` (or `docker compose up -d` directly). Upgrade any time with `docker compose pull && docker compose up -d`; building from source is also supported (see [`prism-server/README.md`](prism-server/README.md)).
-- **Mobile (Expo app)** — lives in the separate `prism-mobile` repository; its Android APK is built on tagged releases via EAS and attached to the `Prism-Mobile` release (see [CONNECT.md](../prism-mobile/docs/CONNECT.md) for the feature checklist and [DEV-BUILD.md](../prism-mobile/docs/DEV-BUILD.md) for local dev builds). Not yet part of the desktop release pipeline.
+- **Docker** — one command, nothing to configure: `cd prism-server && ./quickstart.sh` (or `docker compose up -d` directly). Upgrade any time with `docker compose pull && docker compose up -d`; building from source is also supported (see [`prism-server/README.md`](prism-server/README.md)). The image is currently built locally, not pulled from a registry.
+- **Mobile (Expo app)** — lives in the separate [Prism-Mobile](https://github.com/VardhmanSurana/Prism-Mobile) repository; its Android APK will be built on tagged releases via EAS and attached to the `Prism-Mobile` release (see [CONNECT.md](../prism-mobile/docs/CONNECT.md) for the feature checklist and [DEV-BUILD.md](../prism-mobile/docs/DEV-BUILD.md) for local dev builds). Until then, a local dev build is the only way to run it.
 
 New to Prism and not sure which of those you want? [docs/GET_STARTED.md](docs/GET_STARTED.md) picks for you in one question.
 
@@ -41,7 +47,7 @@ Release notes live in [CHANGELOG.md](CHANGELOG.md); the release procedure is in 
 
 ## Mobile
 
-The companion Expo app is in `../prism-mobile` (keep both repositories cloned side by side). It pairs with the desktop server over LAN using mDNS/Bonjour `_prism._tcp`, the UDP beacon, or a QR code, and supports offline backup, server library browsing, sharing, server trash, and an encrypted `PRISMVA2` vault. Its EAS release workflow builds an Android APK on `v*` tags once `EXPO_TOKEN` is configured; until the `Prism-Mobile` repository is created and pushed, use a local dev build. See [CONNECT.md](../prism-mobile/docs/CONNECT.md) and the [readiness page](docs/READINESS.md) for current limits.
+The companion Expo app is in the separate [Prism-Mobile](https://github.com/VardhmanSurana/Prism-Mobile) repository (keep both cloned side by side). It pairs with the desktop server over LAN using mDNS/Bonjour `_prism._tcp`, the UDP beacon, or a QR code, and supports offline backup, server library browsing, sharing, server trash, and an encrypted `PRISMVA2` vault. Its EAS release workflow builds an Android APK on `v*` tags once `EXPO_TOKEN` is configured; until that first signed build ships, use a local dev build. See [CONNECT.md](../prism-mobile/docs/CONNECT.md) and the [readiness page](docs/READINESS.md) for current limits.
 
 ---
 

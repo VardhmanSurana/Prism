@@ -8,7 +8,7 @@ Prism uses SQLite with WAL mode and FTS5 for full-text search. This document des
 - **Mode**: Write-Ahead Logging (WAL) for concurrent read/write
 - **Search**: FTS5 with the `trigram` tokenizer for full-text search
 - **Location**: `prism.db` in the backend's working directory (normally `backend_rust/prism.db` when started by the run scripts), overridable with `DATABASE_URL`
-- **Schema version**: `PRAGMA user_version = 10` (`CURRENT_SCHEMA_VERSION` in `backend_rust/src/db.rs`)
+- **Schema version**: `PRAGMA user_version = 12` (`CURRENT_SCHEMA_VERSION` in `backend_rust/src/db.rs`)
 - **Connection pragmas** (`backend_rust/src/db/backend.rs::sqlite_connect_options`, applied in `backend_rust/src/db.rs::init_db`): `journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 10s`, `cache_size = -131072` (128 MiB), `mmap_size = 268435456` (256 MiB), `temp_store = MEMORY`, pool of 10 connections
 - **Write transactions**: use `backend_rust/src/db/backend.rs::Db::begin_write` (`BEGIN IMMEDIATE`), not `pool.begin()`. A deferred `BEGIN` that reads and then writes must upgrade its lock mid-transaction and fails immediately with `SQLITE_BUSY` if another writer committed in between; `BEGIN IMMEDIATE` takes the writer slot up front so concurrent writers (parallel worker jobs, API handlers) queue on the busy timeout instead.
 - **Backend seam**: `AppState.db` is `backend_rust/src/db/backend.rs::Db`, a newtype over the SQLite pool that derefs to it and implements `sqlx::Executor` for `&Db`, so existing `sqlx::query(..).fetch_all(&state.db)` call sites are unchanged. `Stmt`/`Bind`/`Row` are the portable statement and row adapters, and `backend_rust/src/db/dialect.rs::Dialect` names every SQLite-specific SQL construct (the audit list for a future Postgres backend) so they can be translated in one place. SQLite remains the only supported backend.
@@ -505,6 +505,20 @@ ALTER TABLE sync_peers ADD COLUMN last_sync_at DATETIME;
 ALTER TABLE sync_peers ADD COLUMN last_sync_summary TEXT;
 ```
 
+### photos.updated_at column and index (schema v12)
+`Migration version 12, photos_updated_at`. Databases created before the
+baseline carried `create_tables` did not get `photos.updated_at`, so the
+migration re-adds it, backfills it from `date_taken` / `date` / `upload_date`,
+and indexes it. Incremental sync and LAN pairing use it to decide what changed
+since a peer last synced.
+
+```sql
+ALTER TABLE photos ADD COLUMN updated_at DATETIME;
+UPDATE photos SET updated_at = COALESCE(date_taken, date, upload_date)
+  WHERE updated_at IS NULL AND COALESCE(date_taken, date, upload_date) IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_updated_at ON photos(updated_at);
+```
+
 ### schema_migrations
 Ledger of applied migration steps. The `baseline` row records the version
 produced by `create_tables`; each later entry is one named step from
@@ -773,7 +787,7 @@ The schema lives inline in `backend_rust/src/db.rs`, which is the source of
 truth:
 
 - `create_tables` creates the baseline schema from scratch (`BASELINE_VERSION = 3`).
-- `CURRENT_SCHEMA_VERSION = 10` is the highest version this build understands.
+- `CURRENT_SCHEMA_VERSION = 12` is the highest version this build understands.
 - `MIGRATIONS` (an append-only array of named steps) plus `run_migrations` apply
   every later change, one transaction per step.
 - `schema_migrations` records each applied step (`version`, `name`, `applied_at`);

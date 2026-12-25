@@ -88,3 +88,12 @@ frontend/public/sample_images/ai_benchmark_sample_edited_1788455443.jpg
 
 # Local agent tooling state (Perch), never project source
 .perch/
+
+# ICM agent overlay — local tooling only, never part of the public repo
+map/
+_shared/
+_templates/
+_tools/
+.agents/
+setup/
+CONTEXT.md

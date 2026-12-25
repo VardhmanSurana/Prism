@@ -5,9 +5,12 @@ No jargon, just "which one do I click." Pick the line that matches you.
 ---
 
 ### "I want a photo app on my own computer, nothing else."
-**→ Desktop app.** Go to the [Releases page](https://github.com/VardhmanSurana/Prism/releases/latest),
-download the installer for your OS (Windows `.msi`, Mac `.dmg`, Linux `.AppImage`/`.deb`/`.rpm`),
-run it. That's it — no server, no account, no setup screen. It updates itself from then on.
+**→ Desktop app.** Not published yet — no installer exists until the `v0.1.0` release ships.
+If you're comfortable building from source in the meantime, follow the Quick Start in the
+[README](../README.md#quick-start) or [SETUP.md](SETUP.md). Once releases exist, this line
+becomes: download the installer for your OS (Windows `.msi`, Mac `.dmg`, Linux
+`.AppImage`/`.deb`/`.rpm`), run it — no server, no account, no setup screen. It updates
+itself from then on.
 
 ### "I want it on my phone, nothing else."
 **→ Mobile app.** Not published yet — see [the honest status page](READINESS.md) for why and
